@@ -1,0 +1,196 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/bluespada/ranch/internal/clipboard"
+	"github.com/bluespada/ranch/internal/renderer"
+	"github.com/bluespada/ranch/internal/state"
+	"github.com/bluespada/ranch/pkg/element"
+	"github.com/bluespada/ranch/pkg/input"
+	"github.com/bluespada/ranch/pkg/screen"
+	"github.com/bluespada/ranch/pkg/style"
+)
+
+// selectionEngine returns an engine drawing onto a 12 by 3 alternate screen, so a test
+// can send pointer events and read the selection back.
+func selectionEngine(out *strings.Builder, config Config) *Engine {
+	engine := &Engine{
+		term:   renderer.OpenTerminal(nil, out),
+		state:  state.New(screen.Alt, 12, 3),
+		front:  renderer.NewBuffer(12, 3),
+		back:   renderer.NewBuffer(12, 3),
+		config: config,
+	}
+	engine.writer = renderer.NewWriter(engine.term.Writer(), false)
+	return engine
+}
+
+// textRoot draws "hit" at the top left corner.
+func textRoot(clicks *int) func(Frame) element.Element {
+	return func(Frame) element.Element {
+		return element.Text{Child: "hit", OnClick: func() { *clicks++ }}
+	}
+}
+
+func press(x, y int) input.Mouse {
+	return input.Mouse{Kind: input.MouseClick, Button: input.ButtonLeft, X: x, Y: y}
+}
+
+func motion(x, y int) input.Mouse {
+	return input.Mouse{Kind: input.MouseMotion, Button: input.ButtonLeft, X: x, Y: y}
+}
+
+func release(x, y int) input.Mouse {
+	return input.Mouse{Kind: input.MouseRelease, Button: input.ButtonLeft, X: x, Y: y}
+}
+
+func TestMouseSelection(t *testing.T) {
+	t.Run("should_run_the_handler_when_the_press_ends_without_moving", func(t *testing.T) {
+		var out strings.Builder
+		var clicks int
+		engine := selectionEngine(&out, Config{})
+		drawErr := engine.draw(textRoot(&clicks))
+
+		engine.dispatch(press(1, 0), Hooks{})
+		engine.dispatch(release(1, 0), Hooks{})
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if clicks != 1 {
+			t.Fatalf("clicks = %d, want 1", clicks)
+		}
+		if got := engine.SelectedText(); got != "" {
+			t.Fatalf("SelectedText() = %q, want no selection", got)
+		}
+	})
+
+	t.Run("should_select_text_instead_of_clicking_when_the_press_moves", func(t *testing.T) {
+		var out strings.Builder
+		var clicks int
+		engine := selectionEngine(&out, Config{})
+		drawErr := engine.draw(textRoot(&clicks))
+
+		engine.dispatch(press(0, 0), Hooks{})
+		engine.dispatch(motion(2, 0), Hooks{})
+		engine.dispatch(release(2, 0), Hooks{})
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if clicks != 0 {
+			t.Fatalf("clicks = %d, want 0", clicks)
+		}
+		if got := engine.SelectedText(); got != "hit" {
+			t.Fatalf("SelectedText() = %q, want %q", got, "hit")
+		}
+	})
+
+	t.Run("should_highlight_the_selected_cells_on_the_next_frame", func(t *testing.T) {
+		var out strings.Builder
+		var clicks int
+		engine := selectionEngine(&out, Config{})
+		root := textRoot(&clicks)
+		firstErr := engine.draw(root)
+
+		engine.dispatch(press(0, 0), Hooks{})
+		engine.dispatch(motion(1, 0), Hooks{})
+		secondErr := engine.draw(root)
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		if got := engine.front.Cell(0, 0).Style.Attrs; got != style.Reverse {
+			t.Fatalf("cell(0,0) attrs = %v, want reverse", got)
+		}
+		if got := engine.front.Cell(1, 0).Style.Attrs; got != style.Reverse {
+			t.Fatalf("cell(1,0) attrs = %v, want reverse", got)
+		}
+		if got := engine.front.Cell(2, 0).Style.Attrs; got != 0 {
+			t.Fatalf("cell(2,0) attrs = %v, want none", got)
+		}
+	})
+
+	t.Run("should_ignore_a_drag_when_no_press_started_it", func(t *testing.T) {
+		var out strings.Builder
+		var clicks int
+		engine := selectionEngine(&out, Config{})
+		drawErr := engine.draw(textRoot(&clicks))
+
+		engine.dispatch(motion(2, 0), Hooks{})
+		engine.dispatch(release(2, 0), Hooks{})
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if got := engine.SelectedText(); got != "" {
+			t.Fatalf("SelectedText() = %q, want no selection", got)
+		}
+		if clicks != 0 {
+			t.Fatalf("clicks = %d, want 0", clicks)
+		}
+	})
+
+	t.Run("should_ignore_a_press_outside_the_frame", func(t *testing.T) {
+		var out strings.Builder
+		var clicks int
+		engine := selectionEngine(&out, Config{})
+		drawErr := engine.draw(textRoot(&clicks))
+
+		engine.dispatch(press(20, 0), Hooks{})
+		engine.dispatch(release(20, 0), Hooks{})
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if clicks != 0 {
+			t.Fatalf("clicks = %d, want 0", clicks)
+		}
+		if got := engine.SelectedText(); got != "" {
+			t.Fatalf("SelectedText() = %q, want no selection", got)
+		}
+	})
+}
+
+func TestCopyOnSelect(t *testing.T) {
+	t.Run("should_copy_the_selection_when_the_drag_ends", func(t *testing.T) {
+		var out strings.Builder
+		var clicks int
+		engine := selectionEngine(&out, Config{CopyOnSelect: true})
+		drawErr := engine.draw(textRoot(&clicks))
+
+		engine.dispatch(press(0, 0), Hooks{})
+		engine.dispatch(motion(2, 0), Hooks{})
+		engine.dispatch(release(2, 0), Hooks{})
+		engine.term.Flush()
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		want := clipboard.OSC52("hit")
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output = %q, want it to contain %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_leave_the_clipboard_alone_when_copy_on_select_is_off", func(t *testing.T) {
+		var out strings.Builder
+		var clicks int
+		engine := selectionEngine(&out, Config{})
+		drawErr := engine.draw(textRoot(&clicks))
+
+		engine.dispatch(press(0, 0), Hooks{})
+		engine.dispatch(motion(2, 0), Hooks{})
+		engine.dispatch(release(2, 0), Hooks{})
+		engine.term.Flush()
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if strings.Contains(out.String(), "\x1b]52;") {
+			t.Fatalf("output = %q, want no clipboard write", out.String())
+		}
+	})
+}

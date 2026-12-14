@@ -1,0 +1,87 @@
+// Package element defines the nodes a ranch interface is built from.
+//
+// An application returns a tree of elements from its Render method on every
+// frame. The engine measures the tree, paints it into a cell buffer, and records
+// the rect every element occupied, so only the cells that changed reach the
+// terminal and the geometry of the frame stays available for input and for
+// element sizes.
+//
+// Element values are copied on every frame, so they must not hold mutable state.
+// Application state belongs in the component that builds the tree.
+package element
+
+import (
+	"github.com/bluespada/ranch/pkg/geometry"
+	"github.com/bluespada/ranch/pkg/style"
+)
+
+// The cell geometry an interface is laid out with.
+type (
+	// Size is a width and a height in terminal cells.
+	Size = geometry.Size
+	// Rect is a rectangle in terminal cells.
+	Rect = geometry.Rect
+	// Point is a cell position.
+	Point = geometry.Point
+)
+
+// Constraints bound one measure pass. MaxWidth is the width the parent can give
+// the element. MaxHeight 0 means the parent does not limit the height, so the
+// element may report the height its content needs.
+type Constraints struct {
+	MaxWidth  int
+	MaxHeight int
+	// Env is the geometry the element is measured in, the same environment Paint
+	// receives from its painter. An element that changes shape with the window
+	// reads Env.Terminal here.
+	Env Env
+}
+
+// Env is the geometry one element is laid out in.
+type Env struct {
+	// Terminal is the whole viewport, the size of the terminal window.
+	Terminal Size
+	// Element is the box this element was given: the space it may use. It is zero
+	// while the element is measured and before the first frame.
+	Element Size
+	// Parent is the box of the parent element. It is zero at the root.
+	Parent Size
+}
+
+// Element is one node of the interface tree.
+//
+// Measure reports the space the node wants and must not draw. Paint draws the
+// node inside the rect of the painter it receives; the painter clips every cell to
+// that rect, so a node never writes outside it. A node paints its children through
+// Painter.Child, which records their geometry for the frame tree.
+type Element interface {
+	Measure(c Constraints) Size
+	Paint(p *Painter)
+}
+
+// Frame is the cell grid a Painter writes into.
+type Frame interface {
+	// Set writes one cell at absolute frame coordinates.
+	Set(x, y int, r rune, st style.Style)
+	// Size reports the frame dimensions.
+	Size() Size
+}
+
+// Node is one element of a painted frame together with the rect it occupied.
+//
+// The engine keeps the nodes of the last frame: hit testing walks them, and an
+// element reads its own size from the node it was painted in.
+type Node struct {
+	// Element is the element painted in this node.
+	Element Element
+	// Rect is the box the element occupied, in frame coordinates.
+	Rect Rect
+	// Ink is the box of the cells the element itself painted, in frame coordinates.
+	// A hit is reported on painted cells, so the blank tail of a row or a transparent
+	// element is not a click target. A zero Ink means the element painted nothing.
+	Ink Rect
+	// Env is the geometry the element was painted in.
+	Env Env
+	// Children are the nodes the element painted, in painting order.
+	Children []Node
+}

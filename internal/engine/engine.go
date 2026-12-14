@@ -1,0 +1,533 @@
+// Package engine runs the frame loop of a ranch application: it asks the
+// application for an element tree, paints it into a cell buffer, and sends only
+// the cells that changed to the terminal.
+package engine
+
+import (
+	"errors"
+	"io"
+	"os"
+	"time"
+
+	xinput "github.com/charmbracelet/x/input"
+
+	"github.com/bluespada/ranch/internal/clipboard"
+	"github.com/bluespada/ranch/internal/renderer"
+	"github.com/bluespada/ranch/internal/state"
+	"github.com/bluespada/ranch/pkg/element"
+	pkginput "github.com/bluespada/ranch/pkg/input"
+	"github.com/bluespada/ranch/pkg/screen"
+)
+
+// DefaultMaxFPS is the frame rate the engine draws at when the application does
+// not ask for one.
+const DefaultMaxFPS = 30
+
+// maxFPS bounds a frame rate that would only burn CPU.
+const maxFPS = 240
+
+// quitKeys and control sequences the engine sends directly.
+const (
+	// eraseBelow clears from the cursor to the end of the screen.
+	eraseBelow = "\x1b[J"
+	// eraseScreen clears the whole screen.
+	eraseScreen = "\x1b[2J"
+	// cursorHome puts the cursor on the first row of the first column.
+	cursorHome = "\x1b[H"
+	// eraseScrollback drops the rows a terminal keeps above the screen, which a width
+	// change needs because every row it holds is wrapped for the old width.
+	eraseScrollback = "\x1b[3J"
+	// beginSync and endSync bracket a redraw in synchronized output. A terminal that
+	// supports it paints the whole block at once instead of showing the cleared screen
+	// the redraw starts from; one that does not ignores both sequences.
+	beginSync = "\x1b[?2026h"
+	endSync   = "\x1b[?2026l"
+)
+
+// Hooks are the lifecycle and input callbacks the engine runs around the loop.
+type Hooks struct {
+	// Mount runs once before the first frame.
+	Mount func()
+	// Unmount runs once after the loop ends, before the terminal is restored.
+	Unmount func()
+	// KeyPress runs for every key press and repeat. It reports whether the
+	// application handled the key, which keeps the engine from applying its own
+	// quit keys.
+	KeyPress func(key pkginput.Key) bool
+	// KeyRelease runs for every key release a terminal reports.
+	KeyRelease func(key pkginput.Key)
+}
+
+// Frame describes the frame the loop draws next.
+type Frame struct {
+	// Viewport is the terminal size.
+	Viewport element.Size
+	// Rect is the box the root element gets. On the alternate screen it is the
+	// whole viewport; inline it is the height the content needed last frame, which
+	// the engine measures again once the tree exists.
+	Rect element.Rect
+	// Number counts frames from 1.
+	Number uint64
+}
+
+// Errors the engine reports.
+var (
+	// ErrNilRoot is returned by Run when it gets no element builder.
+	ErrNilRoot = errors.New("engine: root is nil")
+	// ErrNoElement is returned when the element builder returns nothing.
+	ErrNoElement = errors.New("engine: root returned no element")
+)
+
+// Config configures one engine run.
+type Config struct {
+	// Mode requests the screen mode. screen.Resolve decides which one is used.
+	Mode screen.Mode
+	// MaxFPS caps how many frames are drawn per second. Values that are not
+	// positive fall back to DefaultMaxFPS, values above 240 are clamped.
+	MaxFPS int
+	// CtrlCExit makes Control-C stop the loop. When it is off, Control-C is not a
+	// quit key and only q, Q and Escape stop the loop.
+	CtrlCExit bool
+	// ClearOnExit erases the inline block when the loop ends, so the shell prompt
+	// takes the place of the last frame. It does nothing on the alternate screen,
+	// which the terminal restores on its own.
+	ClearOnExit bool
+	// Mouse asks the terminal to report pointer events, which is what makes OnClick
+	// run. It is off by default because reporting takes the mouse away from the
+	// terminal: while it is on, dragging over text selects it inside the application
+	// instead of in the terminal.
+	Mouse bool
+	// CopyOnSelect copies a selection when the drag that made it ends. It is off by
+	// default, so a drag never writes the clipboard on its own.
+	CopyOnSelect bool
+	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
+	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
+	// spin. Terminals that already accelerate wheel input themselves always move one row.
+	WheelLines int
+	// In and Out are the streams keys are read from and frames are written to.
+	// They default to os.Stdin and os.Stdout.
+	In  io.Reader
+	Out io.Writer
+}
+
+// Engine owns the terminal, the pair of frame buffers and the frame loop.
+type Engine struct {
+	config Config
+	term   *renderer.Terminal
+	writer *renderer.Writer
+	state  *state.Runtime
+	reader *xinput.Reader
+	// reports carries the cursor rows a terminal answers a position report with.
+	reports  chan int
+	front    *renderer.Buffer
+	back     *renderer.Buffer
+	root     element.Node
+	frame    element.Rect
+	nodes    []element.Node
+	reserved int
+	// blockTop is the screen row the inline block starts on, or -1 when it has not
+	// been placed and has to be anchored to the bottom of the screen.
+	blockTop      int
+	contentHeight int
+	// treeHeight is the height the tree asked for on the last frame, before the frame
+	// clipped it, which is how an append tells the engine how far to scroll.
+	treeHeight int
+	output     bool
+	mouse      bool
+	// syncing reports whether a synchronized output block is open.
+	syncing bool
+	// windowTop is the buffer row the first row of the screen holds. Everything above it
+	// has scrolled into the terminal's scrollback and is never written again.
+	windowTop int
+	// reflow reports that the whole frame must be printed again, because a width change
+	// made every row the terminal holds stale.
+	reflow bool
+	// scrollOffset counts the rows the alternate screen window sits above the tail, which is
+	// the scrollback the application owns because a terminal keeps none there.
+	scrollOffset int
+	// prevWindowTop is the buffer row the screen started at on the last frame, so a window
+	// that moved can be painted again.
+	prevWindowTop int
+	// wheel turns wheel events into a row count.
+	wheel wheelScroll
+	// now is the clock the wheel accelerator reads; nil means time.Now.
+	now func() time.Time
+	// printStart reports that the first inline frame still has to print its whole content,
+	// so a first frame taller than the screen leaves its rows in the terminal.
+	printStart bool
+	// selection is the text selection the pointer is dragging, or nil when none is
+	// active.
+	selection *renderer.Selection
+	// pressing reports whether the left button is down.
+	pressing bool
+	// dragged reports whether the press moved, which separates a click from a
+	// selection.
+	dragged bool
+	// clipboard is the platform program a selection is also copied through.
+	clipboard clipboard.Target
+}
+
+// New prepares an engine for config. It rejects a screen mode that carries bits
+// this build does not know and leaves the terminal untouched until Run.
+func New(config Config) (*Engine, error) {
+	if err := config.Mode.Validate(); err != nil {
+		return nil, err
+	}
+	if config.In == nil {
+		config.In = os.Stdin
+	}
+	if config.Out == nil {
+		config.Out = os.Stdout
+	}
+	if config.MaxFPS <= 0 {
+		config.MaxFPS = DefaultMaxFPS
+	}
+	config.MaxFPS = min(config.MaxFPS, maxFPS)
+	return &Engine{config: config}, nil
+}
+
+// Run draws the tree its argument returns on every frame until the user quits,
+// then restores the terminal. hooks may be zero.
+//
+// Inline drawing asks the terminal where the cursor is before the first frame, so
+// the block starts where the prompt left the cursor instead of on the bottom row. It
+// asks again after a resize, so the block keeps its row. A terminal that does not
+// answer gets the block on the bottom rows.
+//
+// Run reads keys on a goroutine for as long as the input stream blocks, so a
+// stream that never returns leaves that goroutine behind when Run ends. A
+// terminal returns as soon as the next key arrives.
+func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
+	if root == nil {
+		return ErrNilRoot
+	}
+	if err := e.start(); err != nil {
+		e.stop()
+		return err
+	}
+	defer e.stop()
+	if hooks.Unmount != nil {
+		defer hooks.Unmount()
+	}
+	if hooks.Mount != nil {
+		hooks.Mount()
+	}
+
+	frames := time.NewTicker(frameInterval(e.config.MaxFPS))
+	defer frames.Stop()
+	events := make(chan pkginput.Event, 64)
+	if e.reader != nil {
+		go readEvents(e.reader, events, e.reports)
+	}
+	if e.state.Mode() == screen.Inline && e.output {
+		if err := e.placeInline(); err != nil {
+			return err
+		}
+	}
+	resizes := make(chan os.Signal, 4)
+	watchResize(resizes)
+	defer watchResizeStop(resizes)
+
+	for !e.state.Quitting() {
+		if err := e.draw(root); err != nil {
+			return err
+		}
+		select {
+		case <-frames.C:
+		case event, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			if e.dispatch(event, hooks) {
+				e.state.RequestQuit()
+			}
+		case <-resizes:
+			e.resize()
+		}
+	}
+	return nil
+}
+
+// Flush sends buffered frame bytes to the terminal.
+func (e *Engine) Flush() error {
+	if e.term == nil {
+		return nil
+	}
+	return e.term.Flush()
+}
+
+// Close restores the terminal if Run left it changed. It is safe to call more
+// than once and safe to call before Run.
+func (e *Engine) Close() error {
+	if e.term == nil {
+		return nil
+	}
+	return e.term.Close()
+}
+
+// start prepares the terminal and the frame buffers.
+func (e *Engine) start() error {
+	e.term = renderer.OpenTerminal(e.config.In, e.config.Out)
+	e.output = e.term.IsTerminal()
+	size, _ := e.term.Size()
+	mode := screen.Resolve(e.config.Mode, e.output)
+	e.state = state.New(mode, size.Width, size.Height)
+	// The row the inline block starts on is unknown until the terminal reports its
+	// cursor, which Run asks for before the first frame.
+	e.blockTop = -1
+	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
+	e.clipboard = clipboard.Resolve()
+	e.printStart = mode == screen.Inline
+	e.wheel = wheelScroll{lines: e.config.WheelLines, accelerate: !terminalAcceleratesWheel()}
+	e.front = renderer.NewBuffer(size.Width, size.Height)
+	e.back = renderer.NewBuffer(size.Width, size.Height)
+	reader, err := xinput.NewReader(e.term.In(), os.Getenv("TERM"), 0)
+	if err != nil {
+		return err
+	}
+	e.reader = reader
+	e.reports = make(chan int, 1)
+	if !e.output {
+		return nil
+	}
+	if err := e.term.EnableRaw(); err != nil {
+		return err
+	}
+	if err := e.term.HideCursor(); err != nil {
+		return err
+	}
+	if mode == screen.Alt {
+		if err := e.term.EnterAltScreen(); err != nil {
+			return err
+		}
+	}
+	_, err = e.term.Writer().WriteString(enableKeyEvents)
+	return err
+}
+
+// stop restores the terminal and closes the inline block.
+func (e *Engine) stop() {
+	if e.term == nil {
+		return
+	}
+	e.closeSync()
+	if e.reader != nil {
+		_ = e.reader.Close()
+	}
+	if e.state != nil && e.state.Mode() == screen.Inline && e.reserved > 0 {
+		e.closeInlineBlock()
+	}
+	if e.output {
+		_ = e.disableMouse()
+		e.term.Writer().WriteString(disableKeyEvents)
+	}
+	_ = e.term.Close()
+}
+
+// draw paints one frame and sends the cells that changed since the last frame. The
+// geometry of every painted element is kept as the frame tree.
+func (e *Engine) draw(root func(Frame) element.Element) error {
+	frame := e.frameContext()
+	tree := root(frame)
+	if tree == nil {
+		return ErrNoElement
+	}
+	viewport := frame.Viewport
+	// The tree is measured without a height limit: the buffers hold everything the frame
+	// paints, and the terminal shows a window into them, so content above the window is
+	// still ours and still on the terminal.
+	measured := tree.Measure(element.Constraints{
+		MaxWidth: viewport.Width,
+		Env:      element.Env{Terminal: viewport},
+	})
+	treeHeight := max(measured.Height, 1)
+	windowRows := min(treeHeight, viewport.Height)
+	offset := treeHeight - windowRows
+	if e.state.Mode() == screen.Alt {
+		// The alternate screen has no scrollback for the terminal to own, so the engine
+		// owns the viewport: scrollOffset counts the rows the window sits above the tail.
+		if treeHeight > e.treeHeight && e.scrollOffset > 0 {
+			// Rows that arrive while a reader is scrolled back must not move the view.
+			e.scrollOffset += treeHeight - e.treeHeight
+		}
+		limit := treeHeight - windowRows
+		e.scrollOffset = min(max(e.scrollOffset, 0), limit)
+		offset = limit - e.scrollOffset
+	}
+	rect := frameRect(element.Size{Width: measured.Width, Height: treeHeight}, viewport, e.state.Mode())
+	if e.state.Mode() == screen.Inline && !e.reflow && !e.printStart {
+		switch {
+		case windowRows != e.reserved:
+			if err := e.reanchorInline(windowRows, viewport.Height); err != nil {
+				return err
+			}
+			// A re-anchor erases the block, so the terminal holds nothing of the previous
+			// frame and every cell of the window has to be written again.
+			e.front.Clear()
+		case treeHeight > e.treeHeight && e.treeHeight >= viewport.Height:
+			// Every appended row moves the window down by one. Scrolling the terminal is what
+			// hands the rows that leave the window to its scrollback.
+			if err := e.scrollInline(treeHeight-e.treeHeight, viewport.Height); err != nil {
+				return err
+			}
+		}
+	}
+	e.treeHeight = treeHeight
+	e.windowTop = offset
+	e.contentHeight = rect.Height
+	env := element.Env{Terminal: viewport, Element: rect.Size()}
+	if e.front.Size().Width == viewport.Width {
+		// The same width and a taller frame: the rows already painted stay, which is what
+		// makes an appended row cost only that row.
+		e.front.Grow(treeHeight)
+	}
+	resetBuffer(e.back, viewport.Width, treeHeight)
+	painter := element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+	tree.Paint(painter)
+	if e.selection != nil {
+		e.selection.Highlight(e.back)
+	}
+	e.frame = element.Rect{Width: viewport.Width, Height: treeHeight}
+	e.nodes = painter.Nodes()
+	e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
+	if e.config.Mouse && e.output && !e.mouse {
+		if err := e.enableMouse(); err != nil {
+			return err
+		}
+	}
+	if e.reflow {
+		if err := e.reflowInline(e.back); err != nil {
+			return err
+		}
+		e.reflow = false
+	} else if e.printStart && e.state.Mode() == screen.Inline {
+		// The first inline frame prints every row from the cursor, so content that does not
+		// fit stays above the block in the terminal instead of never being drawn.
+		if err := e.printStartInline(e.back, viewport, windowRows); err != nil {
+			return err
+		}
+	} else if e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop {
+		// The window moved inside the frame, so the screen rows hold different cells even
+		// though the buffer did not change: the window is painted again from the buffer.
+		if err := e.writer.WriteRows(e.back, e.windowTop, windowRows); err != nil {
+			return err
+		}
+	} else if err := e.writer.WriteWindow(e.front, e.back, e.windowTop); err != nil {
+		return err
+	}
+	e.prevWindowTop = e.windowTop
+	e.closeSync()
+	if err := e.term.Flush(); err != nil {
+		return err
+	}
+	e.front, e.back = e.back, e.front
+	return nil
+}
+
+// frameContext reports the frame the loop draws next.
+func (e *Engine) frameContext() Frame {
+	viewport := e.state.Size()
+	rect := element.Rect{Width: viewport.Width, Height: viewport.Height}
+	if e.state.Mode() == screen.Inline {
+		rect.Height = min(max(e.contentHeight, 1), viewport.Height)
+	}
+	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame()}
+}
+
+// resize reacts to a terminal size change reported by the operating system.
+func (e *Engine) resize() {
+	size, _ := e.term.Size()
+	e.resizeTo(size)
+}
+
+// resizeTo reacts to a new terminal size. The front buffer is dropped so the next
+// frame repaints every row. Inline drawing clears the screen and draws from the first
+// row, because the size change reflowed the block to a row that cannot be mapped; this
+// is what pi's inline renderer does on every width or height change. The alternate
+// screen is cleared for the same reason.
+func (e *Engine) resizeTo(size element.Size) {
+	previous := e.state.Size()
+	if !e.state.Resize(size.Width, size.Height) {
+		return
+	}
+	// Every cell is laid out again for the new size, so both buffers take the new
+	// geometry and the previous frame is emptied: the next frame writes every cell the
+	// tree paints instead of diffing against cells that belong to the old size.
+	e.front.Resize(size.Width, size.Height)
+	e.front.Clear()
+	e.back.Resize(size.Width, size.Height)
+	e.contentHeight = 0
+	e.treeHeight = 0
+	e.selection = nil
+	e.pressing = false
+	if e.state.Mode() == screen.Inline {
+		if previous.Width != size.Width {
+			// A width change rewraps every row, so what the terminal holds is stale down to
+			// its scrollback. The next frame clears both and prints the whole frame again.
+			e.reflow = true
+			e.reserved = 0
+			e.blockTop = 0
+			return
+		}
+		// A height change only decides how much of the frame fits, so the block is cleared
+		// and drawn again from the first row, the way pi's inline renderer does it.
+		e.openSync()
+		_, _ = e.term.Writer().WriteString(eraseScreen + cursorHome)
+		e.reserved = 0
+		e.blockTop = 0
+		return
+	}
+	if e.output {
+		_, _ = e.term.Writer().WriteString(eraseScreen)
+	}
+}
+
+// openSync starts a synchronized output block unless one is already open, so the erase
+// a resize writes and the frame that follows reach the terminal as one update.
+func (e *Engine) openSync() {
+	if e.syncing {
+		return
+	}
+	e.syncing = true
+	_, _ = e.term.Writer().WriteString(beginSync)
+}
+
+// closeSync ends the synchronized output block openSync started, if one is open.
+func (e *Engine) closeSync() {
+	if !e.syncing {
+		return
+	}
+	e.syncing = false
+	_, _ = e.term.Writer().WriteString(endSync)
+}
+
+// frameRect reports the rect one frame occupies: the whole viewport on the alternate
+// screen, and the height the content asks for inline, both clipped to the viewport.
+// measured is the size the tree asked for, which may be taller than the viewport.
+func frameRect(measured element.Size, viewport element.Size, mode screen.Mode) element.Rect {
+	rect := element.Rect{Width: viewport.Width, Height: viewport.Height}
+	if mode == screen.Alt {
+		return rect
+	}
+	rect.Height = min(max(measured.Height, 1), viewport.Height)
+	return rect
+}
+
+// resetBuffer gives buffer the size a frame needs and clears it, so the frame about to be
+// painted starts from blank cells.
+func resetBuffer(buffer *renderer.Buffer, width, height int) {
+	if buffer.Size() != (element.Size{Width: width, Height: height}) {
+		buffer.Resize(width, height)
+		return
+	}
+	buffer.Clear()
+}
+
+// frameInterval reports how long one frame may take at fps.
+func frameInterval(fps int) time.Duration {
+	if fps <= 0 {
+		fps = DefaultMaxFPS
+	}
+	return time.Second / time.Duration(min(fps, maxFPS))
+}

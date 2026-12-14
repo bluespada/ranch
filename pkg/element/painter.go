@@ -1,0 +1,125 @@
+package element
+
+import "github.com/bluespada/ranch/pkg/style"
+
+// Painter draws into a Frame, clipped to the rect one element owns, and records
+// the geometry of every child painted through it.
+//
+// Every coordinate a painter accepts is local to its own rect: an element draws at
+// (0, 0) to reach the top left cell of the space it was given.
+type Painter struct {
+	frame    Frame
+	rect     Rect
+	env      Env
+	children []Node
+	// ink is the box of the cells written through this painter, in frame coordinates.
+	ink Rect
+}
+
+// NewPainter returns a painter for r inside frame, clipped to the frame bounds.
+// The environment is derived from the frame size and the rect.
+func NewPainter(frame Frame, r Rect) *Painter {
+	size := frame.Size()
+	return NewPainterIn(frame, r, Env{Terminal: size, Element: r.Size()})
+}
+
+// NewPainterIn returns a painter for r inside frame with an explicit environment,
+// which is how a nested element receives the viewport size and its parent box.
+func NewPainterIn(frame Frame, r Rect, env Env) *Painter {
+	bounds := Rect{Width: frame.Size().Width, Height: frame.Size().Height}
+	return &Painter{frame: frame, rect: r.Intersect(bounds), env: env}
+}
+
+// Rect reports the rect this painter owns in frame coordinates.
+func (p *Painter) Rect() Rect {
+	return p.rect
+}
+
+// Size reports the size of the rect this painter owns.
+func (p *Painter) Size() Size {
+	return p.rect.Size()
+}
+
+// Env reports the geometry this element is painted in.
+func (p *Painter) Env() Env {
+	return p.env
+}
+
+// Nodes reports the children painted so far, in painting order.
+func (p *Painter) Nodes() []Node {
+	return p.children
+}
+
+// Ink reports the box of the cells written through this painter, in frame
+// coordinates. A painter that wrote nothing reports the zero rect, and a click is
+// only reported inside ink, so an element answers where it drew.
+func (p *Painter) Ink() Rect {
+	return p.ink
+}
+
+// Child paints child into rect and records the geometry it occupied. rect is
+// relative to this painter, so a child at the origin of the space uses
+// Rect{Width: w, Height: h}. The child is clipped to the parent rect.
+func (p *Painter) Child(child Element, rect Rect) {
+	absolute := Rect{
+		X:      p.rect.X + rect.X,
+		Y:      p.rect.Y + rect.Y,
+		Width:  rect.Width,
+		Height: rect.Height,
+	}.Intersect(p.rect)
+	env := Env{
+		Terminal: p.env.Terminal,
+		Element:  absolute.Size(),
+		Parent:   p.rect.Size(),
+	}
+	sub := &Painter{frame: p.frame, rect: absolute, env: env}
+	child.Paint(sub)
+	p.children = append(p.children, Node{
+		Element:  child,
+		Rect:     absolute,
+		Ink:      sub.ink,
+		Env:      env,
+		Children: sub.children,
+	})
+}
+
+// Set writes one cell at x, y in this painter's coordinates and drops cells
+// outside the rect. The cell widens the painter's ink, by both columns when the rune
+// is wide, and a wide rune at the right edge only claims the column that fits.
+func (p *Painter) Set(x, y int, r rune, st style.Style) {
+	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
+		return
+	}
+	p.frame.Set(p.rect.X+x, p.rect.Y+y, r, st)
+	cell := Rect{
+		X:      p.rect.X + x,
+		Y:      p.rect.Y + y,
+		Width:  min(max(RuneWidth(r), 1), p.rect.Width-x),
+		Height: 1,
+	}
+	p.ink = p.ink.Union(cell)
+}
+
+// Text writes s starting at x, y and advances by the display width of each rune.
+// A wide rune that does not fit before the right edge is dropped whole.
+func (p *Painter) Text(x, y int, s string, st style.Style) {
+	for _, r := range s {
+		width := RuneWidth(r)
+		if width == 0 {
+			continue
+		}
+		if x >= 0 && x+width <= p.rect.Width {
+			p.Set(x, y, r, st)
+		}
+		x += width
+	}
+}
+
+// Fill writes ch into every cell of r, in this painter's coordinates.
+func (p *Painter) Fill(r Rect, ch rune, st style.Style) {
+	for y := r.Y; y < r.Y+r.Height; y++ {
+		for x := r.X; x < r.X+r.Width; x++ {
+			p.Set(x, y, ch, st)
+		}
+	}
+}

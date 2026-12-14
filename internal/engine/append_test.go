@@ -1,0 +1,114 @@
+package engine
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/bluespada/ranch/internal/renderer"
+	"github.com/bluespada/ranch/pkg/element"
+)
+
+// column returns the strings as a column of one-line rows.
+func column(rows ...string) element.Element {
+	children := make([]element.Element, len(rows))
+	for i, row := range rows {
+		children[i] = element.Text{Child: row}
+	}
+	return element.Box{Children: children}
+}
+
+// TestInlineAppend pins what an appended row costs once the block fills the screen: the
+// terminal scrolls, the rows above stay in its scrollback, and only the new row is
+// written. It is what makes an inline log grow by scrolling rather than repainting.
+func TestInlineAppend(t *testing.T) {
+	t.Run("should_scroll_and_write_only_the_new_row_when_the_block_is_full", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 3)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+		full := func(Frame) element.Element { return column("a", "b", "c") }
+		grown := func(Frame) element.Element { return column("a", "b", "c", "d") }
+
+		firstErr := engine.draw(full)
+		engine.term.Flush()
+		before := out.String()
+		secondErr := engine.draw(grown)
+		engine.term.Flush()
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		delta := out.String()[len(before):]
+		const want = "\x1b[3;1H\r\n\x1b[1;1H" + "\x1b[2B\rd\x1b[2A\r"
+		if delta != want {
+			t.Fatalf("frame delta = %q, want %q", delta, want)
+		}
+		if engine.treeHeight != 4 {
+			t.Fatalf("treeHeight = %d, want 4", engine.treeHeight)
+		}
+		if engine.reserved != 3 {
+			t.Fatalf("reserved = %d, want the block to stay at the viewport height 3", engine.reserved)
+		}
+	})
+
+	t.Run("should_show_the_new_row_at_the_bottom_after_the_scroll", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 3)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+
+		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
+		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d") })
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		if engine.windowTop != 1 {
+			t.Fatalf("windowTop = %d, want the window to start at the second row", engine.windowTop)
+		}
+		got := trimmedLines(engine.front)
+		if len(got) != 4 || got[0] != "a" || got[3] != "d" {
+			t.Fatalf("buffer = %v, want the whole frame [a b c d]", got)
+		}
+	})
+
+	t.Run("should_reanchor_instead_of_scrolling_when_the_block_is_not_full", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 3)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+
+		firstErr := engine.draw(func(Frame) element.Element { return column("a") })
+		engine.term.Flush()
+		before := out.String()
+		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b") })
+		engine.term.Flush()
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		delta := out.String()[len(before):]
+		const want = "\x1b[3;1H\x1b[J\r\n\x1b[1A\r" + "\ra\x1b[1B\rb\x1b[1A\r"
+		if delta != want {
+			t.Fatalf("frame delta = %q, want %q", delta, want)
+		}
+	})
+
+	t.Run("should_scroll_by_every_appended_row_when_several_arrive_at_once", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 3)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+
+		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
+		engine.term.Flush()
+		before := out.String()
+		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d", "e") })
+		engine.term.Flush()
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		delta := out.String()[len(before):]
+		const want = "\x1b[3;1H\r\n\r\n\x1b[1;1H" + "\x1b[1B\rd\x1b[1B\re\x1b[2A\r"
+		if delta != want {
+			t.Fatalf("frame delta = %q, want %q", delta, want)
+		}
+	})
+}

@@ -1,0 +1,204 @@
+package renderer_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/bluespada/ranch/internal/renderer"
+	"github.com/bluespada/ranch/pkg/element"
+	"github.com/bluespada/ranch/pkg/style"
+)
+
+func TestWriterAbsolute(t *testing.T) {
+	t.Run("should_position_cursor_when_writing_changed_cells", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(5, 1)
+		next := renderer.NewBuffer(5, 1)
+		next.Set(0, 0, 'h', style.Style{})
+		next.Set(1, 0, 'i', style.Style{})
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;1Hhi"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_emit_style_and_reset_when_cell_carries_a_style", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(3, 1)
+		next := renderer.NewBuffer(3, 1)
+		next.Set(0, 0, 'h', style.Style{Fg: style.Red})
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;1H\x1b[0;31mh\x1b[0m"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_erase_line_when_row_content_shrinks", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(5, 1)
+		for i, r := range "hello" {
+			previous.Set(i, 0, r, style.Style{})
+		}
+		next := renderer.NewBuffer(5, 1)
+		next.Set(0, 0, 'h', style.Style{})
+		next.Set(1, 0, 'e', style.Style{})
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;3H\x1b[K"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_skip_continuation_cell_when_rune_is_wide", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(4, 1)
+		next := renderer.NewBuffer(4, 1)
+		next.Set(0, 0, '日', style.Style{})
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;1H日"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_write_nothing_when_frames_match", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(4, 2)
+		next := renderer.NewBuffer(4, 2)
+		previous.Set(1, 1, 'x', style.Style{})
+		next.Set(1, 1, 'x', style.Style{})
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		if out.String() != "" {
+			t.Fatalf("output = %q, want no output", out.String())
+		}
+	})
+}
+
+func TestWriterInline(t *testing.T) {
+	t.Run("should_move_relative_to_first_row_when_writing_inline", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, true)
+		previous := renderer.NewBuffer(5, 2)
+		next := renderer.NewBuffer(5, 2)
+		next.Set(0, 1, 'o', style.Style{})
+		next.Set(1, 1, 'k', style.Style{})
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1B\rok\x1b[1A\r"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_return_cursor_to_first_row_when_frame_ends", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, true)
+		previous := renderer.NewBuffer(5, 3)
+		next := renderer.NewBuffer(5, 3)
+		next.Set(0, 0, 'a', style.Style{})
+		next.Set(0, 2, 'c', style.Style{})
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\ra\x1b[2B\rc\x1b[2A\r"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+}
+
+// TestWriterCellUpdates pins the promise that a frame is differential at cell
+// level: a text change repaints the cells that changed, never a whole row.
+func TestWriterCellUpdates(t *testing.T) {
+	t.Run("should_paint_only_the_digit_when_text_changes_inside_a_border", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(5, 3)
+		next := renderer.NewBuffer(5, 3)
+		paint := func(buffer *renderer.Buffer, digit string) {
+			buffer.Clear()
+			box := element.Box{
+				Style:    element.BoxStyle{Border: element.BorderOutline{}},
+				Children: []element.Element{element.Text{Child: digit}},
+			}
+			box.Paint(element.NewPainter(buffer, element.Rect{Width: 5, Height: 3}))
+		}
+		paint(previous, "1")
+		paint(next, "2")
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[2;2H2"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_paint_nothing_when_only_the_frame_buffer_is_repainted", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(5, 3)
+		next := renderer.NewBuffer(5, 3)
+		paint := func(buffer *renderer.Buffer) {
+			buffer.Clear()
+			box := element.Box{
+				Style:    element.BoxStyle{Border: element.BorderOutline{}},
+				Children: []element.Element{element.Text{Child: "1"}},
+			}
+			box.Paint(element.NewPainter(buffer, element.Rect{Width: 5, Height: 3}))
+		}
+		paint(previous)
+		paint(next)
+
+		err := writer.Write(previous, next)
+
+		if err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		if out.String() != "" {
+			t.Fatalf("output = %q, want no output", out.String())
+		}
+	})
+}

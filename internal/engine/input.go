@@ -1,0 +1,254 @@
+package engine
+
+import (
+	"time"
+
+	xinput "github.com/charmbracelet/x/input"
+
+	"github.com/bluespada/ranch/internal/clipboard"
+	input "github.com/bluespada/ranch/internal/input"
+	"github.com/bluespada/ranch/internal/renderer"
+	"github.com/bluespada/ranch/pkg/element"
+	pkginput "github.com/bluespada/ranch/pkg/input"
+	"github.com/bluespada/ranch/pkg/screen"
+)
+
+// Control sequences the engine sends for pointer and keyboard reporting.
+const (
+	// enableMouseTracking asks for button presses, button motion and the extended SGR
+	// coordinate encoding, so a drag can select text as well as click.
+	enableMouseTracking = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+	// disableMouseTracking undoes enableMouseTracking.
+	disableMouseTracking = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
+	// enableKeyEvents asks for key release and repeat events with the Kitty
+	// keyboard protocol flag 2. Terminals without the protocol ignore it.
+	enableKeyEvents = "\x1b[>2u"
+	// disableKeyEvents pops the flag enableKeyEvents pushed.
+	disableKeyEvents = "\x1b[<u"
+	// cursorReport asks the terminal to report where the cursor is.
+	cursorReport = "\x1b[6n"
+)
+
+// cursorReportTimeout bounds the wait for that report. A terminal that stays silent
+// has its inline block anchored to the bottom of the screen instead.
+const cursorReportTimeout = 300 * time.Millisecond
+
+// quitKey reports whether a key press stops the loop.
+//
+// q, Q and Escape always stop it. Control-C stops it only when the application asks
+// for that, either as the control character a legacy terminal sends or as c with
+// the control modifier a Kitty terminal reports.
+func quitKey(key pkginput.Key, ctrlC bool) bool {
+	switch key.Code {
+	case pkginput.KeyEsc, 'q', 'Q':
+		return true
+	case 0x03:
+		return ctrlC
+	case pkginput.KeyC:
+		return ctrlC && key.Mods.Contains(pkginput.ModCtrl)
+	}
+	return false
+}
+
+// readEvents forwards parsed input events to the loop until the reader is closed.
+// Cursor position reports go to reports, which is how the engine learns the row an
+// inline block starts on. A loop that cannot keep up drops events instead of
+// blocking the parser.
+func readEvents(reader *xinput.Reader, events chan<- pkginput.Event, reports chan<- int) {
+	defer close(events)
+	for {
+		parsed, err := reader.ReadEvents()
+		for _, event := range parsed {
+			if position, ok := event.(xinput.CursorPositionEvent); ok {
+				select {
+				case reports <- position.Y:
+				default:
+				}
+				continue
+			}
+			translated, ok := input.Translate(event)
+			if !ok {
+				continue
+			}
+			select {
+			case events <- translated:
+			default:
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// placeInline starts the inline block on the row the cursor is on, so the first frame
+// is drawn below the prompt instead of on the bottom row of the screen.
+func (e *Engine) placeInline() error {
+	row, err := e.askCursorRow(cursorReportTimeout)
+	e.blockTop = row
+	return err
+}
+
+// askCursorRow asks the terminal where the cursor is and reports the row it answers
+// with, or -1 when nothing arrives within timeout.
+func (e *Engine) askCursorRow(timeout time.Duration) (int, error) {
+	if _, err := e.term.Writer().WriteString(cursorReport); err != nil {
+		return -1, err
+	}
+	if err := e.term.Flush(); err != nil {
+		return -1, err
+	}
+	return awaitRow(e.reports, timeout), nil
+}
+
+// awaitRow reports the cursor row the terminal sent, or -1 when it does not answer in
+// time, which anchors the inline block to the bottom of the screen.
+func awaitRow(reports <-chan int, timeout time.Duration) int {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case row := <-reports:
+		return row
+	case <-timer.C:
+		return -1
+	}
+}
+
+// enableMouse turns pointer reporting on once.
+func (e *Engine) enableMouse() error {
+	if e.mouse {
+		return nil
+	}
+	e.mouse = true
+	_, err := e.term.Writer().WriteString(enableMouseTracking)
+	return err
+}
+
+// disableMouse turns pointer reporting off when it was on.
+func (e *Engine) disableMouse() error {
+	if !e.mouse {
+		return nil
+	}
+	e.mouse = false
+	_, err := e.term.Writer().WriteString(disableMouseTracking)
+	return err
+}
+
+// framePoint reports the frame cell a screen cell points at, and whether it lands inside
+// the frame. The alternate screen starts at the top of the screen, so its cells map
+// directly; an inline block is offset by the row it starts on. Both add the rows that
+// scrolled above the window, because the frame holds everything the elements painted.
+func (e *Engine) framePoint(mouse pkginput.Mouse) (element.Point, bool) {
+	row := mouse.Y
+	if e.state.Mode() == screen.Inline {
+		row -= e.inlineTop()
+	}
+	point := element.Point{X: mouse.X, Y: row + e.windowTop}
+	if !e.frame.Contains(point) {
+		return element.Point{}, false
+	}
+	return point, true
+}
+
+// dispatch handles one input event and reports whether the loop must stop.
+func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
+	switch value := event.(type) {
+	case pkginput.Key:
+		if value.Kind == pkginput.KeyRelease {
+			if hooks.KeyRelease != nil {
+				hooks.KeyRelease(value)
+			}
+			return false
+		}
+		if hooks.KeyPress != nil && hooks.KeyPress(value) {
+			return false
+		}
+		if e.scrollKey(value) {
+			return false
+		}
+		if value.Kind == pkginput.KeyRepeat {
+			return false
+		}
+		return quitKey(value, e.config.CtrlCExit)
+	case pkginput.Mouse:
+		e.mouseEvent(value)
+	}
+	return false
+}
+
+// mouseEvent updates the text selection from a pointer event and dispatches a click
+// when the press ended without moving, so dragging selects instead of clicking.
+func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
+	switch mouse.Kind {
+	case pkginput.MouseWheel:
+		e.scrollWheel(mouse)
+	case pkginput.MouseClick:
+		if mouse.Button != pkginput.ButtonLeft {
+			return
+		}
+		point, inside := e.framePoint(mouse)
+		if !inside {
+			return
+		}
+		e.pressing = true
+		e.dragged = false
+		e.selection = &renderer.Selection{Anchor: point, Focus: point}
+	case pkginput.MouseMotion:
+		if !e.pressing || e.selection == nil {
+			return
+		}
+		point, inside := e.framePoint(mouse)
+		if !inside {
+			return
+		}
+		e.selection.Focus = point
+		if point != e.selection.Anchor {
+			e.dragged = true
+		}
+	case pkginput.MouseRelease:
+		if mouse.Button != pkginput.ButtonLeft || !e.pressing || e.selection == nil {
+			return
+		}
+		e.pressing = false
+		if !e.dragged {
+			point := e.selection.Anchor
+			e.selection = nil
+			e.root.ClickAt(point)
+			return
+		}
+		if e.config.CopyOnSelect {
+			_ = e.CopySelection()
+		}
+	}
+}
+
+// SelectedText reports the text the current selection covers, and the empty string
+// when nothing is selected.
+func (e *Engine) SelectedText() string {
+	if e.selection == nil || e.front == nil {
+		return ""
+	}
+	return e.selection.Text(e.front)
+}
+
+// CopySelection copies the selected text to the clipboard. The text is written as OSC
+// 52, which a terminal without support ignores, and piped to the platform clipboard
+// program when one is installed. The program runs on its own goroutine, because a
+// clipboard program can wait for a display session and the frame loop must not.
+func (e *Engine) CopySelection() error {
+	text := e.SelectedText()
+	if text == "" || e.term == nil {
+		return nil
+	}
+	if _, err := e.term.Writer().WriteString(clipboard.OSC52(text)); err != nil {
+		return err
+	}
+	if err := e.term.Flush(); err != nil {
+		return err
+	}
+	if e.clipboard.Available() {
+		target := e.clipboard
+		go func() { _ = target.Copy(text) }()
+	}
+	return nil
+}

@@ -1,0 +1,100 @@
+package renderer_test
+
+import (
+	"testing"
+
+	"github.com/bluespada/ranch/internal/renderer"
+	"github.com/bluespada/ranch/pkg/element"
+	"github.com/bluespada/ranch/pkg/style"
+)
+
+func TestBufferSet(t *testing.T) {
+	t.Run("should_store_rune_and_style_when_cell_is_set", func(t *testing.T) {
+		buffer := renderer.NewBuffer(3, 1)
+
+		buffer.Set(1, 0, 'x', style.Style{Fg: style.Red})
+
+		got := buffer.Cell(1, 0)
+		want := renderer.Cell{Rune: 'x', Style: style.Style{Fg: style.Red}}
+		if got != want {
+			t.Fatalf("Cell(1,0) = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("should_mark_continuation_when_rune_is_wide", func(t *testing.T) {
+		buffer := renderer.NewBuffer(3, 1)
+
+		buffer.Set(0, 0, '日', style.Style{})
+
+		if got := buffer.Cell(0, 0); got.Rune != '日' || got.Wide {
+			t.Fatalf("Cell(0,0) = %+v, want the wide rune and Wide false", got)
+		}
+		if got := buffer.Cell(1, 0); !got.Wide {
+			t.Fatalf("Cell(1,0) = %+v, want Wide true", got)
+		}
+	})
+
+	t.Run("should_ignore_set_when_coordinates_are_outside_buffer", func(t *testing.T) {
+		buffer := renderer.NewBuffer(3, 1)
+
+		buffer.Set(-1, 0, 'a', style.Style{})
+		buffer.Set(3, 0, 'b', style.Style{})
+		buffer.Set(0, 1, 'c', style.Style{})
+
+		if got := buffer.Lines(); len(got) != 1 || got[0] != "   " {
+			t.Fatalf("Lines() = %q, want %q", got, []string{"   "})
+		}
+	})
+}
+
+func TestBufferLines(t *testing.T) {
+	t.Run("should_fill_every_row_with_spaces_when_buffer_is_new", func(t *testing.T) {
+		buffer := renderer.NewBuffer(2, 2)
+
+		got := buffer.Lines()
+
+		want := []string{"  ", "  "}
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("Lines() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_render_runes_when_cells_were_written", func(t *testing.T) {
+		buffer := renderer.NewBuffer(4, 1)
+		buffer.Set(0, 0, 'h', style.Style{})
+		buffer.Set(1, 0, 'i', style.Style{})
+
+		got := buffer.Lines()
+
+		if got[0] != "hi  " {
+			t.Fatalf("Lines()[0] = %q, want %q", got[0], "hi  ")
+		}
+	})
+}
+
+func TestBufferResize(t *testing.T) {
+	t.Run("should_drop_cells_when_buffer_shrinks", func(t *testing.T) {
+		buffer := renderer.NewBuffer(4, 2)
+		buffer.Set(3, 1, 'x', style.Style{})
+
+		buffer.Resize(2, 1)
+
+		if got := buffer.Size(); got != (element.Size{Width: 2, Height: 1}) {
+			t.Fatalf("Size() = %v, want %v", got, element.Size{Width: 2, Height: 1})
+		}
+		if got := buffer.Lines(); len(got) != 1 || got[0] != "  " {
+			t.Fatalf("Lines() = %q, want %q", got, []string{"  "})
+		}
+	})
+
+	t.Run("should_clear_cells_when_buffer_grows", func(t *testing.T) {
+		buffer := renderer.NewBuffer(2, 1)
+		buffer.Set(0, 0, 'x', style.Style{})
+
+		buffer.Resize(3, 2)
+
+		if got := buffer.Lines(); got[0] != "   " || got[1] != "   " {
+			t.Fatalf("Lines() = %q, want two blank rows", got)
+		}
+	})
+}

@@ -1,0 +1,225 @@
+package ranch
+
+import (
+	"fmt"
+	"io"
+
+	"github.com/bluespada/ranch/internal/engine"
+	"github.com/bluespada/ranch/pkg/element"
+	"github.com/bluespada/ranch/pkg/screen"
+)
+
+// ScreenMode selects the screen buffer frames are drawn into. Combine values
+// with |.
+//
+// Requesting both modes draws on the alternate screen when the output is a
+// terminal, because that leaves the scrollback untouched, and falls back to
+// inline drawing otherwise.
+type ScreenMode = screen.Mode
+
+// Screen modes.
+const (
+	// InlineRenderer draws frames into the normal screen buffer, below whatever
+	// the shell printed before. Its rows are reused on every frame and the last
+	// frame stays on screen after the program exits.
+	InlineRenderer ScreenMode = screen.Inline
+	// AltRenderer draws frames into the alternate screen buffer, which the
+	// terminal restores on exit. The whole viewport belongs to the frame.
+	AltRenderer ScreenMode = screen.Alt
+)
+
+// ErrScreenMode reports a ScreenMode value that carries a bit this build does not
+// know.
+var ErrScreenMode = screen.ErrUnknownMode
+
+// Options configures a Runtime.
+type Options struct {
+	// ScreenMode selects where frames are drawn. The zero value asks for both:
+	// the alternate screen on a terminal, inline drawing otherwise.
+	ScreenMode ScreenMode
+	// MaxFPS caps how many frames are drawn per second. Zero and negative values
+	// draw at 30 frames per second; values above 240 are clamped to 240.
+	MaxFPS int
+	// CtrlCExit makes Control-C stop the loop. It is off by default so an
+	// application can keep Control-C for itself; q, Q and Escape always stop the
+	// loop.
+	CtrlCExit bool
+	// ClearOnExit erases the last inline frame when the loop ends, so the shell
+	// prompt takes its place instead of appearing below it. The alternate screen is
+	// restored by the terminal, so the option only applies to inline drawing.
+	ClearOnExit bool
+	// Mouse asks the terminal to report pointer events so OnClick runs. It is off by
+	// default because reporting takes the mouse from the terminal: while it is on,
+	// dragging over text selects inside the application instead of in the terminal.
+	// pi's inline renderer never captures the mouse, and its alternate screen makes
+	// the same trade with an option.
+	Mouse bool
+	// CopyOnSelect copies a selection when the drag that made it ends. It is off by
+	// default, so a drag never writes the clipboard on its own.
+	CopyOnSelect bool
+	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
+	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
+	// spin. A terminal that accelerates wheel input itself always moves one row.
+	WheelLines int
+	// In and Out are the streams keys are read from and frames are written to.
+	// They default to os.Stdin and os.Stdout.
+	In  io.Reader
+	Out io.Writer
+}
+
+// Component is an application that draws itself. Render is called once per frame
+// and its tree is discarded afterwards, so the tree is rebuilt from application
+// state on every call.
+type Component interface {
+	Render() Element
+}
+
+// Runtime is a ranch application that owns the terminal.
+type Runtime struct {
+	engine *engine.Engine
+}
+
+// New prepares a runtime for opts.
+//
+// New returns ErrScreenMode when opts.ScreenMode carries a bit this build does
+// not know. It does not change the terminal: Render does, and either the end of
+// Render or Close restores it.
+func New(opts Options) (*Runtime, error) {
+	prepared, err := engine.New(engine.Config{
+		Mode:         opts.ScreenMode,
+		MaxFPS:       opts.MaxFPS,
+		CtrlCExit:    opts.CtrlCExit,
+		ClearOnExit:  opts.ClearOnExit,
+		Mouse:        opts.Mouse,
+		CopyOnSelect: opts.CopyOnSelect,
+		WheelLines:   opts.WheelLines,
+		In:           opts.In,
+		Out:          opts.Out,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Runtime{engine: prepared}, nil
+}
+
+// Render draws frames until the user quits and then restores the terminal.
+//
+// The argument is a Component, a static Element, or a func() Element. A Component
+// is the usual choice because its tree is rebuilt on every frame. A Component that
+// implements Mounted, Unmounted or Stateful gets its lifecycle and state actor
+// driven by the loop.
+func (r *Runtime) Render(application any) error {
+	component, err := asComponent(application)
+	if err != nil {
+		return err
+	}
+	return r.engine.Run(r.frameOf(component), hooksOf(component))
+}
+
+// Flush sends buffered frame bytes to the terminal. Render flushes after every
+// frame, so this is only needed for output written between frames.
+func (r *Runtime) Flush() error {
+	return r.engine.Flush()
+}
+
+// Close restores the terminal. It is safe to call after Render has returned and
+// safe to call more than once.
+func (r *Runtime) Close() error {
+	return r.engine.Close()
+}
+
+// ScrollBy moves the viewport of the alternate screen by rows, positive towards older rows
+// and negative back towards the tail. Inline drawing ignores it, because there the terminal
+// owns the scrollback. An application that binds its own keys calls this; the engine already
+// binds the wheel and the page keys.
+func (r *Runtime) ScrollBy(rows int) {
+	if r == nil || r.engine == nil {
+		return
+	}
+	r.engine.ScrollBy(rows)
+}
+
+// SelectedText reports the text the current pointer selection covers, and the empty
+// string when nothing is selected. A selection exists only while Mouse is on and the
+// user is dragging or has just dragged.
+func (r *Runtime) SelectedText() string {
+	if r == nil || r.engine == nil {
+		return ""
+	}
+	return r.engine.SelectedText()
+}
+
+// CopySelection copies the selection to the clipboard. The text goes through OSC 52 and
+// through a platform clipboard program when one is installed, so it reaches the
+// clipboard through a terminal that refuses the sequence too. The program runs in the
+// background, so its failure is not reported. An application that binds its own copy key
+// calls this; CopyOnSelect calls it when a drag ends.
+func (r *Runtime) CopySelection() error {
+	if r == nil || r.engine == nil {
+		return nil
+	}
+	return r.engine.CopySelection()
+}
+
+// frameOf wraps a component into the builder the engine calls once per frame. The
+// builder applies queued state mutations, then opens the hook session Render reads
+// the terminal size and state in.
+func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Element {
+	apply := func() {}
+	if stateful, ok := component.(Stateful); ok {
+		apply = stateful.ApplyStateUpdates
+	}
+	return func(frame engine.Frame) element.Element {
+		apply()
+		beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()})
+		defer endFrame()
+		return component.Render()
+	}
+}
+
+// hooksOf reports the lifecycle and input callbacks a component implements.
+func hooksOf(component Component) engine.Hooks {
+	hooks := engine.Hooks{KeyPress: keyPressHandler(component)}
+	if mounted, ok := component.(Mounted); ok {
+		hooks.Mount = mounted.OnMount
+	}
+	if unmounted, ok := component.(Unmounted); ok {
+		hooks.Unmount = unmounted.OnUnmount
+	}
+	if releaser, ok := component.(KeyReleaser); ok {
+		hooks.KeyRelease = releaser.OnKeyRelease
+	}
+	return hooks
+}
+
+// asComponent adapts the values Render accepts.
+func asComponent(application any) (Component, error) {
+	switch value := application.(type) {
+	case Component:
+		return value, nil
+	case func() Element:
+		return componentFunc(value), nil
+	case Element:
+		return staticComponent{tree: value}, nil
+	default:
+		return nil, fmt.Errorf("ranch: Render does not accept %T", application)
+	}
+}
+
+// componentFunc adapts a plain function into a Component.
+type componentFunc func() Element
+
+// Render implements Component.
+func (f componentFunc) Render() Element {
+	return f()
+}
+
+// staticComponent draws one tree on every frame.
+type staticComponent struct {
+	tree Element
+}
+
+// Render implements Component.
+func (c staticComponent) Render() Element {
+	return c.tree
+}
