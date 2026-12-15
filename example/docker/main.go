@@ -527,6 +527,7 @@ func (app *App) Render() ranch.Element {
 			Selected: cursor,
 			OnSelect: app.selectIndex,
 			Style: ranch.TableStyle{
+				Responsive:         true,
 				HeaderColor:        ranch.ColorBrightBlack,
 				SelectedColor:      ranch.ColorBrightWhite,
 				SelectedBackground: cursorBackground,
