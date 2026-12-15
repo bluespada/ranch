@@ -47,7 +47,7 @@ func (app *App) Render() ranch.Element {
 
 `Runtime.Render` binds every state returned by `UsedStates` before the loop starts. `StateSet` implements both `StateUser` and `StateLookup` for this. `Runtime.BindState` remains available for a state created outside a component.
 
-Using any bound state turns off ticker drawing for the whole component. Other sources of change, such as a time-based animation or an unbound polled value, then call `Runtime.Wake` when they need a frame. Background state updates coalesce into one check and respect `MaxFPS`; an update that changes a value the frame read draws, and one that leaves every read unchanged is skipped. Input and resize events run their handlers immediately, and the following frame is skipped when the handlers changed nothing the frame read. An application that binds no state still wakes on every tick, but the frame is skipped when its recorded dependencies did not change.
+Using any bound state turns off ticker drawing for the whole component. Other sources of change, such as a time-based animation or an unbound polled value, then call `Runtime.Wake` when they need a frame. Background state updates coalesce into one check and respect `MaxFPS`; an update that changes a value the frame read draws, and one that leaves every read unchanged is skipped. Input and resize events always draw the next frame because their handlers can change application fields the engine cannot see through recorded dependencies. Pointer motion without a pressed button only updates the pointer shape and does not draw unless it changes a selection. An application that binds no state still wakes on every tick, but the frame is skipped when its recorded dependencies did not change.
 
 ## Shared stores
 
@@ -116,6 +116,8 @@ The store API returns errors at the call boundary:
 
 `UseStore` reads a value during `Render` and returns no error. A failed lookup must not leave a half-built tree, so it returns the zero value instead. A wrong key or wrong type is a programming error.
 
+The returned value is a copy, but a struct holding a slice or map shares that backing storage. Changing the returned slice or map in place does not bump the store version. Write through `Store.Update` so the change reaches the store and frame skipping sees it.
+
 ## Updates and applying
 
 `Store.Update` queues a typed mutation and wakes the runtime through the embedded `State`. The mutation runs on the render goroutine when `Apply` runs, never while `Render` is reading the value.
@@ -137,6 +139,6 @@ Two stores apply in separate queues. There is no transaction API because a trans
 
 Each applied mutation increments the store's version. `UseStore` records the store and the version it read in the current frame session. Before the next frame the engine compares that version with the current one: a store mutation draws a frame even when the store value happens to compare equal, while an unchanged version lets the frame be skipped when every other recorded dependency also matches.
 
-Frame skipping compares `UseState` read values against deep-copied snapshots, `UseStore` versions, and `UseMotion` read values. When all of them match and no animation is moving, `Render` is not called, the tree is not painted, and the frame number does not advance. A first frame, terminal resize, scroll, pointer selection change, and `Runtime.Wake` always draw. See [Runtime and options](runtime.md#frame-skipping).
+Frame skipping compares `UseState` read values against deep-copied snapshots, `UseStore` versions, and `UseMotion` read values. When all of them match and no animation is moving, `Render` is not called, the tree is not painted, and the frame number does not advance. The first frame, input, terminal resize, scroll, pointer selection change, an active animation, and `Runtime.Wake` always draw. See [Runtime and options](runtime.md#frame-skipping) for the full boundary list.
 
 `UseStore` returns the whole store value. A selector API is not implemented. When one is added, a selector that allocates a slice must not silently disable frame skipping, so version checks and selector equality should stay separate checks.

@@ -25,6 +25,14 @@ type Element interface {
 - `Element` is the box this element was given. It is zero while the element is measured and before the first frame.
 - `Parent` is the box of the parent element. It is zero at the root.
 
+`Env.Graphics` carries the resolved image path:
+
+- `Protocol` is the resolved path: `ranch.ImageProtocolKitty`, `ranch.ImageProtocolHalfBlock`, or `ranch.ImageProtocolNone`. A zero `Env` leaves it at `ImageProtocolAuto`, and an image draws half-block cells when no sink is present.
+- `Placeholders` reports whether the terminal resolves Kitty placeholder cells.
+- `Sink` receives an image transmission and marks it used for the current frame. It is nil on the half-block path. Its two methods are `HasImage(id)` and `UseImage(id, sequence)`. Call `HasImage` before encoding, and call `UseImage` on every frame that draws the image, with an empty sequence once it is resident.
+
+A custom element that draws its own picture can read `Env.Graphics` and write placeholder cells through `Painter.SetCluster`. `Image` is the reference implementation.
+
 ## Geometry
 
 The geometry types are aliases for `pkg/geometry`. Every coordinate is an integer cell: `X` counts columns right and `Y` counts rows down. A rect covers its first cell and not the column or row just past its last one, so a 1x1 rect at `(0,0)` contains `(0,0)` and nothing else.
@@ -44,6 +52,7 @@ Every coordinate a painter accepts is local to its own rect. An element draws at
 - `Ink()` reports the box of the cells written through this painter in frame coordinates. A painter that wrote nothing reports the zero rect. Hit testing uses ink, so a click only lands on painted cells.
 - `Child(child, rect)` paints a child into `rect` relative to this painter and records the child's node. The child is clipped to the parent rect and receives an `Env` with its own size and the parent size.
 - `Set(x, y, r, st)` writes one cell and widens the painter's ink. A wide rune covers both columns. Cells outside the rect are dropped.
+- `SetCluster(x, y, r, marks, st)` writes one cell whose base rune is followed by zero-width combining marks. A frame that cannot hold marks keeps the base rune.
 - `Text(x, y, s, st)` writes a string starting at `x, y` and advances by display width. A wide rune that does not fit before the right edge is dropped whole.
 - `Fill(r, ch, st)` writes `ch` into every cell of `r` after clipping it to the painter rect.
 - `SetOverlay(st)` applies a style to every cell painted through this painter and its children. It fills a foreground or background a cell leaves at `style.Default` and adds its attributes. A color the cell sets itself wins. A zero style clears the overlay. `Overlay()` reports the current overlay.
@@ -73,7 +82,7 @@ Node helpers walk the tree:
 - `Node.SelectAt(p, text)` dispatches a finished selection at `p` and bubbles to parents. `SelectHandler(n)` reports the selection handler of a node.
 - `Node.ResizeAt(p)` reports the resize handler, the edges it moves, and whether a resizable edge covers `p`.
 
-The `Clickable`, `Selectable`, and `Resizable` interfaces are closed to the `element` package. A custom element outside `pkg/element` can be measured, painted, and used as a child. Click, selection, and resize handlers belong to the built-in elements.
+`Clickable` and `Selectable` are closed to the `element` package. `Resizable` is open: a custom element implements `ResizeHandle() (func(ranch.Size), ranch.ResizeEdges)` and paints the cells it wants draggable, since a drag only starts on its ink. `Box` and `Table` already implement it.
 
 ## Text and style helpers
 

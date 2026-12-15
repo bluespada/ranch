@@ -41,13 +41,17 @@ ranch.Box{
   included. Zero fits the content. A fixed size still clips to the parent's
   constraints.
 - `Justify` distributes children along the main axis when spare room exists.
-  Values are `JustifyStart` (zero), `JustifyCenter`, `JustifyEnd`, and
-  `JustifySpaceBetween`. Space between divides the extra cells evenly with
-  integer division, so an uneven remainder stays at the end.
+  Values are `JustifyStart` (zero), `JustifyCenter`, `JustifyEnd`,
+  `JustifySpaceBetween`, and its alias `JustifyBetween`. Space between divides
+  the extra cells evenly with integer division, so an uneven remainder stays at
+  the end.
 - `Align` places children on the cross axis. Values are `BoxAlignStretch`
   (zero), `BoxAlignStart`, `BoxAlignCenter`, and `BoxAlignEnd`. Stretch gives a
   child the full cross axis, which is why a header `Box` with a `Background`
   fills the width of a column parent.
+- `Alignment` places children on the cross axis with the shared alignment bits.
+  A column reads the left, center, and right bits. A row reads the top, middle,
+  and bottom bits. It takes precedence over `Align` when a relevant bit is set.
 - `Padding` is `ranch.StylePadding{Top, Right, Bottom, Left}`. `Horizontal` and
   `Vertical` report the totals.
 - `Border` is `ranch.BorderOutline` or `ranch.BorderNone`. A nil border draws
@@ -79,6 +83,9 @@ On the main axis, `Justify` positions the children after they are measured. On
 the cross axis, `Align` positions each child. A `Box` child inside a stretched
 parent gets the parent's cross-axis size in its rect, so a child with its own
 `Background` paints that full band.
+
+`example/grid-layout` builds a responsive card grid from nested row and column
+boxes.
 
 ## Resizing with the pointer
 

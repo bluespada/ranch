@@ -13,11 +13,41 @@ ranch.Text{
 
 - `Child string` holds the text. A `\n` starts a new line.
 - `Style ranch.TextStyle` sets the appearance. See [styles](styles.md).
+  `TextStyle.Alignment` places each wrapped line horizontally inside the rect.
 - `OnClick func()` runs when the user clicks a painted cell of the text. It
   needs `Options.Mouse` true.
 - `OnSelect func(text string)` runs when a drag selection ends on the text. It
   receives the full selected text. If this handler is nil the selection bubbles
   to the parent element. It needs `Options.Mouse` true.
+- `Overflow ranch.TextOverflow` selects how a line wider than the rect or past
+  `MaxLine` is handled:
+  - `TextOverflowWrap` (zero) wraps words to the width as before.
+  - `TextOverflowClip` drops characters past the width.
+  - `TextOverflowEllipsis` truncates and writes `…` at the end.
+  - `TextOverflowFade` truncates and dims the trailing cells.
+- `MaxLine int` limits the visible lines when positive. Extra lines are dropped,
+  and `Overflow` marks the last visible line when it clips.
+- `SoftWrap bool` wraps words before overflow applies. With a clipping overflow
+  and `SoftWrap` false, lines only break at newlines and each line is clipped to
+  the rect width.
+
+The same fields are available through `TextStyle.Wrap` as a `ranch.WrapStyle`:
+
+```go
+ranch.Text{
+	Child: "a long line that needs an ending",
+	Style: ranch.TextStyle{
+		Wrap: ranch.WrapStyle{
+			Overflow: ranch.TextOverflowEllipsis,
+			MaxLine:  2,
+			SoftWrap: true,
+		},
+	},
+}
+```
+
+Direct `Text` fields take precedence over `TextStyle.Wrap` when set. With no
+wrap options the behaviour is unchanged: text wraps words to the width.
 
 ## Wrapping
 

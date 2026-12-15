@@ -12,6 +12,7 @@
 - `Hover` reports pointer motion without a button, which lets the pointer shape change over resizable edges. It requires `Mouse` and defaults to false because terminals send more motion input in this mode.
 - `WheelLines` sets a fixed row count per wheel event when positive. Zero selects the wheel accelerator described under [Scrolling](#scrolling).
 - `In` and `Out` replace `os.Stdin` and `os.Stdout` with an `io.Reader` and an `io.Writer`. This is useful for tests and for embedding the runtime.
+- `ImageProtocol` overrides how `Image` elements draw. The zero value detects Kitty placeholder support and falls back to half-block cells. `ranch.ImageProtocolKitty`, `ranch.ImageProtocolHalfBlock`, and `ranch.ImageProtocolNone` are the explicit values. See [Protocol images](components/image.md#protocol-images) for detection and the environment override.
 
 An unknown `ScreenMode` bit makes `ranch.New` return `ranch.ErrScreenMode`, which is an alias for `screen.ErrUnknownMode`. `ScreenMode` is an alias for `screen.Mode`, and `screen.Default` names `Inline | Alt`. Callers that use `pkg/screen` directly also have `Mode.Validate` and `screen.Resolve`.
 
@@ -23,7 +24,7 @@ An unknown `ScreenMode` bit makes `ranch.New` return `ranch.ErrScreenMode`, whic
 - a static `Element`;
 - a `func() ranch.Element`.
 
-A `Component` or function builds a new tree on each frame that is drawn. The tree is measured, painted into the back buffer, and discarded after the frame. `Render` blocks until a quit key ends the loop, then restores the terminal. Any other argument type makes `Render` return an error. A frame whose recorded dependencies did not change is skipped before the tree is built; see [Frame skipping](#frame-skipping).
+A `Component` or function builds a new tree on each frame that is drawn. The tree is measured, painted into the back buffer, and discarded after the frame. `Render` blocks until a quit key ends the loop, then restores the terminal. Any other argument type makes `Render` return an error that wraps `ErrApplicationType`. A frame whose recorded dependencies did not change is skipped before the tree is built; see [Frame skipping](#frame-skipping).
 
 A component can implement these optional interfaces:
 
@@ -67,7 +68,18 @@ Before building a frame, the engine compares the dependencies the last rendered 
 
 When every dependency still holds, no motion value is moving, and the engine has no view change of its own to paint, the loop skips the frame. `Render` does not run, the tree is not measured or painted, no terminal bytes are written, and the frame number does not advance. A frame that recorded no dependencies is always rendered, so a component has to read its rendered values through the hooks to benefit from skipping. Values read outside the hooks are invisible to the check; call `Runtime.Wake` when such a value changes.
 
-Some changes always draw a frame regardless of recorded dependencies: the first frame, a terminal resize, scrolling the alternate screen, a pointer selection change, an active animation, and `Runtime.Wake`. A state update bound through `BindState` or `StateSet` asks the engine to check the recorded dependencies instead, so an update that leaves every read value unchanged is skipped.
+Some changes always draw a frame regardless of recorded dependencies: the first frame, key presses and releases, pointer clicks, releases, wheel events, pointer drags, a terminal resize, scrolling the alternate screen, a pointer selection change, an active animation, and `Runtime.Wake`. Input draws because a handler can change application fields that no hook read, such as a divider width owned by a struct field. Pointer motion without a pressed button only changes the pointer shape and does not draw. A state update bound through `BindState` or `StateSet` asks the engine to check the recorded dependencies instead, so an update that leaves every read value unchanged is skipped.
+
+## Skip boundaries
+
+- Only values read through `UseState`, `UseStore`, and `UseMotion` are compared. A field read directly is invisible to the check.
+- A frame that recorded no dependencies always draws, so there is nothing to compare.
+- Input and resize always draw. See the list above.
+- A change from a background goroutine that mutates a field directly, or through `Store` internals, does not trigger a check. Call `Runtime.Wake` after it.
+- A `UseState` value the engine cannot copy safely is recorded as volatile and draws every frame. That covers channels, functions, values with unexported fields, cycles, and nesting deeper than 64 levels.
+- `UseStore` tracks versions. Any applied store mutation draws, even when the new value compares equal. A mutation made through the value returned by `UseStore` does not bump the version.
+- A `UseMotion` value that is still moving keeps drawing. A settled value that did not change is skipped.
+- The first frame, scroll, selection changes, and a resize always draw. The frame number does not advance on a skipped frame.
 
 ## Screen modes and resizing
 

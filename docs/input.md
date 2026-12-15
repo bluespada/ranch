@@ -98,7 +98,7 @@ The application owns the size. Store it in state, apply the delta with a clamp, 
 
 With `Options.Hover` true together with `Options.Mouse`, the engine receives pointer motion when no button is held and changes the pointer shape over a resizable edge with OSC 22. The shapes are `ew-resize` for left and right edges, `ns-resize` for top and bottom edges, `nwse-resize` for a corner, and `default` everywhere else. Terminals that do not support OSC 22 ignore the sequence. The engine returns the pointer to `default` when the loop ends.
 
-The node helpers are `Node.ResizeAt(p) (func(ranch.Size), ranch.ResizeEdges, bool)`. `Resizable` is closed to the `element` package.
+The node helpers are `Node.ResizeAt(p) (func(ranch.Size), ranch.ResizeEdges, bool)`. `Box` and `Table` implement `Resizable` with a `ResizeHandle() (func(ranch.Size), ranch.ResizeEdges)` method. A custom element can implement the same method to make its painted cells a drag handle.
 
 ## Wheel and page keys
 

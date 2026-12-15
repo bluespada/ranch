@@ -8,6 +8,8 @@ tree with one import.
   and columns, and can report pointer drags on its edges.
 - [Text](text.md) draws a wrapped string with colors and attributes.
 - [Input](input.md) draws a controlled one-line field.
+- [Image](image.md) draws a picture with Kitty placeholder cells when the
+  terminal supports them, and half-block cells otherwise.
 - [Table](table.md) draws typed rows as aligned columns.
 - [ScrollView](scroll.md) clips a taller child to a viewport and routes the wheel
   to it.

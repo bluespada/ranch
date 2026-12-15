@@ -42,6 +42,8 @@ ranch.Input{
 - `Placeholder` is the placeholder foreground.
 - `Cursor` is the background of the cursor cell. `ColorDefault` reverses the
   cursor cell instead.
+- `Alignment` places the value and cursor horizontally inside the row. The zero
+  value starts at the left edge.
 
 ## Editing and keys
 

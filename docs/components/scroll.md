@@ -4,6 +4,8 @@
 out and painted, and the painter clips it to the viewport, so content outside the
 window keeps updating through the cell diff and appears when it scrolls in.
 
+`example/scroll` is a complete basic view with keyboard and wheel input.
+
 ```go
 ranch.ScrollView{
 	Style:  ranch.ScrollStyle{Height: 10, ShrinkWrap: true},

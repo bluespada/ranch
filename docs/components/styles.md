@@ -27,12 +27,33 @@ foreground and `40` to `47` and `100` to `107` for the background. A
 `ranch.Palette` color uses `38;5;n` or `48;5;n`, and a 24-bit color uses
 `38;2;r;g;b` or `48;2;r;g;b`.
 
+## Alignment
+
+`ranch.Alignment` places content inside the space it was given. Horizontal and
+vertical bits combine with `|`:
+
+- Horizontal: `AlignmentLeft`, `AlignmentRight`, and `AlignmentCenter`, which is
+  `AlignmentLeft | AlignmentRight`.
+- Vertical: `AlignmentTop`, `AlignmentBottom`, and `AlignmentMiddle`, which is
+  `AlignmentTop | AlignmentBottom`.
+- The zero value places content at the top left.
+- `AlignmentCenter | AlignmentBottom` places content at the bottom center.
+
+`BoxStyle`, `TextStyle`, `InputStyle`, and `ImageStyle` all have an `Alignment`
+field. `BoxStyle` uses the bits for the axis across its `Flex` direction and
+falls back to `Align` when no relevant bit is set. `Text` aligns each wrapped line
+inside its rect, `Input` aligns the value and cursor inside the row, and `Image`
+places the picture inside its box.
+
 ## TextStyle
 
 Used by `Text`.
 
 - `Color` is the foreground.
 - `Background` is the background behind the glyphs.
+- `Alignment` places each wrapped line horizontally inside the text rect.
+- `Wrap` is a `ranch.WrapStyle` with `Overflow`, `MaxLine`, and `SoftWrap` for
+  clipping, ellipsis, fade, and line limits.
 - `Bold`, `Dim`, `Italic`, `Underline`, `Reverse`, and `Strike` turn on one text
   attribute each. A terminal that does not support an attribute ignores it.
 
@@ -45,13 +66,21 @@ padding and border included.
 ## InputStyle
 
 Used by `Input`. See [input.md](input.md). The fields are `Color`,
-`Background`, `Placeholder`, and `Cursor`.
+`Background`, `Placeholder`, `Cursor`, and `Alignment`.
+
+## ImageStyle
+
+Used by `Image`. See [image.md](image.md). The fields are `Color`, `BlendMode`,
+`Alignment`, `Repeat`, and `Protocol`.
 
 ## TableStyle
 
 Used by `Table`. See [table.md](table.md). The header, selected row, footer, and
-separator each have a color field. The selected row can fill the foreground or
-background of a cell that left that color unset, and a cell's own color wins.
+separator each have a color field. `Variant` selects no border, horizontal row
+rules, or a full grid, `BorderColor` colors those lines, and `Responsive` lets
+columns expand or wrap with the available width. The selected row can fill the
+foreground or background of a cell that left that color unset, and a cell's own
+color wins.
 
 ## Low-level styles
 
