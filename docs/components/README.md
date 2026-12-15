@@ -1,0 +1,17 @@
+# Components
+
+Each page covers one element, its fields, and the styles it uses. The root
+`ranch` package re-exports every type listed here, so an application can build a
+tree with one import.
+
+- [Box](box.md) groups children, draws borders and backgrounds, lays out rows
+  and columns, and can report pointer drags on its edges.
+- [Text](text.md) draws a wrapped string with colors and attributes.
+- [Input](input.md) draws a controlled one-line field.
+- [Table](table.md) draws typed rows as aligned columns.
+- [Styles and colors](styles.md) lists the color helpers and the style structs
+  shared by the components.
+
+All elements implement `ranch.Element`. An element value is copied every frame,
+so it must not hold mutable state. Keep state in the component and rebuild the
+tree in `Render`, as described in [state and stores](../state.md).

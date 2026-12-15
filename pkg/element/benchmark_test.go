@@ -1,0 +1,110 @@
+package element_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/bluespada/ranch/internal/renderer"
+	"github.com/bluespada/ranch/pkg/element"
+	"github.com/bluespada/ranch/pkg/style"
+)
+
+var (
+	benchSinkSize  element.Size
+	benchSinkWidth int
+)
+
+const benchParagraph = "ranch draws only the cells that changed: " +
+	"a cell buffer holds the frame, the engine compares it with the previous " +
+	"frame, and the writer encodes the difference as terminal escape sequences. " +
+	"Wide runes cover two cells and continuation cells are skipped."
+
+func BenchmarkRuneWidthASCII(b *testing.B) {
+	s := "The quick brown fox jumps over the lazy dog 0123456789"
+	var sink int
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, r := range s {
+			sink += element.RuneWidth(r)
+		}
+	}
+	benchSinkWidth = sink
+}
+
+func BenchmarkRuneWidthWide(b *testing.B) {
+	s := "日本語のテキストを描画するテスト"
+	var sink int
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, r := range s {
+			sink += element.RuneWidth(r)
+		}
+	}
+	benchSinkWidth = sink
+}
+
+func BenchmarkStringWidthASCII(b *testing.B) {
+	s := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 4)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSinkWidth = element.StringWidth(s)
+	}
+}
+
+func BenchmarkWrapText(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSinkWidth = len(element.WrapText(benchParagraph, 60))
+	}
+}
+
+func BenchmarkTextMeasurePaint(b *testing.B) {
+	text := element.Text{Child: benchParagraph, Style: element.TextStyle{Bold: true}}
+	buffer := renderer.NewBuffer(120, 40)
+	env := element.Env{Terminal: element.Size{Width: 120, Height: 40}, Element: element.Size{Width: 120, Height: 40}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSinkSize = text.Measure(element.Constraints{MaxWidth: 120, MaxHeight: 40, Env: env})
+		painter := element.NewPainterIn(buffer, element.Rect{Width: 120, Height: 40}, env)
+		text.Paint(painter)
+	}
+}
+
+func benchTree() element.Element {
+	children := make([]element.Element, 0, 16)
+	children = append(children, element.Text{
+		Child: "ranch benchmark",
+		Style: element.TextStyle{Bold: true, Color: style.Hex(0xFF8C00)},
+	})
+	for i := 0; i < 12; i++ {
+		children = append(children, element.Text{
+			Child: "row " + strings.Repeat("value ", 6),
+		})
+	}
+	return element.Box{
+		Style: element.BoxStyle{
+			Flex:    element.StyleFlexCol,
+			Padding: element.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Border:  element.BorderOutline{},
+		},
+		Children: children,
+	}
+}
+
+func BenchmarkBoxMeasurePaint(b *testing.B) {
+	tree := benchTree()
+	buffer := renderer.NewBuffer(120, 40)
+	env := element.Env{Terminal: element.Size{Width: 120, Height: 40}, Element: element.Size{Width: 120, Height: 40}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSinkSize = tree.Measure(element.Constraints{MaxWidth: 120, MaxHeight: 40, Env: env})
+		painter := element.NewPainterIn(buffer, element.Rect{Width: 120, Height: 40}, env)
+		tree.Paint(painter)
+	}
+}

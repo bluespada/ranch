@@ -1,12 +1,12 @@
 package engine
 
 import (
+	"fmt"
 	"time"
 	"unicode"
 
 	xinput "github.com/charmbracelet/x/input"
 
-	"github.com/bluespada/ranch/internal/clipboard"
 	input "github.com/bluespada/ranch/internal/input"
 	"github.com/bluespada/ranch/internal/renderer"
 	"github.com/bluespada/ranch/pkg/element"
@@ -19,6 +19,15 @@ const (
 	// enableMouseTracking asks for button presses, button motion and the extended SGR
 	// coordinate encoding, so a drag can select text as well as click.
 	enableMouseTracking = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+	// enableHoverTracking also asks for pointer motion while no button is held.
+	enableHoverTracking = "\x1b[?1003h"
+	// disableHoverTracking undoes enableHoverTracking.
+	disableHoverTracking = "\x1b[?1003l"
+	// pointerSequence sets the mouse pointer shape through OSC 22. A terminal
+	// without OSC 22 ignores it.
+	pointerSequence = "\x1b]22;%s\x1b\\"
+	// pointerDefault is the pointer shape that returns the terminal's own pointer.
+	pointerDefault = "default"
 	// disableMouseTracking undoes enableMouseTracking.
 	disableMouseTracking = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
 	// enableKeyEvents asks for key release and repeat events with the Kitty
@@ -121,8 +130,14 @@ func (e *Engine) enableMouse() error {
 		return nil
 	}
 	e.mouse = true
-	_, err := e.term.Writer().WriteString(enableMouseTracking)
-	return err
+	if _, err := e.term.Writer().WriteString(enableMouseTracking); err != nil {
+		return err
+	}
+	if e.config.Hover {
+		_, err := e.term.Writer().WriteString(enableHoverTracking)
+		return err
+	}
+	return nil
 }
 
 // disableMouse turns pointer reporting off when it was on.
@@ -131,8 +146,59 @@ func (e *Engine) disableMouse() error {
 		return nil
 	}
 	e.mouse = false
+	if e.config.Hover {
+		if _, err := e.term.Writer().WriteString(disableHoverTracking); err != nil {
+			return err
+		}
+	}
 	_, err := e.term.Writer().WriteString(disableMouseTracking)
 	return err
+}
+
+// setPointer sends the OSC 22 pointer shape when it differs from the shape the
+// terminal already has.
+func (e *Engine) setPointer(shape string) {
+	if e.pointer == shape {
+		return
+	}
+	e.pointer = shape
+	if e.term == nil || !e.output {
+		return
+	}
+	_, _ = e.term.Writer().WriteString(fmt.Sprintf(pointerSequence, shape))
+	_ = e.term.Flush()
+}
+
+// pointerShapeFor reports the pointer shape that marks edges as draggable.
+func pointerShapeFor(edges element.ResizeEdges) string {
+	horizontal := edges&(element.ResizeLeft|element.ResizeRight) != 0
+	vertical := edges&(element.ResizeTop|element.ResizeBottom) != 0
+	switch {
+	case horizontal && vertical:
+		return "nwse-resize"
+	case horizontal:
+		return "ew-resize"
+	case vertical:
+		return "ns-resize"
+	default:
+		return pointerDefault
+	}
+}
+
+// updatePointer sets the pointer shape from the resizable edge under the mouse,
+// and returns it to the terminal's own pointer anywhere else.
+func (e *Engine) updatePointer(mouse pkginput.Mouse) {
+	point, inside := e.framePoint(mouse)
+	if !inside {
+		e.setPointer(pointerDefault)
+		return
+	}
+	_, edges, ok := e.root.ResizeAt(point)
+	if !ok {
+		e.setPointer(pointerDefault)
+		return
+	}
+	e.setPointer(pointerShapeFor(edges))
 }
 
 // framePoint reports the frame cell a screen cell points at, and whether it lands inside
@@ -194,11 +260,50 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		if !inside {
 			return
 		}
+		if handler, edges, ok := e.root.ResizeAt(point); ok {
+			e.resizing = handler
+			e.resizeEdges = edges
+			e.resizeLast = point
+			e.pressing = false
+			e.dragged = false
+			e.selection = nil
+			e.setPointer(pointerShapeFor(edges))
+			return
+		}
 		e.pressing = true
 		e.dragged = false
 		e.selection = &renderer.Selection{Anchor: point, Focus: point}
 	case pkginput.MouseMotion:
+		if e.resizing != nil {
+			point, inside := e.framePoint(mouse)
+			if !inside {
+				return
+			}
+			deltaX := point.X - e.resizeLast.X
+			deltaY := point.Y - e.resizeLast.Y
+			e.resizeLast = point
+			var delta element.Size
+			if e.resizeEdges&element.ResizeRight != 0 {
+				delta.Width += deltaX
+			}
+			if e.resizeEdges&element.ResizeLeft != 0 {
+				delta.Width -= deltaX
+			}
+			if e.resizeEdges&element.ResizeBottom != 0 {
+				delta.Height += deltaY
+			}
+			if e.resizeEdges&element.ResizeTop != 0 {
+				delta.Height -= deltaY
+			}
+			if delta.Width != 0 || delta.Height != 0 {
+				e.resizing(delta)
+			}
+			return
+		}
 		if !e.pressing || e.selection == nil {
+			if e.config.Hover {
+				e.updatePointer(mouse)
+			}
 			return
 		}
 		point, inside := e.framePoint(mouse)
@@ -210,7 +315,20 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.dragged = true
 		}
 	case pkginput.MouseRelease:
-		if mouse.Button != pkginput.ButtonLeft || !e.pressing || e.selection == nil {
+		if mouse.Button != pkginput.ButtonLeft {
+			return
+		}
+		if e.resizing != nil {
+			e.resizing = nil
+			e.resizeEdges = 0
+			if e.config.Hover {
+				e.updatePointer(mouse)
+			} else {
+				e.setPointer(pointerDefault)
+			}
+			return
+		}
+		if !e.pressing || e.selection == nil {
 			return
 		}
 		e.pressing = false
@@ -329,26 +447,4 @@ func (e *Engine) SelectedText() string {
 		return ""
 	}
 	return e.selection.Text(e.front)
-}
-
-// CopySelection copies the selected text to the clipboard. The text is written as OSC
-// 52, which a terminal without support ignores, and piped to the platform clipboard
-// program when one is installed. The program runs on its own goroutine, because a
-// clipboard program can wait for a display session and the frame loop must not.
-func (e *Engine) CopySelection() error {
-	text := e.SelectedText()
-	if text == "" || e.term == nil {
-		return nil
-	}
-	if _, err := e.term.Writer().WriteString(clipboard.OSC52(text)); err != nil {
-		return err
-	}
-	if err := e.term.Flush(); err != nil {
-		return err
-	}
-	if e.clipboard.Available() {
-		target := e.clipboard
-		go func() { _ = target.Copy(text) }()
-	}
-	return nil
 }

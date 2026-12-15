@@ -103,6 +103,33 @@ func TestNodeClickAt(t *testing.T) {
 		}
 	})
 
+	t.Run("should_descend_through_a_parent_that_painted_nothing", func(t *testing.T) {
+		var clicks int
+		leaf := element.Node{
+			Rect:    element.Rect{X: 0, Y: 0, Width: 4, Height: 1},
+			Ink:     element.Rect{X: 0, Y: 0, Width: 4, Height: 1},
+			Element: element.Text{Child: "abcd", OnClick: func() { clicks++ }},
+		}
+		parent := element.Node{
+			Rect:     element.Rect{X: 0, Y: 0, Width: 8, Height: 2},
+			Element:  element.Box{},
+			Children: []element.Node{leaf},
+		}
+		root := element.Node{
+			Rect:     element.Rect{X: 0, Y: 0, Width: 8, Height: 2},
+			Ink:      element.Rect{X: 0, Y: 0, Width: 8, Height: 2},
+			Element:  element.Box{},
+			Children: []element.Node{parent},
+		}
+
+		if !root.ClickAt(element.Point{X: 1, Y: 0}) {
+			t.Fatalf("ClickAt({1,0}) = false, want the leaf handler to run")
+		}
+		if clicks != 1 {
+			t.Fatalf("clicks = %d, want 1", clicks)
+		}
+	})
+
 	t.Run("should_report_not_handled_when_point_is_outside", func(t *testing.T) {
 		var clicks int
 		root := element.Node{

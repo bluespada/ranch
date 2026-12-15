@@ -45,3 +45,29 @@ func TestRender(t *testing.T) {
 		}
 	})
 }
+
+func TestTableAlias(t *testing.T) {
+	t.Run("should_build_a_table_from_the_root_package", func(t *testing.T) {
+		type row struct{ name string }
+		table := ranch.Table[row]{
+			Columns: []ranch.Column[row]{
+				{
+					Title: "NAME",
+					Width: 4,
+					Align: ranch.AlignRight,
+					Cell: func(r row, _ int) ranch.Element {
+						return ranch.Text{Child: r.name}
+					},
+				},
+			},
+			Rows:  []row{{name: "ab"}},
+			Style: ranch.TableStyle{Padding: -1},
+		}
+
+		got := table.Measure(ranch.Constraints{MaxWidth: 20})
+
+		if got.Width != 4 || got.Height != 2 {
+			t.Fatalf("Measure() = %v, want width 4 and height 2", got)
+		}
+	})
+}

@@ -13,6 +13,38 @@ const (
 	StyleFlexRow
 )
 
+// Justify distributes children along the main axis of a Box.
+type Justify uint8
+
+// Justify values. JustifyStart is the zero value.
+const (
+	// JustifyStart packs children from the start of the main axis.
+	JustifyStart Justify = iota
+	// JustifyCenter centers the children on the main axis.
+	JustifyCenter
+	// JustifyEnd packs children against the end of the main axis.
+	JustifyEnd
+	// JustifySpaceBetween puts the free space between the children, with the
+	// first child at the start and the last at the end.
+	JustifySpaceBetween
+)
+
+// BoxAlign places children across the main axis of a Box.
+type BoxAlign uint8
+
+// BoxAlign values. BoxAlignStretch is the zero value, so children get the full
+// cross axis unless the box asks otherwise.
+const (
+	// BoxAlignStretch gives every child the full cross axis of the box.
+	BoxAlignStretch BoxAlign = iota
+	// BoxAlignStart places the child at the start of the cross axis.
+	BoxAlignStart
+	// BoxAlignCenter centers the child on the cross axis.
+	BoxAlignCenter
+	// BoxAlignEnd places the child at the end of the cross axis.
+	BoxAlignEnd
+)
+
 // StylePadding is the space a Box reserves between its border and its children.
 type StylePadding struct {
 	Top    int
@@ -97,6 +129,16 @@ type BoxStyle struct {
 	Flex Flex
 	// Gap is the number of empty cells between two children.
 	Gap int
+	// Width and Height fix the outer size of the box, border and padding
+	// included, when positive. Zero fits the content.
+	Width  int
+	Height int
+	// Justify distributes children along the main axis when the box has spare
+	// room from Width, Height, or the parent.
+	Justify Justify
+	// Align places children across the main axis. The zero value stretches
+	// them to the box.
+	Align BoxAlign
 	// Padding is the space between the border and the children.
 	Padding StylePadding
 	// Border is the frame drawn around the box.

@@ -42,10 +42,7 @@ type App struct {
 	// Mouse reports whether the example asked for pointer events, which changes
 	// the hint and enables clicks and selection.
 	Mouse bool
-	// copy is the runtime clipboard method. The application decides to call it
-	// from OnSelect; ranch never copies a selection by itself.
-	copy func() error
-	done chan struct{}
+	done  chan struct{}
 }
 
 // NewApp returns the application with its initial task list.
@@ -186,13 +183,6 @@ func (app *App) focusDraft() {
 	app.startEditing()
 }
 
-// copySelection copies the drag selection when OnSelect fires.
-func (app *App) copySelection(string) {
-	if app.copy != nil {
-		_ = app.copy()
-	}
-}
-
 // Keybinds implements ranch.KeyBinder.
 func (app *App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
@@ -248,9 +238,8 @@ func (app *App) Render() ranch.Element {
 			}
 		}
 		rows = append(rows, ranch.Box{
-			Style:    rowStyle,
-			OnClick:  func() { app.toggle(index) },
-			OnSelect: app.copySelection,
+			Style:   rowStyle,
+			OnClick: func() { app.toggle(index) },
 			Children: []ranch.Element{
 				ranch.Text{Style: style, Child: marker},
 				ranch.Text{Style: style, Child: task.Label},
@@ -330,7 +319,6 @@ func main() {
 
 	app := NewApp()
 	app.Mouse = *mouse
-	app.copy = render.CopySelection
 	if err := render.Render(app); err != nil {
 		fmt.Fprintln(os.Stderr, "demo:", err)
 		os.Exit(1)

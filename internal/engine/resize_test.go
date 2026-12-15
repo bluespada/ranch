@@ -108,7 +108,7 @@ func TestResizeRepaint(t *testing.T) {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
 		}
 		got := trimmedLines(engine.front)
-		if got[0] != "abcdefghij" || got[1] != "kl" {
+		if len(got) != 2 || got[0] != "abcdefghij" || got[1] != "kl" {
 			t.Fatalf("rows = %v, want [abcdefghij kl]", got)
 		}
 	})

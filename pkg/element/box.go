@@ -20,6 +20,14 @@ type Box struct {
 	// selected text, and the application decides whether to copy it, store it, or
 	// ignore it.
 	OnSelect func(text string)
+	// OnResize runs while the pointer drags an enabled edge of this box. delta is
+	// the size change in cells since the previous motion; a positive width or
+	// height grows the box. The application owns the size and renders the next
+	// frame with it in BoxStyle.Width and BoxStyle.Height.
+	OnResize func(delta Size)
+	// Resize selects which edges the pointer can drag. Zero uses ResizeRight and
+	// ResizeBottom.
+	Resize ResizeEdges
 }
 
 // chrome reports the cells the box spends on its border and padding.
@@ -32,12 +40,19 @@ func (b Box) chrome() (horizontal, vertical int) {
 func (b Box) Measure(c Constraints) Size {
 	row := b.Style.Flex == StyleFlexRow
 	chromeWidth, chromeHeight := b.chrome()
-	inner := Constraints{MaxWidth: c.MaxWidth, MaxHeight: c.MaxHeight, Env: c.Env}
-	if c.MaxWidth > 0 {
-		inner.MaxWidth = max(c.MaxWidth-chromeWidth, 1)
+	outerWidth, outerHeight := c.MaxWidth, c.MaxHeight
+	if b.Style.Width > 0 && (outerWidth <= 0 || b.Style.Width < outerWidth) {
+		outerWidth = b.Style.Width
 	}
-	if c.MaxHeight > 0 {
-		inner.MaxHeight = max(c.MaxHeight-chromeHeight, 1)
+	if b.Style.Height > 0 && (outerHeight <= 0 || b.Style.Height < outerHeight) {
+		outerHeight = b.Style.Height
+	}
+	inner := Constraints{MaxWidth: outerWidth, MaxHeight: outerHeight, Env: c.Env}
+	if outerWidth > 0 {
+		inner.MaxWidth = max(outerWidth-chromeWidth, 1)
+	}
+	if outerHeight > 0 {
+		inner.MaxHeight = max(outerHeight-chromeHeight, 1)
 	}
 	var width, height int
 	for i, child := range b.Children {
@@ -66,6 +81,12 @@ func (b Box) Measure(c Constraints) Size {
 		width = max(width, size.Width)
 	}
 	size := Size{Width: width + chromeWidth, Height: height + chromeHeight}
+	if b.Style.Width > 0 {
+		size.Width = b.Style.Width
+	}
+	if b.Style.Height > 0 {
+		size.Height = b.Style.Height
+	}
 	if c.MaxWidth > 0 {
 		size.Width = min(size.Width, c.MaxWidth)
 	}
@@ -110,33 +131,95 @@ func (b Box) Paint(p *Painter) {
 		return
 	}
 	row := b.Style.Flex == StyleFlexRow
-	limit := inner.Height
+	mainAvailable, crossAvailable := inner.Height, inner.Width
 	if row {
-		limit = inner.Width
+		mainAvailable, crossAvailable = inner.Width, inner.Height
 	}
-	cursor := 0
+	count := len(b.Children)
+	if count == 0 || mainAvailable <= 0 {
+		return
+	}
+	gap := max(b.Style.Gap, 0)
+	sizes := make([]Size, count)
+	used := 0
 	for i, child := range b.Children {
 		if i > 0 {
-			cursor += max(b.Style.Gap, 0)
+			used += gap
 		}
-		if cursor >= limit {
+		constraints := Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height}
+		if row {
+			constraints.MaxWidth = max(inner.Width-used, 1)
+		} else {
+			constraints.MaxHeight = max(inner.Height-used, 1)
+		}
+		sizes[i] = child.Measure(constraints)
+		if row {
+			used += sizes[i].Width
+		} else {
+			used += sizes[i].Height
+		}
+	}
+	extra := max(mainAvailable-used, 0)
+	start, gapExtra := 0, 0
+	switch b.Style.Justify {
+	case JustifyCenter:
+		start = extra / 2
+	case JustifyEnd:
+		start = extra
+	case JustifySpaceBetween:
+		if count > 1 {
+			gapExtra = extra / (count - 1)
+		}
+	}
+	cursor := start
+	for i, child := range b.Children {
+		if i > 0 {
+			cursor += gap + gapExtra
+		}
+		if cursor >= mainAvailable {
 			return
 		}
-		rect := Rect{X: inner.X, Y: inner.Y + cursor, Width: inner.Width}
-		constraints := Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height - cursor}
+		childSize := sizes[i]
+		var rect Rect
 		if row {
-			rect = Rect{X: inner.X + cursor, Y: inner.Y, Height: inner.Height}
-			constraints = Constraints{MaxWidth: inner.Width - cursor, MaxHeight: inner.Height}
-		}
-		childSize := child.Measure(constraints)
-		if row {
-			rect.Width = min(childSize.Width, inner.Width-cursor)
-			cursor += rect.Width
+			offset, extent := alignCross(b.Style.Align, childSize.Height, crossAvailable)
+			rect = Rect{
+				X:      inner.X + cursor,
+				Y:      inner.Y + offset,
+				Width:  min(childSize.Width, inner.Width-cursor),
+				Height: extent,
+			}
+			cursor += childSize.Width
 		} else {
-			rect.Height = min(childSize.Height, inner.Height-cursor)
-			cursor += rect.Height
+			offset, extent := alignCross(b.Style.Align, childSize.Width, crossAvailable)
+			rect = Rect{
+				X:      inner.X + offset,
+				Y:      inner.Y + cursor,
+				Width:  extent,
+				Height: min(childSize.Height, inner.Height-cursor),
+			}
+			cursor += childSize.Height
 		}
 		p.Child(child, rect)
+	}
+}
+
+// alignCross reports where a child of size sits across the available cross axis
+// and how many cells it gets.
+func alignCross(align BoxAlign, size, available int) (offset, extent int) {
+	if available <= 0 {
+		return 0, 0
+	}
+	extent = min(max(size, 0), available)
+	switch align {
+	case BoxAlignStart:
+		return 0, extent
+	case BoxAlignCenter:
+		return (available - extent) / 2, extent
+	case BoxAlignEnd:
+		return available - extent, extent
+	default:
+		return 0, available
 	}
 }
 

@@ -1,6 +1,6 @@
-// Package engine runs the frame loop of a ranch application: it asks the
-// application for an element tree, paints it into a cell buffer, and sends only
-// the cells that changed to the terminal.
+// Package engine, nicknamed the sheep renderer, runs the frame loop of a ranch
+// application: it asks the application for an element tree, paints it into a
+// cell buffer, and sends only the cells that changed to the terminal.
 package engine
 
 import (
@@ -12,7 +12,6 @@ import (
 
 	xinput "github.com/charmbracelet/x/input"
 
-	"github.com/bluespada/ranch/internal/clipboard"
 	"github.com/bluespada/ranch/internal/renderer"
 	"github.com/bluespada/ranch/internal/state"
 	"github.com/bluespada/ranch/pkg/element"
@@ -99,6 +98,10 @@ type Config struct {
 	// terminal: while it is on, dragging over text selects it inside the application
 	// instead of in the terminal.
 	Mouse bool
+	// Hover asks the terminal to report pointer motion without a button, so the
+	// engine can change the pointer shape over resizable box edges. It requires
+	// Mouse.
+	Hover bool
 	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. Terminals that already accelerate wheel input themselves always move one row.
@@ -162,8 +165,16 @@ type Engine struct {
 	// dragged reports whether the press moved, which separates a click from a
 	// selection.
 	dragged bool
-	// clipboard is the platform program a selection is also copied through.
-	clipboard clipboard.Target
+	// resizing is the edge handler the pointer is dragging, or nil when no resize
+	// is active.
+	resizing func(element.Size)
+	// resizeEdges are the box edges the active resize drag moves.
+	resizeEdges element.ResizeEdges
+	// resizeLast is the frame cell of the previous motion event of a resize drag.
+	resizeLast element.Point
+	// pointer is the mouse pointer shape last sent to the terminal, empty when
+	// none has been sent.
+	pointer string
 	// wake carries a request to draw before the next tick. The channel holds at most
 	// one signal, so a burst of state updates produces one frame.
 	wake chan struct{}
@@ -373,7 +384,6 @@ func (e *Engine) start() error {
 	// cursor, which Run asks for before the first frame.
 	e.blockTop = -1
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
-	e.clipboard = clipboard.Resolve()
 	e.printStart = mode == screen.Inline
 	e.wheel = wheelScroll{lines: e.config.WheelLines, accelerate: !terminalAcceleratesWheel()}
 	e.front = renderer.NewBuffer(size.Width, size.Height)
@@ -415,6 +425,7 @@ func (e *Engine) stop() {
 		e.closeInlineBlock()
 	}
 	if e.output {
+		e.setPointer(pointerDefault)
 		_ = e.disableMouse()
 		e.term.Writer().WriteString(disableKeyEvents)
 	}

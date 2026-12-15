@@ -31,7 +31,7 @@ func SelectHandler(n Node) (func(string), bool) {
 // it. It reports whether a handler ran.
 func (n Node) SelectAt(p Point, text string) bool {
 	for i := len(n.Children) - 1; i >= 0; i-- {
-		if n.Children[i].Ink.Contains(p) && n.Children[i].SelectAt(p, text) {
+		if n.Children[i].SelectAt(p, text) {
 			return true
 		}
 	}

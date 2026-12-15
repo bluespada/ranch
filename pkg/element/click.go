@@ -44,7 +44,7 @@ func (n Node) Click() bool {
 // whether a handler ran.
 func (n Node) ClickAt(p Point) bool {
 	for i := len(n.Children) - 1; i >= 0; i-- {
-		if n.Children[i].Ink.Contains(p) && n.Children[i].ClickAt(p) {
+		if n.Children[i].ClickAt(p) {
 			return true
 		}
 	}

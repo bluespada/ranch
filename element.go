@@ -27,6 +27,20 @@ type (
 	Input = element.Input
 	// InputStyle is the appearance of an Input.
 	InputStyle = element.InputStyle
+	// Table draws typed rows as aligned columns.
+	Table[T any] = element.Table[T]
+	// Column describes one column of a Table.
+	Column[T any] = element.Column[T]
+	// TableStyle is the appearance of a Table.
+	TableStyle = element.TableStyle
+	// Align places a cell inside a table column.
+	Align = element.Align
+	// Justify distributes Box children along the main axis.
+	Justify = element.Justify
+	// BoxAlign places Box children across the main axis.
+	BoxAlign = element.BoxAlign
+	// ResizeEdges selects the Box edges a pointer drag can move.
+	ResizeEdges = element.ResizeEdges
 	// Flex is the axis a box stacks its children along.
 	Flex = element.Flex
 	// StylePadding is the space between a border and its children.
@@ -66,6 +80,52 @@ const (
 	StyleFlexCol = element.StyleFlexCol
 	// StyleFlexRow places children from left to right.
 	StyleFlexRow = element.StyleFlexRow
+)
+
+// Table cell alignments.
+const (
+	// AlignLeft places a cell at the start of its column and is the zero value.
+	AlignLeft = element.AlignLeft
+	// AlignRight places a cell at the end of its column.
+	AlignRight = element.AlignRight
+	// AlignCenter centers a cell in its column.
+	AlignCenter = element.AlignCenter
+)
+
+// Box justification values.
+const (
+	// JustifyStart packs children from the start of the main axis.
+	JustifyStart = element.JustifyStart
+	// JustifyCenter centers children on the main axis.
+	JustifyCenter = element.JustifyCenter
+	// JustifyEnd packs children against the end of the main axis.
+	JustifyEnd = element.JustifyEnd
+	// JustifySpaceBetween puts free space between the children.
+	JustifySpaceBetween = element.JustifySpaceBetween
+)
+
+// Box cross-axis alignment values.
+const (
+	// BoxAlignStretch gives every child the full cross axis and is the zero value.
+	BoxAlignStretch = element.BoxAlignStretch
+	// BoxAlignStart places children at the start of the cross axis.
+	BoxAlignStart = element.BoxAlignStart
+	// BoxAlignCenter centers children on the cross axis.
+	BoxAlignCenter = element.BoxAlignCenter
+	// BoxAlignEnd places children at the end of the cross axis.
+	BoxAlignEnd = element.BoxAlignEnd
+)
+
+// Box resize edges. Combine values with |.
+const (
+	// ResizeTop lets the pointer drag the top edge.
+	ResizeTop = element.ResizeTop
+	// ResizeRight lets the pointer drag the right edge.
+	ResizeRight = element.ResizeRight
+	// ResizeBottom lets the pointer drag the bottom edge.
+	ResizeBottom = element.ResizeBottom
+	// ResizeLeft lets the pointer drag the left edge.
+	ResizeLeft = element.ResizeLeft
 )
 
 // Colors. ColorDefault leaves the terminal's own color in place.

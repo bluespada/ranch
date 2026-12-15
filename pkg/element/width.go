@@ -1,30 +1,78 @@
 package element
 
-import "unicode"
+import (
+	"unicode"
+	"unicode/utf8"
+)
 
 // RuneWidth reports how many terminal cells r occupies. Combining marks,
 // control characters and other zero width runes report 0, East Asian wide runes
 // and emoji report 2, everything else reports 1.
 func RuneWidth(r rune) int {
-	switch {
-	case r == 0:
-		return 0
-	case r < 0x20 || (r >= 0x7F && r < 0xA0):
-		return 0
-	case unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r):
-		return 0
-	case isWide(r):
-		return 2
-	default:
+	if r >= 0x20 && r < 0x7F {
 		return 1
 	}
+	if r == 0 || r < 0x20 || (r >= 0x7F && r < 0xA0) {
+		return 0
+	}
+	// No combining mark or wide rune lives below U+0300, except the soft hyphen.
+	if r < 0x300 {
+		if r == 0xAD {
+			return 0
+		}
+		return 1
+	}
+	// Symbols and punctuation in these blocks are one cell wide. The gaps hold
+	// combining marks and format controls.
+	if r >= 0x2010 && r <= 0x2029 ||
+		r >= 0x202F && r <= 0x205F ||
+		r >= 0x2070 && r <= 0x20CF ||
+		r >= 0x20F1 && r <= 0x2CEE ||
+		r >= 0x2CF2 && r <= 0x2D7E ||
+		r >= 0x2D80 && r <= 0x2DDF ||
+		r >= 0x2E00 && r <= 0x2E7F {
+		return 1
+	}
+	if isWide(r) {
+		// These six combining marks share a wide block but take no cells.
+		switch r {
+		case 0x302A, 0x302B, 0x302C, 0x302D, 0x3099, 0x309A:
+			return 0
+		}
+		return 2
+	}
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
+		return 0
+	}
+	return 1
+}
+
+// runeWidth reports the cell width of r, with an inlinable path for printable
+// ASCII, which is most of the text a terminal frame holds.
+func runeWidth(r rune) int {
+	if r >= 0x20 && r < 0x7F {
+		return 1
+	}
+	return RuneWidth(r)
 }
 
 // StringWidth reports how many terminal cells s occupies when drawn.
 func StringWidth(s string) int {
 	width := 0
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < 0x7F {
+			width++
+			i++
+			continue
+		}
+		if c < utf8.RuneSelf {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
 		width += RuneWidth(r)
+		i += size
 	}
 	return width
 }
@@ -52,8 +100,15 @@ var wideRanges = [...][2]rune{
 }
 
 func isWide(r rune) bool {
-	for _, span := range wideRanges {
-		if r >= span[0] && r <= span[1] {
+	lo, hi := 0, len(wideRanges)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		span := wideRanges[mid]
+		if r < span[0] {
+			hi = mid
+		} else if r > span[1] {
+			lo = mid + 1
+		} else {
 			return true
 		}
 	}

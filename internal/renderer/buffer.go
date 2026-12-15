@@ -2,7 +2,8 @@
 //
 // The engine keeps two buffers. It paints a frame into the back buffer and asks
 // Diff what changed since the front buffer, so a frame that changes one cell
-// costs one cursor move and one character instead of a full repaint.
+// costs one cursor move and one character instead of a full repaint. This cell
+// differ rendering is the sheep render engine at work.
 package renderer
 
 import (
@@ -57,8 +58,15 @@ func (b *Buffer) Resize(width, height int) {
 
 // Clear resets every cell to blank.
 func (b *Buffer) Clear() {
-	for i := range b.cells {
-		b.cells[i] = blank
+	if b.width == 0 || b.height == 0 {
+		return
+	}
+	row := b.cells[:b.width]
+	for i := range row {
+		row[i] = blank
+	}
+	for y := 1; y < b.height; y++ {
+		copy(b.cells[y*b.width:(y+1)*b.width], row)
 	}
 }
 
@@ -74,18 +82,25 @@ func (b *Buffer) Cell(x, y int) Cell {
 // also writes the continuation cell to its right, and a rune that no longer fits
 // is dropped.
 func (b *Buffer) Set(x, y int, r rune, st style.Style) {
-	if !b.contains(x, y) {
+	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
 		return
 	}
-	width := element.RuneWidth(r)
-	if width == 0 || x+width > b.width {
+	width := 1
+	if r < 0x20 || r >= 0x7F {
+		width = element.RuneWidth(r)
+	}
+	if width == 0 || (width == 2 && x+1 >= b.width) {
+		return
+	}
+	index := y*b.width + x
+	if width == 1 && !b.cells[index].Wide && b.cells[index].Rune < 0x1100 {
+		b.cells[index] = Cell{Rune: r, Style: st}
 		return
 	}
 	b.resetCell(x, y)
 	if width == 2 {
 		b.resetCell(x+1, y)
 	}
-	index := y*b.width + x
 	b.cells[index] = Cell{Rune: r, Style: st}
 	if width == 2 {
 		b.cells[index+1] = Cell{Style: st, Wide: true}
@@ -162,7 +177,7 @@ func (b *Buffer) resetCell(x, y int) {
 		b.cells[index] = blank
 		return
 	}
-	if element.RuneWidth(cell.Rune) == 2 && b.contains(x+1, y) {
+	if cell.Rune >= 0x1100 && element.RuneWidth(cell.Rune) == 2 && b.contains(x+1, y) {
 		b.cells[index+1] = blank
 	}
 	b.cells[index] = blank

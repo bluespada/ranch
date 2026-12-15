@@ -56,6 +56,11 @@ type Options struct {
 	// pi's inline renderer never captures the mouse, and its alternate screen makes
 	// the same trade with an option.
 	Mouse bool
+	// Hover asks the terminal to report pointer motion without a button, so the
+	// engine can change the pointer shape while it hovers a resizable edge. It
+	// requires Mouse. It is off by default because terminals send much more motion
+	// input in this mode.
+	Hover bool
 	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. A terminal that accelerates wheel input itself always moves one row.
@@ -90,6 +95,7 @@ func New(opts Options) (*Runtime, error) {
 		CtrlCExit:   opts.CtrlCExit,
 		ClearOnExit: opts.ClearOnExit,
 		Mouse:       opts.Mouse,
+		Hover:       opts.Hover,
 		WheelLines:  opts.WheelLines,
 		In:          opts.In,
 		Out:         opts.Out,
@@ -197,19 +203,6 @@ func (r *Runtime) SelectedText() string {
 		return ""
 	}
 	return r.engine.SelectedText()
-}
-
-// CopySelection copies the selection to the clipboard. The text goes through OSC 52 and
-// through a platform clipboard program when one is installed, so it reaches the
-// clipboard through a terminal that refuses the sequence too. The program runs in the
-// background, so its failure is not reported. An OnSelect handler calls this when the
-// application wants copy-on-select, and an application that binds its own copy key calls
-// it too.
-func (r *Runtime) CopySelection() error {
-	if r == nil || r.engine == nil {
-		return nil
-	}
-	return r.engine.CopySelection()
 }
 
 // frameOf wraps a component into the builder the engine calls once per frame. The

@@ -220,23 +220,4 @@ func TestOnSelect(t *testing.T) {
 			t.Fatalf("selection = %q, want %q", selected, "hit")
 		}
 	})
-
-	t.Run("should_not_write_the_clipboard_when_the_drag_ends", func(t *testing.T) {
-		var out strings.Builder
-		var selected string
-		engine := selectionEngine(&out, Config{})
-		drawErr := engine.draw(selectRoot(&selected))
-
-		engine.dispatch(press(0, 0), Hooks{})
-		engine.dispatch(motion(2, 0), Hooks{})
-		engine.dispatch(release(2, 0), Hooks{})
-		engine.term.Flush()
-
-		if drawErr != nil {
-			t.Fatalf("draw() error = %v, want nil", drawErr)
-		}
-		if strings.Contains(out.String(), "\x1b]52;") {
-			t.Fatalf("output = %q, want no clipboard write", out.String())
-		}
-	})
 }
