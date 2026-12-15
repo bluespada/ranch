@@ -67,6 +67,33 @@ func TestPrintStartInline(t *testing.T) {
 		}
 	})
 
+	t.Run("should_track_the_block_row_after_the_first_print_scrolls", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 5)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+		engine.printStart = true
+		engine.blockTop = 3
+
+		err := engine.draw(func(Frame) element.Element {
+			return column("a", "b", "c")
+		})
+		engine.term.Flush()
+
+		if err != nil {
+			t.Fatalf("draw() error = %v, want nil", err)
+		}
+		const want = "a\r\nb\r\nc\x1b[3;1H"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+		if engine.blockTop != 2 {
+			t.Fatalf("blockTop = %d, want 2 after the launch-row scroll", engine.blockTop)
+		}
+		if engine.reserved != 3 {
+			t.Fatalf("reserved = %d, want 3", engine.reserved)
+		}
+	})
+
 	t.Run("should_paint_nothing_on_the_frame_after_the_first_print", func(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 10, 3)

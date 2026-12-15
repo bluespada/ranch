@@ -107,10 +107,15 @@ func (e *Engine) shrinkInline(rows, viewport int) error {
 // fit above the block, where the terminal keeps them. The cursor ends on the first row of the
 // block, and the block holds the last windowRows rows of the frame.
 func (e *Engine) printStartInline(frame *renderer.Buffer, viewport element.Size, windowRows int) error {
+	height := frame.Size().Height
 	top := max(e.blockTop, 0)
-	if frame.Size().Height >= viewport.Height {
+	if height >= viewport.Height {
 		// The frame fills the screen and scrolls, so the block starts on the first row.
 		top = 0
+	} else if top+height > viewport.Height {
+		// Printing the whole frame from the launch row scrolls the terminal by the
+		// rows that do not fit, so the block's first row moves up by that amount.
+		top = max(viewport.Height-height, 0)
 	}
 	if err := e.writer.WriteAll(frame, top); err != nil {
 		return err
