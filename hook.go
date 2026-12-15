@@ -55,19 +55,32 @@ func currentEnv() Env {
 	return frameSession.env
 }
 
+// storeRead records which store version one frame read.
+type storeRead struct {
+	store   interface{ Version() uint64 }
+	version uint64
+}
+
 // session records what one frame reads and the geometry it is rendered in.
 type session struct {
-	env   Env
-	reads int
+	env    Env
+	reads  int
+	states StateLookup
+	stores []storeRead
 }
 
 // frameSession is the session of the frame being rendered. Only the render
 // goroutine reads or writes it.
 var frameSession *session
 
-// beginFrame opens a hook session for one frame.
-func beginFrame(env Env) *session {
-	frameSession = &session{env: env}
+// beginFrame opens a hook session for one frame. states resolves keyed stores for
+// UseStore and may be omitted by tests that do not use stores.
+func beginFrame(env Env, states ...StateLookup) *session {
+	var lookup StateLookup
+	if len(states) > 0 {
+		lookup = states[0]
+	}
+	frameSession = &session{env: env, states: lookup}
 	return frameSession
 }
 

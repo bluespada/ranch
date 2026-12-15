@@ -1,6 +1,7 @@
 // Command demo is the ranch example. It draws a small task list: a background
-// ticker updates a session clock, keys move and toggle tasks, and with --mouse a
-// click toggles a row while a drag copies the selection through OnSelect.
+// ticker updates a session clock, i enters insert mode for the input, tab or esc
+// leaves it, keys move and toggle tasks, and with --mouse a click toggles a row
+// while a drag copies the selection through OnSelect.
 //
 // The default is inline drawing, which keeps the shell history above the frame.
 // Run it with --alt to draw on the alternate screen buffer instead.
@@ -36,6 +37,7 @@ type AppState struct {
 
 // App is the application component.
 type App struct {
+	ranch.StateSet
 	State AppState
 	// Mouse reports whether the example asked for pointer events, which changes
 	// the hint and enables clicks and selection.
@@ -48,7 +50,7 @@ type App struct {
 
 // NewApp returns the application with its initial task list.
 func NewApp() *App {
-	return &App{
+	app := &App{
 		State: AppState{
 			Tasks: []Task{
 				{Label: "read the README"},
@@ -59,6 +61,8 @@ func NewApp() *App {
 		},
 		done: make(chan struct{}),
 	}
+	app.Use(&app.State)
+	return app
 }
 
 // OnMount starts the clock that feeds the header once per second.
@@ -156,10 +160,17 @@ func (app *App) enter() {
 	})
 }
 
-// toggleEditing moves focus between the input and the task list.
-func (app *App) toggleEditing() {
+// startEditing gives the input focus, like entering insert mode.
+func (app *App) startEditing() {
 	app.State.Update(func() {
-		app.State.Editing = !app.State.Editing
+		app.State.Editing = true
+	})
+}
+
+// leaveEditing returns focus to the task list.
+func (app *App) leaveEditing() {
+	app.State.Update(func() {
+		app.State.Editing = false
 	})
 }
 
@@ -172,9 +183,7 @@ func (app *App) draftChanged(value string) {
 
 // focusDraft gives the input focus on a click.
 func (app *App) focusDraft() {
-	app.State.Update(func() {
-		app.State.Editing = true
-	})
+	app.startEditing()
 }
 
 // copySelection copies the drag selection when OnSelect fires.
@@ -193,7 +202,9 @@ func (app *App) Keybinds() []ranch.Keybind {
 		{Key: ranch.KeyJ, Handler: func() { app.move(1) }},
 		{Key: ranch.KeySpace, Handler: app.toggleCurrent},
 		{Key: ranch.KeyEnter, Handler: app.enter},
-		{Key: ranch.KeyTab, Handler: app.toggleEditing},
+		{Key: ranch.KeyI, Handler: app.startEditing},
+		{Key: ranch.KeyTab, Handler: app.leaveEditing},
+		{Key: ranch.KeyEsc, Handler: app.leaveEditing},
 		{Key: ranch.KeyD, Handler: app.deleteCurrent},
 		{Key: ranch.KeyDelete, Handler: app.deleteCurrent},
 	}
@@ -271,15 +282,15 @@ func (app *App) Render() ranch.Element {
 		},
 	}
 	if window.Height >= 9 {
-		hint := "tab edits, j/k move, space toggles, d deletes, q quits"
+		hint := "i inserts, j/k move, space toggles, d deletes, q quits"
 		if editing {
-			hint = "enter adds, tab leaves the input, esc quits"
+			hint = "enter adds, tab or esc leaves insert mode"
 		} else if app.Mouse && window.Width >= 60 {
-			hint = "tab edits, j/k move, click a row, drag copies, d deletes, q quits"
+			hint = "i inserts, j/k move, click a row, drag copies, d deletes, q quits"
 		} else if app.Mouse {
-			hint = "tab edits, j/k move, drag copies, d deletes, q quits"
+			hint = "i inserts, j/k move, drag copies, d deletes, q quits"
 		} else if window.Width >= 60 {
-			hint = "tab edits, j/k move, d deletes, q quits (--mouse for clicks)"
+			hint = "i inserts, j/k move, d deletes, q quits (--mouse for clicks)"
 		}
 		children = append(children, ranch.Text{Style: ranch.TextStyle{Dim: true}, Child: hint})
 	}

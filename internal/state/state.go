@@ -3,19 +3,21 @@
 package state
 
 import (
+	"sync/atomic"
+
 	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/screen"
 )
 
 // Runtime is the mutable state of one engine run.
 //
-// It is not safe for concurrent use: the engine owns it and updates it from the
-// goroutine that runs the frame loop.
+// The engine owns it from the goroutine that runs the frame loop. RequestQuit and
+// Quitting are atomic so another goroutine can stop the loop.
 type Runtime struct {
 	mode   screen.Mode
 	size   element.Size
 	frames uint64
-	quit   bool
+	quit   atomic.Bool
 }
 
 // New returns a runtime that draws with mode into a width by height viewport.
@@ -54,12 +56,13 @@ func (r *Runtime) Frames() uint64 {
 	return r.frames
 }
 
-// RequestQuit asks the loop to stop after the current frame.
+// RequestQuit asks the loop to stop after the current frame. It is safe to call
+// from another goroutine, which is how a test or an application stops the loop.
 func (r *Runtime) RequestQuit() {
-	r.quit = true
+	r.quit.Store(true)
 }
 
 // Quitting reports whether RequestQuit was called.
 func (r *Runtime) Quitting() bool {
-	return r.quit
+	return r.quit.Load()
 }

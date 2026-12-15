@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	xinput "github.com/charmbracelet/x/input"
@@ -82,8 +83,9 @@ var (
 type Config struct {
 	// Mode requests the screen mode. screen.Resolve decides which one is used.
 	Mode screen.Mode
-	// MaxFPS caps how many frames are drawn per second. Values that are not
-	// positive fall back to DefaultMaxFPS, values above 240 are clamped.
+	// MaxFPS caps scheduled frame draws per second. Input and resize draw
+	// immediately. Values that are not positive fall back to DefaultMaxFPS, values
+	// above 240 are clamped.
 	MaxFPS int
 	// CtrlCExit makes Control-C stop the loop. When it is off, Control-C is not a
 	// quit key and only q, Q and Escape stop the loop.
@@ -162,6 +164,12 @@ type Engine struct {
 	dragged bool
 	// clipboard is the platform program a selection is also copied through.
 	clipboard clipboard.Target
+	// wake carries a request to draw before the next tick. The channel holds at most
+	// one signal, so a burst of state updates produces one frame.
+	wake chan struct{}
+	// wakeBound reports that the application bound its state, which lets an idle
+	// ticker skip drawing.
+	wakeBound atomic.Bool
 }
 
 // New prepares an engine for config. It rejects a screen mode that carries bits
@@ -180,7 +188,25 @@ func New(config Config) (*Engine, error) {
 		config.MaxFPS = DefaultMaxFPS
 	}
 	config.MaxFPS = min(config.MaxFPS, maxFPS)
-	return &Engine{config: config}, nil
+	return &Engine{config: config, wake: make(chan struct{}, 1)}, nil
+}
+
+// Wake asks the loop to draw before the next tick. It never blocks, and repeated
+// calls coalesce into one frame.
+func (e *Engine) Wake() {
+	if e.wake == nil {
+		return
+	}
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+// EnableWake marks the loop as driven by state updates, so an idle ticker skips
+// drawing.
+func (e *Engine) EnableWake() {
+	e.wakeBound.Store(true)
 }
 
 // Run draws the tree its argument returns on every frame until the user quits,
@@ -210,7 +236,8 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 		hooks.Mount()
 	}
 
-	frames := time.NewTicker(frameInterval(e.config.MaxFPS))
+	interval := frameInterval(e.config.MaxFPS)
+	frames := time.NewTicker(interval)
 	defer frames.Stop()
 	events := make(chan pkginput.Event, 64)
 	if e.reader != nil {
@@ -225,12 +252,64 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 	watchResize(resizes)
 	defer watchResizeStop(resizes)
 
+	var frameTimer *time.Timer
+	var frameC <-chan time.Time
+	stopTimer := func() {
+		if frameTimer != nil && frameC != nil {
+			if !frameTimer.Stop() {
+				select {
+				case <-frameTimer.C:
+				default:
+				}
+			}
+			frameC = nil
+		}
+	}
+	defer func() {
+		if frameTimer != nil {
+			frameTimer.Stop()
+		}
+	}()
+	var lastFrame time.Time
+	dirty := true
+	immediate := false
 	for !e.state.Quitting() {
-		if err := e.draw(root); err != nil {
-			return err
+		if dirty {
+			wait := time.Until(lastFrame.Add(interval))
+			if wait <= 0 || immediate {
+				// Updates queued before this frame are about to be applied, so a wake
+				// already waiting in the channel would only cause a duplicate frame.
+				e.drainWake()
+				lastFrame = time.Now()
+				if err := e.draw(root); err != nil {
+					return err
+				}
+				dirty = false
+				immediate = false
+				stopTimer()
+				continue
+			}
+			if frameC == nil {
+				if frameTimer == nil {
+					frameTimer = time.NewTimer(wait)
+				} else {
+					frameTimer.Reset(wait)
+				}
+				frameC = frameTimer.C
+			}
+		} else {
+			stopTimer()
 		}
 		select {
 		case <-frames.C:
+			// Without a bound state the ticker is the only signal that state may
+			// have changed, so keep drawing every tick.
+			if !e.wakeBound.Load() {
+				dirty = true
+			}
+		case <-frameC:
+			// The frame deadline passed. The loop top draws the pending frame.
+			frameC = nil
 		case event, ok := <-events:
 			if !ok {
 				events = nil
@@ -239,11 +318,31 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 			if e.dispatch(event, hooks) {
 				e.state.RequestQuit()
 			}
+			dirty = true
+			immediate = true
 		case <-resizes:
 			e.resize()
+			dirty = true
+			immediate = true
+		case <-e.wake:
+			dirty = true
 		}
 	}
 	return nil
+}
+
+// drainWake drops wake signals queued before a frame that is about to apply them.
+func (e *Engine) drainWake() {
+	if e.wake == nil {
+		return
+	}
+	for {
+		select {
+		case <-e.wake:
+		default:
+			return
+		}
+	}
 }
 
 // Flush sends buffered frame bytes to the terminal.

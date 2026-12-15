@@ -35,12 +35,15 @@ type AppState struct {
 }
 
 type App struct {
+	ranch.StateSet
 	State AppState
 	done  chan struct{}
 }
 
 func NewApp() *App {
-	return &App{done: make(chan struct{})}
+	app := &App{done: make(chan struct{})}
+	app.Use(&app.State)
+	return app
 }
 
 func (app *App) OnMount() {
@@ -107,9 +110,9 @@ func main() {
 }
 ```
 
-Press `q`, `Q`, or `Esc` to quit. `CtrlCExit` also makes `Ctrl+C` quit. `defer render.Close()` restores the terminal if `Render` returns early.
+Press `q`, `Q`, or `Esc` to quit. `CtrlCExit` also makes `Ctrl+C` quit. `defer render.Close()` restores the terminal if `Render` returns early. `app.Use(&app.State)` makes the counter update wake the loop instead of waiting for the next frame tick.
 
-`ranch.New` returns a `*ranch.Runtime`. Its `Render` method blocks until a quit key ends the loop. The runtime also provides `Close`, `ScrollBy`, `SelectedText`, and `CopySelection`. `Close` is safe to call before or after `Render` and safe to call more than once.
+`ranch.New` returns a `*ranch.Runtime`. Its `Render` method blocks until a quit key ends the loop. The runtime also provides `Close`, `BindState`, `Wake`, `ScrollBy`, `SelectedText`, and `CopySelection`. `Close` is safe to call before or after `Render` and safe to call more than once.
 
 ## Screen modes
 
@@ -129,9 +132,9 @@ A terminal resize re-runs layout at the new size. An inline width change clears 
 
 The engine keeps two buffers of the full logical frame, which can be taller than the viewport. The screen shows a window into those buffers.
 
-State reads inside `Render` use `ranch.UseState(&field)`. The hook records which state the frame read. Frame skipping from recorded reads is not enabled yet, so `Render` still runs on every frame tick, and the cell diff writes nothing when no cell changed.
+State reads inside `Render` use `ranch.UseState(&field)`. The hook records which state the frame read. Frame skipping from recorded reads is not enabled yet. Without a bound `State`, `Render` runs on every frame tick. With a bound `State`, ticker ticks skip drawing, and input, resize, and bound state updates trigger frames.
 
-Input events and resizes trigger a redraw without waiting for the next tick. `State.Update` does not wake the loop itself. A queued change appears on the next redraw, which a frame tick, key event, mouse event, or resize starts.
+Input events and resizes trigger a redraw without waiting for the next tick. A state bound with `Runtime.BindState` also wakes the loop, so its queued mutation draws as soon as the loop can. Without a binding, the change waits for the next tick.
 
 ## State and lifecycle
 
@@ -157,6 +160,29 @@ func (app *App) increment() {
 ```
 
 Mutations run in submission order. Use `ranch.UseState(&app.State.Count)` inside `Render` to read the value.
+
+Register each state with the component so `Render` binds it before the loop starts:
+
+```go
+type App struct {
+	ranch.StateSet
+	State AppState
+}
+
+func NewApp() *App {
+	app := &App{}
+	app.Use(&app.State)
+	return app
+}
+```
+
+A component can call `Use` for every state it reads, so the setup stays with the component that owns the state. `Runtime.BindState` remains available for a state created outside a component.
+
+Using any state turns off ticker drawing for the whole component, so any other source of change, such as a time-based animation or an unbound polled value, must call `Runtime.Wake`. Background state updates coalesce into a frame and respect `MaxFPS`, while input and resize draw immediately. An application that does not use state keeps drawing on every tick.
+
+Shared state uses a keyed `ranch.Store[T]`. Create it with `ranch.NewStore("todos", initial)`, register it with `app.Use(store)`, and read it in `Render` with `ranch.UseStore[TodoState]("todos")`.
+
+See [docs/state.md](docs/state.md) for the shared `Store` design, its error contract, and the rules around selectors and store lifetime.
 
 Implement `OnMount` to start goroutines before the first frame. Implement `OnUnmount` to stop them after the loop ends and before the terminal is restored. The quick-start program shows both.
 
@@ -286,7 +312,7 @@ Inline drawing delegates scrolling to the terminal. `Runtime.ScrollBy` does noth
 `ranch.New` accepts `ranch.Options`.
 
 - `ScreenMode` chooses inline, alternate, or both. Combine modes with `|`. Zero or `InlineRenderer | AltRenderer` asks for both and resolves to alternate when output is a terminal.
-- `MaxFPS` caps frame draws per second. Zero or negative values use 30, and values above 240 are clamped to 240.
+- `MaxFPS` caps scheduled frame draws per second. Input and resize draw immediately. Zero or negative values use 30, and values above 240 are clamped to 240.
 - `CtrlCExit` makes `Ctrl+C` a quit key. It is off by default.
 - `ClearOnExit` erases the visible inline block on exit so the shell prompt takes its place. It is off by default.
 - `Mouse` enables pointer reporting and app-owned selection. It is off by default.
@@ -301,7 +327,7 @@ Run the demo from the repository root.
 go run ./example/todos
 ```
 
-It draws a task list with a controlled input and a session clock. `tab` focuses the input, typing updates the draft, and `enter` adds a task. Outside the input, `j`/`k` or the arrow keys move the cursor, `space` toggles a task, `d` or `delete` removes the selected task, and `q` quits. `--mouse` enables clicking a row and dragging to copy through `OnSelect`. `--alt` draws on the alternate screen instead of inline.
+It draws a task list with a controlled input and a session clock. `i` focuses the input, `tab` or `esc` leaves insert mode, typing updates the draft, and `enter` adds a task. Outside the input, `j`/`k` or the arrow keys move the cursor, `space` toggles a task, `d` or `delete` removes the selected task, and `q` quits. `--mouse` enables clicking a row and dragging to copy through `OnSelect`. `--alt` draws on the alternate screen instead of inline.
 
 The source is [example/todos/main.go](example/todos/main.go).
 

@@ -3,6 +3,7 @@ package ranch
 import (
 	"fmt"
 	"io"
+	"reflect"
 
 	"github.com/bluespada/ranch/internal/engine"
 	"github.com/bluespada/ranch/pkg/element"
@@ -37,8 +38,9 @@ type Options struct {
 	// ScreenMode selects where frames are drawn. The zero value asks for both:
 	// the alternate screen on a terminal, inline drawing otherwise.
 	ScreenMode ScreenMode
-	// MaxFPS caps how many frames are drawn per second. Zero and negative values
-	// draw at 30 frames per second; values above 240 are clamped to 240.
+	// MaxFPS caps scheduled frame draws per second. Input and resize draw
+	// immediately. Zero and negative values draw at 30 frames per second; values
+	// above 240 are clamped to 240.
 	MaxFPS int
 	// CtrlCExit makes Control-C stop the loop. It is off by default so an
 	// application can keep Control-C for itself; q, Q and Escape always stop the
@@ -109,7 +111,19 @@ func (r *Runtime) Render(application any) error {
 	if err != nil {
 		return err
 	}
+	r.bindUsedStates(component)
 	return r.engine.Run(r.frameOf(component), hooksOf(component))
+}
+
+// bindUsedStates binds every state a component registered through StateSet.
+func (r *Runtime) bindUsedStates(component Component) {
+	user, ok := component.(StateUser)
+	if !ok {
+		return
+	}
+	for _, state := range user.UsedStates() {
+		r.BindState(state)
+	}
 }
 
 // Flush sends buffered frame bytes to the terminal. Render flushes after every
@@ -122,6 +136,46 @@ func (r *Runtime) Flush() error {
 // safe to call more than once.
 func (r *Runtime) Close() error {
 	return r.engine.Close()
+}
+
+// WakeBinder is state that can wake the frame loop. Embedding State promotes
+// BindWake, so a struct that embeds State satisfies this interface.
+type WakeBinder interface {
+	BindWake(func())
+}
+
+// BindState makes updates to state wake the frame loop, so a mutation queued from a
+// goroutine draws without waiting for the next tick. Bind every State the
+// component reads, before Render.
+//
+// When at least one State is bound, an idle ticker skips drawing. An application
+// that does not bind State keeps the old behavior and draws on every tick.
+func (r *Runtime) BindState(state WakeBinder) {
+	if r == nil || r.engine == nil || isNilBinder(state) {
+		return
+	}
+	state.BindWake(r.engine.Wake)
+	r.engine.EnableWake()
+}
+
+// isNilBinder reports whether state is nil, including an interface holding a
+// typed nil pointer.
+func isNilBinder(state WakeBinder) bool {
+	if state == nil {
+		return true
+	}
+	value := reflect.ValueOf(state)
+	return value.Kind() == reflect.Pointer && value.IsNil()
+}
+
+// Wake asks the frame loop to draw without waiting for the next tick. State
+// updates call it once bound. An application that drives an animation itself can
+// call it directly.
+func (r *Runtime) Wake() {
+	if r == nil || r.engine == nil {
+		return
+	}
+	r.engine.Wake()
 }
 
 // ScrollBy moves the viewport of the alternate screen by rows, positive towards older rows
@@ -166,9 +220,13 @@ func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Elemen
 	if stateful, ok := component.(Stateful); ok {
 		apply = stateful.ApplyStateUpdates
 	}
+	var states StateLookup
+	if lookup, ok := component.(StateLookup); ok {
+		states = lookup
+	}
 	return func(frame engine.Frame) element.Element {
 		apply()
-		beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()})
+		beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, states)
 		defer endFrame()
 		return component.Render()
 	}
