@@ -42,7 +42,7 @@ func (App) Render() ranch.Element {
 			},
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true},
-				Child: "q, Q or Esc quits",
+				Child: "ctrl+c quits",
 			},
 		},
 	}

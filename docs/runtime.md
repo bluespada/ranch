@@ -8,7 +8,7 @@ Frames are drawn by the sheep render engine, the internal cell-differ renderer. 
 
 - `ScreenMode` selects where frames are drawn. The zero value requests both modes. `ranch.InlineRenderer` draws in the normal screen buffer below the prompt. `ranch.AltRenderer` draws in the alternate screen buffer. When both are requested and the output is a terminal, the alternate screen wins because it leaves the scrollback untouched. Other outputs draw inline.
 - `MaxFPS` caps scheduled frame draws per second. The default is 30, and values above 240 are clamped to 240. Input and resize events draw immediately instead of waiting for the next tick.
-- `CtrlCExit` makes `Ctrl+C` stop the loop. It defaults to false. `q`, `Q`, and `Esc` always stop the loop.
+- `CtrlCExit` makes `Ctrl+C` stop the loop. It is off by default, and no key quits unless the option is set or the application binds a quit key with `ranch.Quit`.
 - `ClearOnExit` erases the visible inline block when the loop ends, so the shell prompt returns to that row. Rows that already scrolled into the terminal scrollback stay there. The alternate screen is restored by the terminal on its own.
 - `Mouse` asks the terminal to report pointer events so `OnClick`, `OnSelect`, and `OnResize` run. It defaults to false. With it off, ranch writes no mouse reporting sequences and terminal native selection keeps working.
 - `Hover` reports pointer motion without a button, which lets the pointer shape change over resizable edges. It requires `Mouse` and defaults to false because terminals send more motion input in this mode.

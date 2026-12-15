@@ -4,13 +4,34 @@ Components handle keyboard input through interfaces and pointer input through ha
 
 ## Quit keys and key order
 
-`q`, `Q`, and `Esc` always stop the loop. `Ctrl+C` stops it only when `Options.CtrlCExit` is true. A key press goes through this order:
+No key stops the loop by default: `q`, `Q`, `Esc`, and `Ctrl+C` all reach the application. `Options.CtrlCExit` opts in to `Ctrl+C` as a quit key. A key press goes through this order:
 
 1. A focused `Input` receives printable keys and `Backspace` first. A key it handles does not reach the application or the engine.
 2. `KeyBinder.Keybinds()` is checked in order. The first bind whose modifiers and key code match runs its handler and consumes the key. A matched bind stops the engine from applying its own quit keys or page keys.
 3. `KeyPresser.OnKeyPress` runs. It returns nothing, so it cannot consume the key. Page keys and quit keys still run after it.
 4. On the alternate screen, `PgUp` and `PgDn` scroll the viewport.
-5. Presses of `q`, `Q`, `Esc`, and `Ctrl+C` when `CtrlCExit` is set request a quit.
+5. A `Ctrl+C` press requests a quit when `Options.CtrlCExit` is set.
+
+An application binds its own quit key with `ranch.Quit`:
+
+```go
+func (app *App) Keybinds() []ranch.Keybind {
+	return []ranch.Keybind{
+		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+	}
+}
+```
+
+## Overlapping binds
+
+`Keybinds` is one ordered list and the first matching bind wins, so two components
+asking for the same combination cannot both run. When a parent component owns a
+child component, the parent decides precedence by the order it returns the
+merged list: put the focused or child component's binds first and the parent's
+global binds after them. A parent override is then a pair of entries, the child's
+bind included only while the child is active. The engine has no component tree
+and no focus model, so it does not arbitrate between two handlers for the same
+key.
 
 Key repeats take the press path except that they never quit. Key releases go only to `KeyReleaser.OnKeyRelease` and never quit or scroll. Most terminals never report releases. Those events require the Kitty keyboard protocol, which the engine asks for on start.
 

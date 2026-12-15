@@ -27,7 +27,7 @@
 // The node types live in pkg/element and pkg/style. This package re-exports the
 // ones a tree needs, so an application can be written with one import.
 //
-// Rendering stops when the user presses q, Q, or Escape, or Control-C when
-// Options.CtrlCExit is true. A terminal that receives no keys still redraws at
-// the configured frame rate.
+// No key stops the loop by default. Options.CtrlCExit makes Control-C quit, and
+// an application binds any quit key with Keybinds and ranch.Quit. A terminal
+// that receives no keys still redraws at the configured frame rate.
 package ranch
