@@ -30,7 +30,7 @@ Key repeats take the press path except that they never quit. Key releases go onl
 - Letter keys: `KeyA` through `KeyZ`. They hold the unshifted rune the terminal reports.
 - Digit keys: `Key0` through `Key9`.
 
-`ranch.Mods` combines `ModShift`, `ModAlt`, `ModCtrl`, and `ModSuper` with `|`. `Mods.Contains(other)` reports whether every bit in `other` is set. A bind matches with `Keybind.Matches(key)`, which compares modifiers and key code exactly and ignores the event kind. A bind with a nil `Handler` still consumes the key.
+`ranch.Mods` combines `ModShift`, `ModAlt`, `ModCtrl`, and `ModSuper` with `|`. `Mods.Contains(other)` reports whether every bit in `other` is set. A bind matches with `Keybind.Matches(key)`, which compares modifiers and the key code and ignores the event kind. `Keybind.Keys` lists alternative key codes under the same modifiers, so `Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}` binds both with one handler. A bind with a nil `Handler` still consumes the key.
 
 The lower-level `pkg/input` package defines `Key`, `Mouse`, and the `Event` interface. The root `ranch` package re-exports the input types an application normally uses, so one import is enough for a tree and its handlers.
 
@@ -78,15 +78,17 @@ Applications normally act on pointer input through element handlers. There is no
 
 Hit testing uses painted cells, not layout rects. The blank tail of a text row and transparent padding are not click targets. A click goes to the deepest painted node with a handler and bubbles to parents when the child has none. A child handler stops the bubble.
 
-The node helpers are `Node.Click()`, `Node.ClickAt(p)`, and `ClickHandler(n)`. `Clickable` is closed to the `element` package. Custom element types can use clicks only through the built-in types.
+The node helpers are `Node.Click()`, `Node.ClickAt(p)`, `Node.ClickableAt(p)`, and `ClickHandler(n)`. `Clickable` is closed to the `element` package. Custom element types can use clicks only through the built-in types.
 
 ## Selection
 
-`Box` and `Text` have an `OnSelect func(text string)` field. Dragging with the left button selects cells and highlights them with reverse video. The selection follows reading order even when the drag goes up or left. When the drag ends, the element under the press receives the selected text. If that element has no handler, the selection bubbles to a parent.
+`Box` and `Text` have an `OnSelect func(text string)` field. A selection starts only after a left-button drag leaves the pressed cell, and only when the node under the press or one of its parents handles `OnSelect`; a click without a drag never highlights cells. A scrollbar press runs a scrollbar drag instead of starting a selection. The selection follows reading order even when the drag goes up or left. When the drag ends, the element under the press receives the selected text. If that element has no handler, the selection bubbles to a parent.
+
+The selection is drawn as a uniform reverse-video block using the terminal's default foreground and background, while keeping each cell's text attributes. That follows the terminal theme like its own selection instead of inverting each cell's colors.
 
 `Runtime.SelectedText()` returns the current selected text without calling a handler. ranch never copies a selection by itself. Copying is the application's responsibility, whether that means writing clipboard escape sequences through `Options.Out`, running a platform clipboard program, or ignoring the text.
 
-The node helpers are `Node.SelectAt(p, text)` and `SelectHandler(n)`. `Selectable` is closed to the `element` package. `Table` selection is a row highlight driven by `Table.Selected` and `OnSelect`, not a drag selection handler.
+The node helpers are `Node.SelectAt(p, text)`, `Node.SelectableAt(p)`, and `SelectHandler(n)`. `Selectable` is closed to the `element` package. `Table` selection is a row highlight driven by `Table.Selected` and `OnSelect`, not a drag selection handler.
 
 ## Resizing and hover
 

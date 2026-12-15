@@ -32,8 +32,8 @@ A component can implement these optional interfaces:
 
 - `Mounted` with `OnMount()` starts work before the first frame, such as launching a background goroutine.
 - `Unmounted` with `OnUnmount()` stops that work after the loop ends and before the terminal is restored.
-- `Stateful` with `ApplyStateUpdates()` runs before each frame. The method applies queued mutations on the render goroutine.
-- `StateUser` with `UsedStates() []WakeBinder` is implemented by `ranch.StateSet`. `Render` binds every registered state before the loop starts.
+- `Stateful` with `ApplyStateUpdates()` runs before each frame. Embedding `ranch.StateSet` and registering states with `Use` is enough for the runtime to bind and apply them itself; this interface remains for state the runtime cannot see.
+- `StateUser` with `UsedStates() []WakeBinder` is implemented by `ranch.StateSet`. `Render` binds every registered state and applies its queued mutations before each frame.
 - `StateLookup` with `LookupState(key string) (WakeBinder, bool)` is also implemented by `ranch.StateSet`. It resolves a keyed store for `ranch.UseStore`.
 
 See [State and stores](state.md) for the mutation queue, store registration, and wake rules.
@@ -46,7 +46,7 @@ See [State and stores](state.md) for the mutation queue, store registration, and
 - `BindState(state WakeBinder)` binds a state to the loop wake. Call it before `Render` for state created outside a component. States registered through `StateSet` are bound automatically. A nil state is ignored. Once any state is bound, an idle ticker skips drawing, and a state update asks the loop to check the frame's recorded dependencies. An update that changes a value `Render` read draws the next frame; one that changes nothing the frame read is skipped.
 - `Wake()` asks the loop to draw without waiting for the next tick, regardless of the frame's recorded dependencies. Call it directly for an animation, a polled value, or any change the engine cannot see. Bound state updates call the loop's dependency check for you instead of forcing a frame.
 - `ScrollBy(rows int)` moves the alternate-screen viewport. Positive rows move toward older content and negative rows move toward the tail. Inline drawing ignores it because the terminal owns the scrollback.
-- `SelectedText() string` returns the current pointer selection text, or an empty string when nothing is selected. A selection needs `Options.Mouse` true. Dragging sets it while the button is held. Releasing sends the text to `OnSelect`, or bubbles it to a parent, and then clears the selection so the highlight disappears on the next frame. A click without a drag clears it too.
+- `SelectedText() string` returns the current pointer selection text, or an empty string when nothing is selected. A selection needs `Options.Mouse` true and starts after the pointer drags off the pressed cell over a node or parent that handles `OnSelect`. A click without a drag creates no selection. Releasing sends the text to `OnSelect`, or bubbles it to a parent, and then clears the selection so the highlight disappears on the next frame.
 
 ## Reading frame values
 

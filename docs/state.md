@@ -6,7 +6,7 @@ ranch has two scopes of state. Component state belongs to one component, and a k
 
 Embed `ranch.State` in the component's state struct. Mutations go through `State.Update`, which queues a function and wakes the loop when a wake function is bound. `Update` is safe to call from any goroutine, so background workers and handlers can queue changes without locks.
 
-Before each frame attempt the engine calls `ApplyStateUpdates`, which must call `State.Apply`. `Apply` runs the queued mutations in submission order on the render goroutine and clears the queue. `State.Pending` reports whether a mutation is waiting. `State.BindWake(wake)` installs the wake function and a nil argument clears it. `Runtime.BindState` installs the frame loop's wake function for you.
+Register the state with `StateSet.Use` and the runtime applies it before each frame attempt: `State.Apply` runs the queued mutations in submission order on the render goroutine and clears the queue. `State.Pending` reports whether a mutation is waiting. `State.BindWake(wake)` installs the wake function and a nil argument clears it. `Runtime.BindState` installs the frame loop's wake function for you. A component does not need an `ApplyStateUpdates` method while every state is registered; the `Stateful` interface remains for a component that applies state the runtime does not hold.
 
 Inside `Render`, read a field through `ranch.UseState(&field)`. It returns the value and records that the frame read the field. The engine snapshots the value and skips the next frame when the field still holds it, so values a component renders have to be read through `UseState` to be tracked.
 
@@ -25,10 +25,6 @@ func NewApp() *App {
 	app := &App{}
 	app.Use(&app.State)
 	return app
-}
-
-func (app *App) ApplyStateUpdates() {
-	app.State.Apply()
 }
 
 func (app *App) Increment() {
@@ -122,16 +118,18 @@ The returned value is a copy, but a struct holding a slice or map shares that ba
 
 `Store.Update` queues a typed mutation and wakes the runtime through the embedded `State`. The mutation runs on the render goroutine when `Apply` runs, never while `Render` is reading the value.
 
-A component that owns stores applies them in `ApplyStateUpdates`:
+A component that owns stores registers them with `StateSet.Use`, usually in its constructor. The runtime binds and applies every registered state before each frame, so local state and shared stores need no `ApplyStateUpdates` method:
 
 ```go
-func (app *App) ApplyStateUpdates() {
-	app.Todos.Apply()
-	app.State.Apply()
+func NewApp() *App {
+	app := &App{}
+	app.Use(&app.State)
+	app.Use(app.Todos)
+	return app
 }
 ```
 
-Automatic apply registration is not part of the store API. The explicit call keeps ordering visible when a component owns both local state and a shared store.
+Registered states apply in registration order before the frame checks `UseState` and `UseStore` values. `ApplyStateUpdates` is only for state the runtime cannot see through `UsedStates`.
 
 Two stores apply in separate queues. There is no transaction API because a transaction would need its own owner and a rollback contract. If two changes must be atomic, put them in one store.
 

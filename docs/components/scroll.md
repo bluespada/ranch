@@ -26,6 +26,9 @@ ranch.ScrollView{
 - `OnScroll func(delta int)` runs when the pointer wheel is over the view. The
   application clamps and stores the offset; it decides whether the change is
   animated.
+- `OnScrollTo func(fraction float64)` runs when the pointer clicks or drags the
+  scrollbar column. `fraction` is the position along the track, `0` at the top
+  and `1` at the bottom. Leave it nil to draw a bar that only reports position.
 
 ## ScrollStyle
 
@@ -40,6 +43,62 @@ ranch.ScrollView{
   - `ScrollBounce` lets the offset pass either end by up to one viewport, for a
     spring overshoot.
   - `ScrollNever` pins the offset to zero.
+- `ScrollBar ScrollBarStyle` draws a scrollbar on the right edge when the
+  content is taller than the viewport, and wraps the content narrower while it
+  shows:
+  - `ScrollBarNone` (zero) draws nothing.
+  - `ScrollBarThin` draws `│` track with a `┃` proportional thumb.
+  - `ScrollBarBox` draws `░` track with a `█` proportional thumb.
+  - `ScrollBarRail` draws a two-column tick rail: a `▴` chevron, one tick per
+    page of content (a page is one viewport), and a `▾` chevron, centered in the
+    view. The active page draws `━━`, other pages ` ─`, and a chevron dims when
+    there is no page past it. Ticks are grouped in fixed blocks of
+    `height - 2` pages, so the window slides only when the active page crosses
+    a block and a clicked tick stays on its row. The rail reads as a timeline
+    of pages rather than a proportion.
+- `ScrollBarColor` colors the thumb; the default reverses it. `ScrollBarTrackColor`
+  colors the track; the default dims it.
+- `ScrollBarCustom ScrollBarCustom` draws the bar yourself and wins over
+  `ScrollBar` when `Paint` is set. `Width` reserves columns (zero uses one) and
+  `Paint(p *Painter, rect Rect, metrics ScrollBarMetrics)` draws inside `rect` in
+  the view's own painter coordinates. `metrics` carries `ViewportHeight`,
+  `ContentHeight`, `Offset`, and `MaxOffset`.
+
+## Scrollbar
+
+The bar is painted through the same painter as the content, so a parent
+`Background` shows behind it. Clicking the bar calls `OnScrollTo` with a
+fraction between `0` and `1`; dragging the bar scrubs the track and calls
+`OnScrollTo` as the pointer moves without starting a text selection. The
+application maps the fraction back to an offset, because it owns `Offset` and
+the content height:
+
+```go
+ranch.ScrollView{
+	Style:  ranch.ScrollStyle{Height: 10, ScrollBar: ranch.ScrollBarThin},
+	Offset: app.Offset,
+	OnScrollTo: func(fraction float64) {
+		app.Offset = int(math.Round(fraction * float64(app.maxOffset())))
+	},
+}
+```
+
+For `ScrollBarThin`, `ScrollBarBox`, and a custom bar, the fraction is the
+clicked row along the bar. For `ScrollBarRail`, a tick reports its page, the up
+chevron the previous page, and the down chevron the next page.
+
+A custom bar receives the view painter and its own rect:
+
+```go
+ranch.ScrollBarCustom{
+	Width: 1,
+	Paint: func(p *ranch.Painter, rect ranch.Rect, m ranch.ScrollBarMetrics) {
+		for y := 0; y < rect.Height; y++ {
+			p.Set(rect.X, y, '▏', ranch.Style{Fg: ranch.ColorHex("#7AA2F7")})
+		}
+	},
+}
+```
 
 ## Wheel routing
 

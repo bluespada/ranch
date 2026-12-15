@@ -78,8 +78,9 @@ The cache belongs to one runtime and is not safe for concurrent use. Tests that 
 Node helpers walk the tree:
 
 - `Node.Hit(p)` reports the deepest node whose painted cells cover `p`.
-- `Node.Click()` runs the element's click handler. `Node.ClickAt(p)` dispatches a click at `p` and bubbles to parents. `ClickHandler(n)` reports the handler of a node.
-- `Node.SelectAt(p, text)` dispatches a finished selection at `p` and bubbles to parents. `SelectHandler(n)` reports the selection handler of a node.
+- `Node.Click()` runs the element's click handler. `Node.ClickAt(p)` dispatches a click at `p` and bubbles to parents. `Node.ClickableAt(p)` reports whether a click at `p` would reach a handler on the node or a parent. `ClickHandler(n)` reports the handler of a node.
+- `Node.SelectAt(p, text)` dispatches a finished selection at `p` and bubbles to parents. `Node.SelectableAt(p)` reports whether a selection at `p` would reach a handler on the node or a parent. `SelectHandler(n)` reports the selection handler of a node.
+- `Node.ScrollBarAt(p)` reports the scrollbar drag of a scrollbar covering `p`.
 - `Node.ResizeAt(p)` reports the resize handler, the edges it moves, and whether a resizable edge covers `p`.
 
 `Clickable` and `Selectable` are closed to the `element` package. `Resizable` is open: a custom element implements `ResizeHandle() (func(ranch.Size), ranch.ResizeEdges)` and paints the cells it wants draggable, since a drag only starts on its ink. `Box` and `Table` already implement it.

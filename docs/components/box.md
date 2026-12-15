@@ -54,24 +54,40 @@ ranch.Box{
   and bottom bits. It takes precedence over `Align` when a relevant bit is set.
 - `Padding` is `ranch.StylePadding{Top, Right, Bottom, Left}`. `Horizontal` and
   `Vertical` report the totals.
+- `Margin` uses `ranch.StylePadding` too and reserves space around the box,
+  outside its border and background. `Measure` includes it in the size, and
+  `Width` and `Height` still name the box itself, so the total adds the margin.
+  Margin cells are not painted by the box, so a parent background shows through
+  and the margin is empty when there is none.
 - `Border` is `ranch.BorderOutline` or `ranch.BorderNone`. A nil border draws
   nothing.
 - `Color` colors the border.
-- `Background` fills the whole rect before the border is drawn. Border glyphs
-  replace the cell style, so border cells lose the background unless a painter
-  overlay sets it again. Padding and content cells keep it.
+- `Background` fills the whole rect, border and padding included. It also
+  reaches the cells drawn through the box: border glyphs and any descendant
+  that leaves its own background unset take the box background. A background a
+  cell sets itself, such as `TextStyle.Background` or `InputStyle.Background`,
+  wins over it.
 
 ## BorderOutline
 
 `BorderOutline{}` with no side set draws all four sides. Setting any side field
 selects only the sides that are true, so `ranch.BorderOutline{Bottom: true}`
 draws one line under the box. `BorderNone{}` draws no frame, and a nil `Border`
-does the same. Only `BorderOutline` and `BorderNone` implement `BorderStyle`.
+does the same.
+
+`ranch.BorderStyleCustom` draws with caller-chosen glyphs:
 
 ```go
-ranch.BorderOutline{Top: true, Bottom: true}
-ranch.BorderNone{}
+ranch.BorderStyleCustom{
+	TopLeft: '╭', TopRight: '╮', BottomLeft: '╰', BottomRight: '╯',
+	Horizontal: '─', Vertical: '│',
+}
 ```
+
+A zero rune falls back to the light line glyph, so only the fields that differ
+need setting. It takes the same `Top`, `Bottom`, `Left`, `Right` side flags as
+`BorderOutline`, and no side set means all four. `BorderOutline`, `BorderNone`,
+and `BorderStyleCustom` are the `BorderStyle` values.
 
 ## Sizing and alignment
 

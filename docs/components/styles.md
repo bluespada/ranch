@@ -62,7 +62,8 @@ Used by `Text`.
 
 Used by `Box`. See [box.md](box.md) for the layout fields. The appearance fields
 are `Color` for the border and `Background` for a fill of the whole rect,
-padding and border included.
+padding and border included. `Margin`, `Padding`, `Border`, `Width`, `Height`,
+`Gap`, `Flex`, `Justify`, `Align`, and `Alignment` control layout.
 
 ## InputStyle
 
@@ -105,5 +106,7 @@ foreground or background a cell left at `ColorDefault` and adds the overlay's
 attributes. A color the cell sets itself wins. A zero style clears the overlay.
 `Painter.Overlay` reports the current value.
 
-This is how `Table` applies `SelectedColor`, `SelectedBackground`,
-`HeaderColor`, and the footer colors to arbitrary cell elements.
+`Box` uses it to spread `BoxStyle.Background` to the border and every
+descendant, so a text or input inside a colored box sits on that color
+without naming it. `Table` uses it for `SelectedColor`, `SelectedBackground`,
+`HeaderColor`, and the footer colors.
