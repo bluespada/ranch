@@ -1,6 +1,9 @@
 package ranch
 
-import "reflect"
+import (
+	"reflect"
+	"slices"
+)
 
 // maxSnapshotDepth bounds how deep a UseState value is copied. A value nested
 // deeper, or one that contains a cycle, is recorded as volatile and always
@@ -21,11 +24,78 @@ func (r stateRead) changed() bool {
 	if r.volatile {
 		return true
 	}
+	if equal, ok := scalarEqual[bool](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := scalarEqual[string](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := scalarEqual[int](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := scalarEqual[int32](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := scalarEqual[int64](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := scalarEqual[uint32](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := scalarEqual[uint64](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := scalarEqual[float32](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := scalarEqual[float64](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := sliceEqual[string](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := sliceEqual[byte](r.ptr, r.value); ok {
+		return !equal
+	}
+	if equal, ok := sliceEqual[int](r.ptr, r.value); ok {
+		return !equal
+	}
 	elem := reflect.ValueOf(r.ptr).Elem()
 	if !elem.IsValid() || !elem.CanInterface() {
 		return true
 	}
 	return !reflect.DeepEqual(r.value, elem.Interface())
+}
+
+// scalarEqual compares a pointer to a scalar with its recorded snapshot. The
+// boolean reports whether the read uses a supported fast path.
+func scalarEqual[T comparable](ptr, snapshot any) (bool, bool) {
+	value, ok := ptr.(*T)
+	if !ok {
+		return false, false
+	}
+	want, ok := snapshot.(T)
+	if !ok {
+		return false, false
+	}
+	return *value == want, true
+}
+
+// sliceEqual compares a pointer to a slice of comparable values with its
+// recorded snapshot, keeping the nil distinction reflect.DeepEqual makes.
+func sliceEqual[T comparable](ptr, snapshot any) (bool, bool) {
+	value, ok := ptr.(*[]T)
+	if !ok {
+		return false, false
+	}
+	want, ok := snapshot.([]T)
+	if !ok {
+		return false, false
+	}
+	if (*value == nil) != (want == nil) {
+		return false, true
+	}
+	return slices.Equal(*value, want), true
 }
 
 // motionRead records one MotionValue.Current read and the value it returned.
@@ -46,8 +116,17 @@ func (r motionRead) changed() bool {
 // reports false for a value it cannot copy safely; such a read stays volatile
 // and always requests a frame.
 func snapshotValue(value any) (any, bool) {
-	if value == nil {
+	switch v := value.(type) {
+	case nil:
 		return nil, true
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, uintptr, float32, float64, complex64, complex128, string:
+		return v, true
+	case []string:
+		return slices.Clone(v), true
+	case []byte:
+		return slices.Clone(v), true
+	case []int:
+		return slices.Clone(v), true
 	}
 	cloned, ok := cloneValue(reflect.ValueOf(value), 0, map[cloneKey]bool{})
 	if !ok {

@@ -35,9 +35,10 @@ type ScrollStyle struct {
 // it owns Input.Value: render ScrollView with the offset from state, and move that
 // state from OnScroll or key handlers.
 //
-// The whole child is laid out and painted, and the painter clips it to the
-// viewport, so content outside the window still updates through the cell diff and
-// appears when it scrolls in.
+// The whole child is laid out, and the painter clips it to the viewport. Only
+// the part intersecting the viewport is painted, so content outside the window
+// appears through the cell diff as it scrolls in without being repainted while
+// hidden.
 type ScrollView struct {
 	// Style is the layout and scrolling behavior of the view.
 	Style ScrollStyle

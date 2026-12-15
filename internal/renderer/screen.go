@@ -84,26 +84,11 @@ func (w *Writer) WriteWindow(previous, next *Buffer, offset int) error {
 		}
 	} else {
 		for y := max(offset, 0); y < next.height; y++ {
-			start := y * next.width
-			end := start + next.width
-			previousRow := previous.cells[start:end]
-			nextRow := next.cells[start:end]
-			if slices.Equal(previousRow, nextRow) {
-				continue
-			}
-			first, last := -1, -1
-			for x := range nextRow {
-				if previousRow[x] == nextRow[x] {
-					continue
-				}
-				if first < 0 {
-					first = x
-				}
-				last = x
-			}
+			first, last := rowDiffBounds(previous, next, y)
 			if first < 0 {
 				continue
 			}
+			nextRow := next.cells[y*next.width : (y+1)*next.width]
 			if nextRow[first].Wide && first > 0 {
 				first--
 			}
@@ -128,6 +113,42 @@ func (w *Writer) WriteWindow(previous, next *Buffer, offset int) error {
 	return w.endFrame()
 }
 
+// rowDiffBounds reports the first and last cells of row y that differ in content
+// or marks, or -1, -1 when the row is unchanged.
+func rowDiffBounds(previous, next *Buffer, y int) (int, int) {
+	start := y * next.width
+	end := start + next.width
+	previousRow := previous.cells[start:end]
+	nextRow := next.cells[start:end]
+	first, last := -1, -1
+	if previous.markCount == 0 && next.markCount == 0 {
+		if slices.Equal(previousRow, nextRow) {
+			return -1, -1
+		}
+		for x := range nextRow {
+			if previousRow[x] == nextRow[x] {
+				continue
+			}
+			if first < 0 {
+				first = x
+			}
+			last = x
+		}
+		return first, last
+	}
+	for x := range nextRow {
+		index := start + x
+		if previousRow[x] == nextRow[x] && previous.markAt(index) == next.markAt(index) {
+			continue
+		}
+		if first < 0 {
+			first = x
+		}
+		last = x
+	}
+	return first, last
+}
+
 // WriteAll prints every row of next from the first, the way a terminal prints a fresh
 // screen: rows are separated by newlines, so a frame taller than the screen scrolls and
 // leaves the rows above it in the terminal's scrollback. The caller clears the screen
@@ -144,7 +165,7 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 			if cell.Wide {
 				continue
 			}
-			if err := w.writeCell(cell); err != nil {
+			if err := w.writeCell(cell, next.MarksAt(x, y)); err != nil {
 				return err
 			}
 		}
@@ -167,7 +188,7 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 			if cell.Wide {
 				continue
 			}
-			if err := w.writeCell(cell); err != nil {
+			if err := w.writeCell(cell, next.MarksAt(x, from+i)); err != nil {
 				return err
 			}
 		}
@@ -183,11 +204,11 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 	if err := w.move(span.Y-offset, span.X); err != nil {
 		return err
 	}
-	for _, cell := range cells {
+	for i, cell := range cells {
 		if cell.Wide {
 			continue
 		}
-		if err := w.writeCell(cell); err != nil {
+		if err := w.writeCell(cell, next.MarksAt(span.X+i, span.Y)); err != nil {
 			return err
 		}
 	}
@@ -239,8 +260,9 @@ func appendPosition(dst []byte, row int) []byte {
 	return append(dst, ';', '1', 'H')
 }
 
-// writeCell appends one cell, emitting the style sequence it needs first.
-func (w *Writer) writeCell(cell Cell) error {
+// writeCell appends one cell, emitting the style sequence it needs first and any
+// zero-width marks stored for the cell after its rune.
+func (w *Writer) writeCell(cell Cell, marks string) error {
 	if cell.Style != w.style {
 		w.style = cell.Style
 		w.frame = append(w.frame, w.sgrSequence(cell.Style)...)
@@ -250,7 +272,9 @@ func (w *Writer) writeCell(cell Cell) error {
 	} else {
 		w.frame = utf8.AppendRune(w.frame, cell.Rune)
 	}
-	w.frame = append(w.frame, cell.Marks...)
+	if marks != "" {
+		w.frame = append(w.frame, marks...)
+	}
 	return nil
 }
 
@@ -328,7 +352,13 @@ func (w *Writer) flush() error {
 // cursor, including cells this frame means to keep.
 func trimSpan(previous, next *Buffer, span Span) ([]Cell, bool) {
 	kept := len(span.Cells)
-	for kept > 0 && span.Cells[kept-1] == blank {
+	for kept > 0 {
+		if span.Cells[kept-1] != blank {
+			break
+		}
+		if next.markCount != 0 && next.MarksAt(span.X+kept-1, span.Y) != "" {
+			break
+		}
 		kept--
 	}
 	if filled := next.RowExtent(span.Y) - span.X; filled > kept {

@@ -99,6 +99,9 @@ func (b Box) Measure(c Constraints) Size {
 // Paint implements Element.
 func (b Box) Paint(p *Painter) {
 	size := p.Size()
+	if p.clip.Empty() || size.Width <= 0 || size.Height <= 0 {
+		return
+	}
 	if !b.Style.fillAppearance().IsDefault() {
 		p.Fill(Rect{Width: size.Width, Height: size.Height}, ' ', b.Style.fillAppearance())
 	}
@@ -139,8 +142,58 @@ func (b Box) Paint(p *Painter) {
 	if count == 0 || mainAvailable <= 0 {
 		return
 	}
+	// Only children that fit the main axis and the visible clip can paint, so
+	// reserving that many nodes avoids slice growth for a long list without
+	// allocating nodes for rows or columns that are clipped away.
+	clipExtent := p.clip.Height
+	if row {
+		clipExtent = p.clip.Width
+	}
+	p.reserveChildren(min(count, min(mainAvailable, clipExtent)))
 	gap := max(b.Style.Gap, 0)
-	sizes := make([]Size, count)
+	align := b.Style.crossAlign()
+	if b.Style.Justify == JustifyStart {
+		// The common stack needs no total size pass: measuring and painting one
+		// child at a time avoids a count-sized sizes slice for huge clipped lists.
+		cursor := 0
+		for i, child := range b.Children {
+			if i > 0 {
+				cursor += gap
+			}
+			if cursor >= mainAvailable {
+				return
+			}
+			if row {
+				if p.rect.X+inner.X+cursor >= p.clip.X+p.clip.Width {
+					return
+				}
+			} else if p.rect.Y+inner.Y+cursor >= p.clip.Y+p.clip.Height {
+				return
+			}
+			constraints := Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height, Env: p.Env()}
+			if row {
+				constraints.MaxWidth = max(inner.Width-cursor, 1)
+			} else {
+				constraints.MaxHeight = max(inner.Height-cursor, 1)
+			}
+			childSize := child.Measure(constraints)
+			rect := boxChildRect(row, inner, crossAvailable, align, childSize, cursor)
+			if row {
+				cursor += childSize.Width
+			} else {
+				cursor += childSize.Height
+			}
+			p.Child(child, rect)
+		}
+		return
+	}
+	var stackSizes [64]Size
+	var sizes []Size
+	if count <= len(stackSizes) {
+		sizes = stackSizes[:count]
+	} else {
+		sizes = make([]Size, count)
+	}
 	used := 0
 	for i, child := range b.Children {
 		if i > 0 {
@@ -180,28 +233,34 @@ func (b Box) Paint(p *Painter) {
 			return
 		}
 		childSize := sizes[i]
-		var rect Rect
-		align := b.Style.crossAlign()
+		rect := boxChildRect(row, inner, crossAvailable, align, childSize, cursor)
 		if row {
-			offset, extent := alignCross(align, childSize.Height, crossAvailable)
-			rect = Rect{
-				X:      inner.X + cursor,
-				Y:      inner.Y + offset,
-				Width:  min(childSize.Width, inner.Width-cursor),
-				Height: extent,
-			}
 			cursor += childSize.Width
 		} else {
-			offset, extent := alignCross(align, childSize.Width, crossAvailable)
-			rect = Rect{
-				X:      inner.X + offset,
-				Y:      inner.Y + cursor,
-				Width:  extent,
-				Height: min(childSize.Height, inner.Height-cursor),
-			}
 			cursor += childSize.Height
 		}
 		p.Child(child, rect)
+	}
+}
+
+// boxChildRect reports the rect rect gives a child at cursor along the main
+// axis, aligned across the other axis.
+func boxChildRect(row bool, inner Rect, crossAvailable int, align BoxAlign, childSize Size, cursor int) Rect {
+	if row {
+		offset, extent := alignCross(align, childSize.Height, crossAvailable)
+		return Rect{
+			X:      inner.X + cursor,
+			Y:      inner.Y + offset,
+			Width:  min(childSize.Width, inner.Width-cursor),
+			Height: extent,
+		}
+	}
+	offset, extent := alignCross(align, childSize.Width, crossAvailable)
+	return Rect{
+		X:      inner.X + offset,
+		Y:      inner.Y + cursor,
+		Width:  extent,
+		Height: min(childSize.Height, inner.Height-cursor),
 	}
 }
 
