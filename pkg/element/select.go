@@ -31,8 +31,12 @@ func SelectHandler(n Node) (func(string), bool) {
 // it. A transparent parent receives the selection when p landed on a painted
 // descendant. It reports whether a handler ran.
 func (n Node) SelectAt(p Point, text string) bool {
-	handled, _ := n.selectAt(p, text, true)
-	return handled
+	match, found, _ := n.selectMatchAt(p)
+	if !found {
+		return false
+	}
+	match.handler(text)
+	return true
 }
 
 // SelectableAt reports whether a selection at p would reach a handler on the
@@ -40,31 +44,46 @@ func (n Node) SelectAt(p Point, text string) bool {
 // result means dragging from p would highlight cells without ever calling
 // OnSelect.
 func (n Node) SelectableAt(p Point) bool {
-	handled, _ := n.selectAt(p, "", false)
-	return handled
+	_, found, _ := n.selectMatchAt(p)
+	return found
 }
 
-// selectAt walks the hit chain at p, returning whether a selection handler was
-// found and whether p landed on the node or a painted descendant. When dispatch
-// is false it reports the handler without calling it.
-func (n Node) selectAt(p Point, text string, dispatch bool) (bool, bool) {
+// SelectRectAt reports the rect of the deepest node whose OnSelect handler
+// would receive a selection at p. The selection region is limited to this rect
+// so a drag cannot grow across unrelated elements.
+func (n Node) SelectRectAt(p Point) (Rect, bool) {
+	match, found, _ := n.selectMatchAt(p)
+	if !found {
+		return Rect{}, false
+	}
+	return match.rect, true
+}
+
+// selectMatch is the selection handler a point reaches and the rect of the node
+// that owns it.
+type selectMatch struct {
+	rect    Rect
+	handler func(string)
+}
+
+// selectMatchAt walks the hit chain at p, returning the deepest selection
+// handler, whether one was found, and whether p landed on the node or a painted
+// descendant.
+func (n Node) selectMatchAt(p Point) (selectMatch, bool, bool) {
 	hit := n.Ink.Contains(p)
 	for i := len(n.Children) - 1; i >= 0; i-- {
-		handled, childHit := n.Children[i].selectAt(p, text, dispatch)
-		if handled {
-			return true, true
+		match, found, childHit := n.Children[i].selectMatchAt(p)
+		if found {
+			return match, true, true
 		}
 		hit = hit || childHit
 	}
 	if !hit {
-		return false, false
+		return selectMatch{}, false, false
 	}
 	handler, ok := SelectHandler(n)
 	if !ok {
-		return false, true
+		return selectMatch{}, false, true
 	}
-	if dispatch {
-		handler(text)
-	}
-	return true, true
+	return selectMatch{rect: n.Rect, handler: handler}, true, true
 }

@@ -16,6 +16,24 @@ type Selection struct {
 	Anchor element.Point
 	// Focus is the cell the pointer is on.
 	Focus element.Point
+	// Bounds limits the selection to the rect of the element that owns the
+	// OnSelect handler. A zero width or height leaves the selection unbounded.
+	Bounds element.Rect
+	// Style overrides how selected cells are drawn. The zero value reverses each
+	// cell's own colors.
+	Style SelectionStyle
+}
+
+// SelectionStyle overrides the colors of a selection block. The zero value keeps
+// each cell's foreground, background, and attributes and adds reverse video.
+// When the terminal reports its highlight colors, fill these so the block
+// follows the terminal's own selection palette.
+type SelectionStyle struct {
+	// Foreground is the text color of selected cells. Default keeps the cell's.
+	Foreground style.Color
+	// Background is the block color behind selected cells. Default keeps the
+	// cell's.
+	Background style.Color
 }
 
 // Range reports the first and the last cell of the selection in reading order.
@@ -35,20 +53,26 @@ func (s Selection) Contains(x, y int) bool {
 	if y < start.Y || y > end.Y {
 		return false
 	}
-	from, to := s.columns(y, start, end, math.MaxInt)
-	return x >= from && x < to
+	from, to, ok := s.columns(y, start, end, math.MaxInt, math.MaxInt)
+	return ok && x >= from && x < to
 }
 
 // Text reports the cells of the selection in b, one line per row, with the trailing
-// blanks of every row dropped. A wide rune is reported once, by the cell it starts on.
+// blanks of every row dropped. Rows outside Bounds are left out. A wide rune is
+// reported once, by the cell it starts on.
 func (s Selection) Text(b *Buffer) string {
 	start, end := s.Range()
 	var out strings.Builder
+	wrote := false
 	for y := start.Y; y <= end.Y; y++ {
-		if y > start.Y {
+		from, to, ok := s.columns(y, start, end, b.Size().Width, b.Size().Height)
+		if !ok {
+			continue
+		}
+		if wrote {
 			out.WriteByte('\n')
 		}
-		from, to := s.columns(y, start, end, b.Size().Width)
+		wrote = true
 		var line strings.Builder
 		for x := from; x < to; x++ {
 			cell := b.Cell(x, y)
@@ -67,51 +91,71 @@ func (s Selection) Text(b *Buffer) string {
 	return out.String()
 }
 
-// Highlight marks the cells of the selection in b as a uniform reverse-video
-// block. The block uses the terminal's default foreground and background, the
-// way the terminal's own selection follows the theme, and keeps text attributes
-// such as bold or underline. Both halves of a wide rune are marked, because a
-// terminal draws the rune and the cell to its right as one.
+// Highlight marks the cells of the selection in b. Without reported selection
+// colors each cell keeps its own palette and gains reverse video, matching a
+// terminal with the classic reverse selection. With SelectionStyle colors the
+// block uses the terminal highlight foreground and background instead. Both
+// halves of a wide rune are marked, because a terminal draws the rune and the
+// cell to its right as one.
 func (s Selection) Highlight(b *Buffer) {
 	start, end := s.Range()
 	for y := start.Y; y <= end.Y; y++ {
-		from, to := s.columns(y, start, end, b.Size().Width)
+		from, to, ok := s.columns(y, start, end, b.Size().Width, b.Size().Height)
+		if !ok {
+			continue
+		}
 		for x := from; x < to; x++ {
 			cell := b.Cell(x, y)
 			if cell.Wide {
 				base := b.Cell(x-1, y)
-				b.SetCluster(x-1, y, base.Rune, b.MarksAt(x-1, y), selectionStyle(base.Style))
+				b.SetCluster(x-1, y, base.Rune, b.MarksAt(x-1, y), s.cellStyle(base.Style))
 				continue
 			}
-			b.SetCluster(x, y, cell.Rune, b.MarksAt(x, y), selectionStyle(cell.Style))
+			b.SetCluster(x, y, cell.Rune, b.MarksAt(x, y), s.cellStyle(cell.Style))
 		}
 	}
 }
 
-// selectionStyle returns the appearance of a selected cell. Colors are reset to
-// the terminal defaults and reversed, so every cell of the block matches instead
-// of inverting each cell's own palette.
-func selectionStyle(st style.Style) style.Style {
-	st.Fg = style.Default
-	st.Bg = style.Default
-	st.Attrs |= style.Reverse
+// cellStyle returns the appearance of a selected cell.
+func (s Selection) cellStyle(st style.Style) style.Style {
+	if s.Style.Foreground == style.Default && s.Style.Background == style.Default {
+		st.Attrs |= style.Reverse
+		return st
+	}
+	if s.Style.Foreground != style.Default {
+		st.Fg = s.Style.Foreground
+	}
+	if s.Style.Background != style.Default {
+		st.Bg = s.Style.Background
+	}
+	st.Attrs &^= style.Reverse
 	return st
 }
 
-// columns reports the half-open column range the selection covers on row y, clipped to
-// width. A row inside the range but not at either end is covered whole.
-func (s Selection) columns(y int, start, end element.Point, width int) (from, to int) {
-	from, to = 0, width
+// columns reports the half-open column range the selection covers on row y,
+// clipped to width and height and to Bounds when set. A row inside the range
+// but not at either end is covered whole. ok reports whether y is inside the
+// bounds.
+func (s Selection) columns(y int, start, end element.Point, width, height int) (from, to int, ok bool) {
+	bounds := element.Rect{Width: width, Height: height}
+	if s.Bounds.Width > 0 && s.Bounds.Height > 0 {
+		bounds = bounds.Intersect(s.Bounds)
+	}
+	if bounds.Width <= 0 || bounds.Height <= 0 || y < bounds.Y || y >= bounds.Y+bounds.Height {
+		return 0, 0, false
+	}
+	from, to = bounds.X, bounds.X+bounds.Width
 	if y == start.Y {
-		from = start.X
+		from = max(start.X, bounds.X)
 	}
 	if y == end.Y {
-		to = end.X + 1
+		to = min(end.X+1, bounds.X+bounds.Width)
 	}
-	from = max(min(from, width), 0)
-	to = max(min(to, width), 0)
+	right := bounds.X + bounds.Width
+	from = min(max(from, bounds.X), right)
+	to = min(max(to, bounds.X), right)
 	if to < from {
 		to = from
 	}
-	return from, to
+	return from, to, true
 }

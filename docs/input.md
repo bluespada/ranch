@@ -84,7 +84,9 @@ The node helpers are `Node.Click()`, `Node.ClickAt(p)`, `Node.ClickableAt(p)`, a
 
 `Box` and `Text` have an `OnSelect func(text string)` field. A selection starts only after a left-button drag leaves the pressed cell, and only when the node under the press or one of its parents handles `OnSelect`; a click without a drag never highlights cells. A scrollbar press runs a scrollbar drag instead of starting a selection. The selection follows reading order even when the drag goes up or left. When the drag ends, the element under the press receives the selected text. If that element has no handler, the selection bubbles to a parent.
 
-The selection is drawn as a uniform reverse-video block using the terminal's default foreground and background, while keeping each cell's text attributes. That follows the terminal theme like its own selection instead of inverting each cell's colors.
+The selection region is clipped to the rect of the element whose `OnSelect` receives it, so dragging outside that element does not grow the highlight across unrelated parts of the interface. Put `OnSelect` on a container to select across its children.
+
+Selected cells keep their own colors and gain reverse video. When the terminal answers the selection color queries (OSC 17 and OSC 19), their highlight background and foreground are used instead so the block follows the terminal's native selection palette.
 
 `Runtime.SelectedText()` returns the current selected text without calling a handler. ranch never copies a selection by itself. Copying is the application's responsibility, whether that means writing clipboard escape sequences through `Options.Out`, running a platform clipboard program, or ignoring the text.
 

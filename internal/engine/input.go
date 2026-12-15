@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 	"unicode"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/bluespada/ranch/pkg/element"
 	pkginput "github.com/bluespada/ranch/pkg/input"
 	"github.com/bluespada/ranch/pkg/screen"
+	"github.com/bluespada/ranch/pkg/style"
 )
 
 // Control sequences the engine sends for pointer and keyboard reporting.
@@ -37,6 +40,10 @@ const (
 	disableKeyEvents = "\x1b[<u"
 	// cursorReport asks the terminal to report where the cursor is.
 	cursorReport = "\x1b[6n"
+	// selectionColorQueries ask the terminal for its selection highlight
+	// background (OSC 17) and foreground (OSC 19) colors. Terminals that do not
+	// support the query ignore it.
+	selectionColorQueries = "\x1b]17;?\x07\x1b]19;?\x07"
 )
 
 // cursorReportTimeout bounds the wait for that report. A terminal that stays silent
@@ -65,6 +72,12 @@ func quitKey(key pkginput.Key, ctrlC bool) bool {
 // inline block starts on. A loop that cannot keep up drops events instead of
 // blocking the parser.
 func readEvents(reader *xinput.Reader, events chan<- pkginput.Event, reports chan<- int) {
+	readEventsWithColors(reader, events, reports, nil)
+}
+
+// readEventsWithColors forwards events like readEvents and also parses the
+// terminal's selection highlight color reports when colors is not nil.
+func readEventsWithColors(reader *xinput.Reader, events chan<- pkginput.Event, reports chan<- int, colors chan<- selectionColorReport) {
 	defer close(events)
 	for {
 		parsed, err := reader.ReadEvents()
@@ -75,6 +88,17 @@ func readEvents(reader *xinput.Reader, events chan<- pkginput.Event, reports cha
 				default:
 				}
 				continue
+			}
+			if unknown, ok := event.(xinput.UnknownEvent); ok {
+				if report, ok := parseSelectionColorEvent(unknown); ok {
+					if colors != nil {
+						select {
+						case colors <- report:
+						default:
+						}
+					}
+					continue
+				}
 			}
 			translated, ok := input.Translate(event)
 			if !ok {
@@ -89,6 +113,115 @@ func readEvents(reader *xinput.Reader, events chan<- pkginput.Event, reports cha
 			return
 		}
 	}
+}
+
+// selectionColorKind distinguishes the terminal's highlight background and
+// foreground reports.
+type selectionColorKind uint8
+
+const (
+	selectionBackgroundColor selectionColorKind = iota
+	selectionForegroundColor
+)
+
+// selectionColorReport is one highlight color the terminal reported.
+type selectionColorReport struct {
+	kind  selectionColorKind
+	color style.Color
+}
+
+// parseSelectionColorEvent parses an OSC 17 or OSC 19 reply into a selection
+// color report. Unknown or malformed events report false.
+func parseSelectionColorEvent(event xinput.UnknownEvent) (selectionColorReport, bool) {
+	raw := string(event)
+	if !strings.HasPrefix(raw, "\x1b]") {
+		return selectionColorReport{}, false
+	}
+	raw = raw[2:]
+	switch {
+	case strings.HasSuffix(raw, "\x07"):
+		raw = raw[:len(raw)-1]
+	case strings.HasSuffix(raw, "\x1b\\"):
+		raw = raw[:len(raw)-2]
+	case strings.HasSuffix(raw, "\x1b"):
+		raw = raw[:len(raw)-1]
+	}
+	command, data, ok := strings.Cut(raw, ";")
+	if !ok {
+		return selectionColorReport{}, false
+	}
+	var kind selectionColorKind
+	switch command {
+	case "17":
+		kind = selectionBackgroundColor
+	case "19":
+		kind = selectionForegroundColor
+	default:
+		return selectionColorReport{}, false
+	}
+	color, ok := parseTerminalColor(data)
+	if !ok {
+		return selectionColorReport{}, false
+	}
+	return selectionColorReport{kind: kind, color: color}, true
+}
+
+// parseTerminalColor parses an XParseColor rgb: value or a #RRGGBB value.
+func parseTerminalColor(s string) (style.Color, bool) {
+	s = strings.TrimSpace(s)
+	if hex, ok := strings.CutPrefix(s, "#"); ok {
+		if len(hex) != 6 {
+			return style.Default, false
+		}
+		value, err := strconv.ParseUint(hex, 16, 32)
+		if err != nil {
+			return style.Default, false
+		}
+		return style.Hex(uint32(value)), true
+	}
+	rgb, ok := strings.CutPrefix(s, "rgb:")
+	if !ok {
+		return style.Default, false
+	}
+	parts := strings.Split(rgb, "/")
+	if len(parts) != 3 {
+		return style.Default, false
+	}
+	var channels [3]uint8
+	for i, part := range parts {
+		if part == "" || len(part) > 4 {
+			return style.Default, false
+		}
+		value, err := strconv.ParseUint(part, 16, 32)
+		if err != nil {
+			return style.Default, false
+		}
+		maxValue := uint64(1)<<(len(part)*4) - 1
+		channels[i] = uint8((value*255 + maxValue/2) / maxValue)
+	}
+	return style.RGB(channels[0], channels[1], channels[2]), true
+}
+
+// applySelectionColor records a highlight color the terminal reported and
+// updates the active selection. It reports whether the style changed.
+func (e *Engine) applySelectionColor(report selectionColorReport) bool {
+	next := e.selectionStyle
+	switch report.kind {
+	case selectionBackgroundColor:
+		next.Background = report.color
+	case selectionForegroundColor:
+		next.Foreground = report.color
+	default:
+		return false
+	}
+	if next == e.selectionStyle {
+		return false
+	}
+	e.selectionStyle = next
+	if e.selection != nil {
+		e.selection.Style = next
+	}
+	return true
 }
 
 // placeInline starts the inline block on the row the cursor is on, so the first frame
@@ -295,6 +428,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.resizeLast = point
 			e.pressing = false
 			e.pressSelectable = false
+			e.selectBounds = element.Rect{}
 			e.dragged = false
 			e.setSelection(nil)
 			e.setPointer(pointerShapeFor(edges))
@@ -305,15 +439,21 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.pressing = true
 			e.pressPoint = point
 			e.pressSelectable = false
+			e.selectBounds = element.Rect{}
 			e.dragged = false
 			e.setSelection(nil)
 			return
 		}
 		e.pressing = true
 		e.pressPoint = point
-		e.pressSelectable = e.root.SelectableAt(point)
+		e.pressSelectable = false
+		e.selectBounds = element.Rect{}
 		e.dragged = false
 		e.setSelection(nil)
+		if bounds, ok := e.root.SelectRectAt(point); ok {
+			e.pressSelectable = true
+			e.selectBounds = bounds
+		}
 		if !e.pressSelectable && !e.root.ClickableAt(point) {
 			// Nothing under the press handles a click or a selection, so no
 			// gesture starts and no selection can appear.
@@ -370,7 +510,12 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			if point == e.pressPoint {
 				return
 			}
-			e.setSelection(&renderer.Selection{Anchor: e.pressPoint, Focus: point})
+			e.setSelection(&renderer.Selection{
+				Anchor: e.pressPoint,
+				Focus:  point,
+				Bounds: e.selectBounds,
+				Style:  e.selectionStyle,
+			})
 			return
 		}
 		if e.selection.Focus != point {
@@ -398,6 +543,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.scrollDrag = nil
 			e.pressing = false
 			e.pressSelectable = false
+			e.selectBounds = element.Rect{}
 			e.dragged = false
 			return
 		}
@@ -410,6 +556,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 				e.root.ClickAt(e.pressPoint)
 			}
 			e.pressSelectable = false
+			e.selectBounds = element.Rect{}
 			e.dragged = false
 			return
 		}
@@ -419,6 +566,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		}
 		e.setSelection(nil)
 		e.pressSelectable = false
+		e.selectBounds = element.Rect{}
 		e.dragged = false
 	}
 }

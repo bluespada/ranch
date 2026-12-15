@@ -174,14 +174,31 @@ func TestSelectionHighlight(t *testing.T) {
 		}
 	})
 
-	t.Run("should_use_a_uniform_reverse_block_and_keep_text_attributes", func(t *testing.T) {
+	t.Run("should_reverse_each_cell_style_when_no_selection_colors_are_set", func(t *testing.T) {
 		buffer := renderer.NewBuffer(4, 1)
 		buffer.Set(0, 0, 'x', style.Style{Fg: style.Red, Bg: style.Blue, Attrs: style.Bold})
 		selection := renderer.Selection{Anchor: element.Point{X: 0, Y: 0}, Focus: element.Point{X: 0, Y: 0}}
 
 		selection.Highlight(buffer)
 
-		want := style.Style{Attrs: style.Bold | style.Reverse}
+		want := style.Style{Fg: style.Red, Bg: style.Blue, Attrs: style.Bold | style.Reverse}
+		if got := buffer.Cell(0, 0).Style; got != want {
+			t.Fatalf("cell(0,0) style = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("should_use_reported_selection_colors", func(t *testing.T) {
+		buffer := renderer.NewBuffer(4, 1)
+		buffer.Set(0, 0, 'x', style.Style{Fg: style.Red, Bg: style.Blue, Attrs: style.Bold | style.Reverse})
+		selection := renderer.Selection{
+			Anchor: element.Point{X: 0, Y: 0},
+			Focus:  element.Point{X: 0, Y: 0},
+			Style:  renderer.SelectionStyle{Foreground: style.Black, Background: style.Yellow},
+		}
+
+		selection.Highlight(buffer)
+
+		want := style.Style{Fg: style.Black, Bg: style.Yellow, Attrs: style.Bold}
 		if got := buffer.Cell(0, 0).Style; got != want {
 			t.Fatalf("cell(0,0) style = %v, want %v", got, want)
 		}
@@ -199,6 +216,42 @@ func TestSelectionHighlight(t *testing.T) {
 		}
 		if got := buffer.Cell(1, 0).Style.Attrs; got != style.Reverse {
 			t.Fatalf("continuation cell attrs = %v, want reverse", got)
+		}
+	})
+
+	t.Run("should_clip_the_selection_to_its_bounds", func(t *testing.T) {
+		buffer := textBuffer()
+		selection := renderer.Selection{
+			Anchor: element.Point{X: 1, Y: 0},
+			Focus:  element.Point{X: 4, Y: 2},
+			Bounds: element.Rect{X: 2, Y: 0, Width: 3, Height: 2},
+		}
+
+		if got := selection.Text(buffer); got != "cde\nijk" {
+			t.Fatalf("Text() = %q, want %q", got, "cde\nijk")
+		}
+		if selection.Contains(1, 0) {
+			t.Fatalf("Contains(1,0) = true, want false outside the bounds")
+		}
+		if !selection.Contains(2, 0) || !selection.Contains(4, 0) {
+			t.Fatalf("Contains(2,0) and Contains(4,0) = %v, %v, want true", selection.Contains(2, 0), selection.Contains(4, 0))
+		}
+		if selection.Contains(5, 0) || selection.Contains(2, 2) {
+			t.Fatalf("selection leaked outside its bounds")
+		}
+
+		selection.Highlight(buffer)
+		if got := buffer.Cell(1, 0).Style.Attrs; got != 0 {
+			t.Fatalf("cell(1,0) attrs = %v, want none outside the bounds", got)
+		}
+		if got := buffer.Cell(2, 0).Style.Attrs; got != style.Reverse {
+			t.Fatalf("cell(2,0) attrs = %v, want reverse", got)
+		}
+		if got := buffer.Cell(4, 1).Style.Attrs; got != style.Reverse {
+			t.Fatalf("cell(4,1) attrs = %v, want reverse", got)
+		}
+		if got := buffer.Cell(2, 2).Style.Attrs; got != 0 {
+			t.Fatalf("cell(2,2) attrs = %v, want none below the bounds", got)
 		}
 	})
 }

@@ -128,7 +128,10 @@ type Engine struct {
 	state  *state.Runtime
 	reader *xinput.Reader
 	// reports carries the cursor rows a terminal answers a position report with.
-	reports  chan int
+	reports chan int
+	// colors carries the selection highlight colors a terminal reports when it
+	// answers the OSC 17 and OSC 19 queries.
+	colors   chan selectionColorReport
 	front    *renderer.Buffer
 	back     *renderer.Buffer
 	root     element.Node
@@ -175,6 +178,12 @@ type Engine struct {
 	// pressSelectable reports whether the press landed on a node or parent that
 	// handles OnSelect, so a drag may start a selection.
 	pressSelectable bool
+	// selectBounds is the rect of the node whose OnSelect handler owns the
+	// active press. The selection is clipped to it.
+	selectBounds element.Rect
+	// selectionStyle is the highlight colors the terminal reported, zero until a
+	// terminal answers the selection color queries.
+	selectionStyle renderer.SelectionStyle
 	// dragged reports whether the press moved to another cell, which separates a
 	// click from a drag.
 	dragged bool
@@ -314,7 +323,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 	defer frames.Stop()
 	events := make(chan pkginput.Event, 64)
 	if e.reader != nil {
-		go readEvents(e.reader, events, e.reports)
+		go readEventsWithColors(e.reader, events, e.reports, e.colors)
 	}
 	if e.state.Mode() == screen.Inline && e.output {
 		if err := e.placeInline(); err != nil {
@@ -426,6 +435,11 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 			dirty = true
 		case <-e.stateWake:
 			dirty = true
+		case report := <-e.colors:
+			if e.applySelectionColor(report) && e.selection != nil {
+				e.viewRevision++
+				dirty = true
+			}
 		}
 	}
 	return nil
@@ -510,6 +524,7 @@ func (e *Engine) start() error {
 	}
 	e.reader = reader
 	e.reports = make(chan int, 1)
+	e.colors = make(chan selectionColorReport, 4)
 	if !e.output {
 		return nil
 	}
@@ -524,7 +539,11 @@ func (e *Engine) start() error {
 			return err
 		}
 	}
-	_, err = e.term.Writer().WriteString(enableKeyEvents)
+	sequence := enableKeyEvents
+	if e.config.Mouse {
+		sequence += selectionColorQueries
+	}
+	_, err = e.term.Writer().WriteString(sequence)
 	return err
 }
 
@@ -768,6 +787,7 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.selection = nil
 	e.pressing = false
 	e.pressSelectable = false
+	e.selectBounds = element.Rect{}
 	e.dragged = false
 	e.scrollDrag = nil
 	if e.state.Mode() == screen.Inline {

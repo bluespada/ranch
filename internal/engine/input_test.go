@@ -13,6 +13,7 @@ import (
 	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/input"
 	"github.com/bluespada/ranch/pkg/screen"
+	"github.com/bluespada/ranch/pkg/style"
 )
 
 func TestFramePoint(t *testing.T) {
@@ -426,6 +427,74 @@ func TestReadEvents(t *testing.T) {
 		}
 		if key.Code != input.KeyQ {
 			t.Fatalf("key code = %v, want %v", key.Code, input.KeyQ)
+		}
+	})
+}
+
+func TestSelectionColorReports(t *testing.T) {
+	t.Run("should_parse_osc_17_and_19_reports", func(t *testing.T) {
+		background, ok := parseSelectionColorEvent("\x1b]17;rgb:ffff/0000/8000\x07")
+		if !ok {
+			t.Fatalf("parseSelectionColorEvent(17) = false, want true")
+		}
+		if background.kind != selectionBackgroundColor || background.color != style.RGB(255, 0, 128) {
+			t.Fatalf("background report = %+v, want background RGB(255,0,128)", background)
+		}
+		foreground, ok := parseSelectionColorEvent("\x1b]19;#123456\x1b\\")
+		if !ok {
+			t.Fatalf("parseSelectionColorEvent(19) = false, want true")
+		}
+		if foreground.kind != selectionForegroundColor || foreground.color != style.RGB(0x12, 0x34, 0x56) {
+			t.Fatalf("foreground report = %+v, want foreground #123456", foreground)
+		}
+		if _, ok := parseSelectionColorEvent("\x1b]11;rgb:0000/0000/0000\x07"); ok {
+			t.Fatalf("parseSelectionColorEvent(11) = true, want false for an unrelated OSC")
+		}
+	})
+
+	t.Run("should_forward_reported_colors_from_the_reader", func(t *testing.T) {
+		reader, err := xinput.NewReader(strings.NewReader("\x1b]17;rgb:ffff/0000/8000\x07\x1b]19;#123456\x1b\\q"), "", 0)
+		if err != nil {
+			t.Fatalf("NewReader() error = %v, want nil", err)
+		}
+		events := make(chan input.Event, 4)
+		reports := make(chan int)
+		colors := make(chan selectionColorReport, 4)
+
+		readEventsWithColors(reader, events, reports, colors)
+
+		if len(colors) != 2 {
+			t.Fatalf("color reports = %d, want 2", len(colors))
+		}
+		first := <-colors
+		second := <-colors
+		if first.kind != selectionBackgroundColor || first.color != style.RGB(255, 0, 128) {
+			t.Fatalf("first color = %+v, want background RGB(255,0,128)", first)
+		}
+		if second.kind != selectionForegroundColor || second.color != style.RGB(0x12, 0x34, 0x56) {
+			t.Fatalf("second color = %+v, want foreground #123456", second)
+		}
+		if len(events) != 1 {
+			t.Fatalf("events = %d, want the queued key to still arrive", len(events))
+		}
+	})
+
+	t.Run("should_update_the_active_selection_style_when_colors_arrive", func(t *testing.T) {
+		engine := &Engine{}
+		engine.selection = &renderer.Selection{}
+
+		if !engine.applySelectionColor(selectionColorReport{kind: selectionBackgroundColor, color: style.Yellow}) {
+			t.Fatalf("applySelectionColor(background) = false, want true")
+		}
+		if !engine.applySelectionColor(selectionColorReport{kind: selectionForegroundColor, color: style.Black}) {
+			t.Fatalf("applySelectionColor(foreground) = false, want true")
+		}
+		want := renderer.SelectionStyle{Foreground: style.Black, Background: style.Yellow}
+		if engine.selectionStyle != want || engine.selection.Style != want {
+			t.Fatalf("selection style = %+v / %+v, want %+v", engine.selectionStyle, engine.selection.Style, want)
+		}
+		if engine.applySelectionColor(selectionColorReport{kind: selectionBackgroundColor, color: style.Yellow}) {
+			t.Fatalf("applySelectionColor(duplicate) = true, want false")
 		}
 	})
 }

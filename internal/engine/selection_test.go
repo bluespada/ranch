@@ -399,4 +399,43 @@ func TestOnSelect(t *testing.T) {
 			t.Fatalf("selection = %q, want %q", selected, "hit")
 		}
 	})
+
+	t.Run("should_limit_the_selection_to_the_element_that_owns_on_select", func(t *testing.T) {
+		var out strings.Builder
+		var selected string
+		engine := selectionEngine(&out, Config{})
+		root := func(Frame) element.Element {
+			return element.Box{
+				Style: element.BoxStyle{Flex: element.StyleFlexRow},
+				Children: []element.Element{
+					element.Box{
+						Style:    element.BoxStyle{Width: 3, Height: 1},
+						OnSelect: func(text string) { selected = text },
+						Children: []element.Element{element.Text{Child: "hit"}},
+					},
+					element.Text{Child: "other"},
+				},
+			}
+		}
+		if err := engine.draw(root); err != nil {
+			t.Fatalf("draw() error = %v, want nil", err)
+		}
+
+		engine.dispatch(press(0, 0), Hooks{})
+		engine.dispatch(motion(7, 0), Hooks{})
+		if err := engine.draw(root); err != nil {
+			t.Fatalf("draw() error = %v, want nil", err)
+		}
+		if got := engine.front.Cell(2, 0).Style.Attrs; got != style.Reverse {
+			t.Fatalf("cell(2,0) attrs = %v, want reverse inside the owning element", got)
+		}
+		if got := engine.front.Cell(3, 0).Style.Attrs; got != 0 {
+			t.Fatalf("cell(3,0) attrs = %v, want none outside the owning element", got)
+		}
+		engine.dispatch(release(7, 0), Hooks{})
+
+		if selected != "hit" {
+			t.Fatalf("selection = %q, want %q limited to the owning element", selected, "hit")
+		}
+	})
 }
