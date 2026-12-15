@@ -65,3 +65,16 @@ func TestWriteAll(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteAllClosesHyperlink(t *testing.T) {
+	var out strings.Builder
+	writer := renderer.NewWriter(&out, false)
+	buffer := renderer.NewBuffer(2, 1)
+	buffer.Set(0, 0, 'a', style.Style{Link: "https://x.test"})
+	if err := writer.WriteAll(buffer, 0); err != nil {
+		t.Fatalf("WriteAll() error = %v, want nil", err)
+	}
+	if !strings.HasSuffix(out.String(), "\x1b]8;;\x1b\\\x1b[1;1H") {
+		t.Fatalf("output = %q, want the hyperlink closed before parking", out.String())
+	}
+}

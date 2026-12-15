@@ -165,7 +165,8 @@ var attributeCodes = [...]struct {
 	{Overline, "53"},
 }
 
-// Style is the foreground color, background color and attributes of a cell.
+// Style is the foreground color, background color, attributes, and hyperlink
+// target of a cell.
 type Style struct {
 	// Fg is the foreground color.
 	Fg Color
@@ -173,12 +174,15 @@ type Style struct {
 	Bg Color
 	// Attrs is the set of text attributes.
 	Attrs Attrs
+	// Link is the OSC 8 hyperlink target. Empty draws no hyperlink; the
+	// renderer wraps cells carrying it in the OSC 8 escape sequences.
+	Link string
 }
 
 // IsDefault reports whether s changes nothing, so a cell carrying it inherits
-// the terminal's own appearance.
+// the terminal's own appearance and has no hyperlink.
 func (s Style) IsDefault() bool {
-	return s.Fg == Default && s.Bg == Default && s.Attrs == 0
+	return s.Fg == Default && s.Bg == Default && s.Attrs == 0 && s.Link == ""
 }
 
 // SGR returns the escape sequence that turns s on, or "" when s is default.

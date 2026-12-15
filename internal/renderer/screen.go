@@ -24,6 +24,7 @@ type Writer struct {
 	out    io.Writer
 	inline bool
 	style  style.Style
+	link   string
 	row    int
 	frame  []byte
 	sgr    map[style.Style]string
@@ -170,6 +171,7 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 			}
 		}
 	}
+	w.resetLinkIfNeeded()
 	w.resetStyleIfNeeded()
 	w.frame = appendPosition(w.frame, max(park, 0))
 	return w.flush()
@@ -192,6 +194,7 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 				return err
 			}
 		}
+		w.resetLinkIfNeeded()
 		w.resetStyleIfNeeded()
 		w.frame = append(w.frame, eraseLine...)
 	}
@@ -214,6 +217,7 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 		}
 	}
 	if erase {
+		w.resetLinkIfNeeded()
 		w.resetStyleIfNeeded()
 		w.frame = append(w.frame, eraseLine...)
 	}
@@ -262,12 +266,17 @@ func appendPosition(dst []byte, row int) []byte {
 	return append(dst, ';', '1', 'H')
 }
 
-// writeCell appends one cell, emitting the style sequence it needs first and any
-// zero-width marks stored for the cell after its rune.
+// writeCell appends one cell, emitting the style and hyperlink sequences it needs
+// first and any zero-width marks stored for the cell after its rune.
 func (w *Writer) writeCell(cell Cell, marks string) error {
-	if cell.Style != w.style {
-		w.style = cell.Style
-		w.frame = append(w.frame, w.sgrSequence(cell.Style)...)
+	if cell.Style.Link != w.link {
+		w.setLink(cell.Style.Link)
+	}
+	st := cell.Style
+	st.Link = ""
+	if st != w.style {
+		w.style = st
+		w.frame = append(w.frame, w.sgrSequence(st)...)
 	}
 	if uint32(cell.Rune) < utf8.RuneSelf {
 		w.frame = append(w.frame, byte(cell.Rune))
@@ -278,6 +287,31 @@ func (w *Writer) writeCell(cell Cell, marks string) error {
 		w.frame = append(w.frame, marks...)
 	}
 	return nil
+}
+
+// setLink emits an OSC 8 hyperlink sequence opening link, or closing the active
+// link when link is empty. Control characters are dropped from the target so a
+// URL cannot inject terminal sequences.
+func (w *Writer) setLink(link string) {
+	w.link = link
+	clean := make([]rune, 0, len(link))
+	for _, r := range link {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		clean = append(clean, r)
+	}
+	w.frame = append(w.frame, "\x1b]8;;"...)
+	w.frame = append(w.frame, string(clean)...)
+	w.frame = append(w.frame, "\x1b\\"...)
+}
+
+// resetLinkIfNeeded closes the active hyperlink sequence.
+func (w *Writer) resetLinkIfNeeded() {
+	if w.link == "" {
+		return
+	}
+	w.setLink("")
 }
 
 // sgrSequence returns the escape sequence for st, reusing earlier sequences for
@@ -320,8 +354,10 @@ func (w *Writer) startFrame() {
 	w.frame = w.frame[:0]
 }
 
-// endFrame leaves the terminal in the default style and writes the encoded frame.
+// endFrame leaves the terminal with no active hyperlink or style and writes the
+// encoded frame.
 func (w *Writer) endFrame() error {
+	w.resetLinkIfNeeded()
 	w.resetStyleIfNeeded()
 	return w.flush()
 }

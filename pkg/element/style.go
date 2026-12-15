@@ -436,6 +436,8 @@ type TextStyle struct {
 	Hidden bool
 	// Overline draws a line above the text.
 	Overline bool
+	// Link is the OSC 8 hyperlink target for the text. Empty draws no link.
+	Link string
 }
 
 // appearance converts the per attribute fields into one style.Style.
@@ -459,5 +461,5 @@ func (s TextStyle) appearance() style.Style {
 			attrs |= entry.attr
 		}
 	}
-	return style.Style{Fg: s.Color, Bg: s.Background, Attrs: attrs}
+	return style.Style{Fg: s.Color, Bg: s.Background, Attrs: attrs, Link: s.Link}
 }

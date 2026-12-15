@@ -57,6 +57,9 @@ Used by `Text`.
 - `Bold`, `Dim`, `Italic`, `Underline`, `Blink`, `Reverse`, `Strike`, `Hidden`,
   and `Overline` turn on one text attribute each. A terminal that does not
   support an attribute ignores it.
+- `Link` is an OSC 8 hyperlink target. Empty draws no link; a non-empty value
+  wraps the painted cells in the OSC 8 escape sequences. `Link` sets this field
+  from its `Href`.
 
 ## BoxStyle
 
@@ -86,11 +89,13 @@ color wins.
 
 ## Low-level styles
 
-`ranch.Style` is an alias for `style.Style`. It has three fields:
+`ranch.Style` is an alias for `style.Style`. It has four fields:
 
 - `Fg` is the foreground color.
 - `Bg` is the background color.
 - `Attrs` is a set of `ranch.Attrs` flags combined with `|`.
+- `Link` is an OSC 8 hyperlink target, empty for no link. The renderer opens
+  and closes the OSC 8 sequences around cells carrying it.
 
 The flags are `style.Bold`, `style.Dim`, `style.Italic`, `style.Underline`,
 `style.Blink`, `style.Reverse`, `style.Strike`, `style.Hidden`, and

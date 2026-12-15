@@ -224,3 +224,93 @@ func TestWriterEraseResetsStyle(t *testing.T) {
 		}
 	})
 }
+
+func TestWriterHyperlink(t *testing.T) {
+	linked := func(text, href string, width int) *renderer.Buffer {
+		buffer := renderer.NewBuffer(width, 1)
+		for i, r := range text {
+			buffer.Set(i, 0, r, style.Style{Link: href})
+		}
+		return buffer
+	}
+
+	t.Run("should_wrap_linked_cells_in_osc_8_and_close_before_the_next_cell", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(3, 1)
+		next := renderer.NewBuffer(3, 1)
+		for i, r := range "ab" {
+			next.Set(i, 0, r, style.Style{Link: "https://x.test"})
+		}
+		next.Set(2, 0, 'c', style.Style{})
+
+		if err := writer.Write(previous, next); err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;1H\x1b]8;;https://x.test\x1b\\ab\x1b]8;;\x1b\\c"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_close_the_link_at_the_end_of_the_frame", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(2, 1)
+		next := linked("ab", "https://x.test", 2)
+
+		if err := writer.Write(previous, next); err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;1H\x1b]8;;https://x.test\x1b\\ab\x1b]8;;\x1b\\"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_repaint_a_cell_when_only_the_link_changes", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(1, 1)
+		previous.Set(0, 0, 'a', style.Style{})
+		next := renderer.NewBuffer(1, 1)
+		next.Set(0, 0, 'a', style.Style{Link: "https://x.test"})
+
+		if err := writer.Write(previous, next); err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;1H\x1b]8;;https://x.test\x1b\\a\x1b]8;;\x1b\\"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_drop_control_characters_from_the_href", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(1, 1)
+		next := renderer.NewBuffer(1, 1)
+		next.Set(0, 0, 'a', style.Style{Link: "https://x.test/\x1b[31m\x07"})
+
+		if err := writer.Write(previous, next); err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		if strings.Contains(out.String(), "\x1b[31m") || strings.Contains(out.String(), "\x07") {
+			t.Fatalf("output = %q, want control characters dropped from the link", out.String())
+		}
+	})
+
+	t.Run("should_close_the_link_before_erasing_a_row_tail", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := linked("hello", "https://x.test", 5)
+		next := linked("hi", "https://x.test", 5)
+
+		if err := writer.Write(previous, next); err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		if !strings.Contains(out.String(), "\x1b]8;;\x1b\\\x1b[K") {
+			t.Fatalf("output = %q, want the link closed before the erase", out.String())
+		}
+	})
+}
