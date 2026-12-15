@@ -106,6 +106,7 @@ func (p *Painter) Child(child Element, rect Rect) {
 		Terminal: p.env.Terminal,
 		Element:  absolute.Size(),
 		Parent:   p.rect.Size(),
+		layout:   p.env.layout,
 	}
 	sub := &Painter{frame: p.frame, rect: absolute, env: env, overlay: p.overlay}
 	child.Paint(sub)

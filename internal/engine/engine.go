@@ -181,6 +181,8 @@ type Engine struct {
 	// wakeBound reports that the application bound its state, which lets an idle
 	// ticker skip drawing.
 	wakeBound atomic.Bool
+	// layout reuses wrapped text between frames.
+	layout *element.LayoutCache
 }
 
 // New prepares an engine for config. It rejects a screen mode that carries bits
@@ -199,7 +201,7 @@ func New(config Config) (*Engine, error) {
 		config.MaxFPS = DefaultMaxFPS
 	}
 	config.MaxFPS = min(config.MaxFPS, maxFPS)
-	return &Engine{config: config, wake: make(chan struct{}, 1)}, nil
+	return &Engine{config: config, wake: make(chan struct{}, 1), layout: element.NewLayoutCache()}, nil
 }
 
 // Wake asks the loop to draw before the next tick. It never blocks, and repeated
@@ -444,9 +446,10 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	// The tree is measured without a height limit: the buffers hold everything the frame
 	// paints, and the terminal shows a window into them, so content above the window is
 	// still ours and still on the terminal.
+	frameEnv := element.WithLayoutCache(element.Env{Terminal: viewport}, e.layout)
 	measured := tree.Measure(element.Constraints{
 		MaxWidth: viewport.Width,
-		Env:      element.Env{Terminal: viewport},
+		Env:      frameEnv,
 	})
 	treeHeight := max(measured.Height, 1)
 	windowRows := min(treeHeight, viewport.Height)
@@ -483,18 +486,20 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	e.treeHeight = treeHeight
 	e.windowTop = offset
 	e.contentHeight = rect.Height
-	env := element.Env{Terminal: viewport, Element: rect.Size()}
+	frameEnv.Element = rect.Size()
+	env := frameEnv
 	if e.front.Size().Width == viewport.Width {
 		// The same width and a taller frame: the rows already painted stay, which is what
 		// makes an appended row cost only that row.
 		e.front.Grow(treeHeight)
 	}
-	resetBuffer(e.back, viewport.Width, treeHeight)
+	e.back.Prepare(e.front, viewport.Width, treeHeight)
 	painter := element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
 	tree.Paint(painter)
 	if e.selection != nil {
 		e.selection.Highlight(e.back)
 	}
+	e.back.FinishFrame(e.front)
 	e.frame = element.Rect{Width: viewport.Width, Height: treeHeight}
 	e.nodes = painter.Nodes()
 	e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
@@ -619,16 +624,6 @@ func frameRect(measured element.Size, viewport element.Size, mode screen.Mode) e
 	}
 	rect.Height = min(max(measured.Height, 1), viewport.Height)
 	return rect
-}
-
-// resetBuffer gives buffer the size a frame needs and clears it, so the frame about to be
-// painted starts from blank cells.
-func resetBuffer(buffer *renderer.Buffer, width, height int) {
-	if buffer.Size() != (element.Size{Width: width, Height: height}) {
-		buffer.Resize(width, height)
-		return
-	}
-	buffer.Clear()
 }
 
 // frameInterval reports how long one frame may take at fps.

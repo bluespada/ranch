@@ -49,6 +49,8 @@ type Env struct {
 	Element Size
 	// Parent is the box of the parent element. It is zero at the root.
 	Parent Size
+	// layout caches wrapped text across frames.
+	layout *LayoutCache
 }
 
 // Element is one node of the interface tree.

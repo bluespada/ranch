@@ -21,11 +21,12 @@ const (
 // It remembers the style it last sent, so a frame carries an SGR sequence only
 // where the appearance changes rather than on every cell.
 type Writer struct {
-	out     io.Writer
-	inline  bool
-	style   style.Style
-	row     int
-	scratch []byte
+	out    io.Writer
+	inline bool
+	style  style.Style
+	row    int
+	frame  []byte
+	sgr    map[style.Style]string
 }
 
 // NewWriter returns a writer that draws into out.
@@ -34,7 +35,7 @@ type Writer struct {
 // leaves it there, because those rows are lines of the normal screen buffer. In
 // absolute mode it moves the cursor to every run it writes.
 func NewWriter(out io.Writer, inline bool) *Writer {
-	return &Writer{out: out, inline: inline, row: -1}
+	return &Writer{out: out, inline: inline, row: -1, frame: make([]byte, 0, 4096)}
 }
 
 // Write paints the cells that differ between previous and next.
@@ -47,12 +48,35 @@ func (w *Writer) Write(previous, next *Buffer) error {
 // offset is how many rows of the buffer the terminal has already scrolled away, so a
 // frame that holds the whole content writes only the part that is on screen.
 func (w *Writer) WriteWindow(previous, next *Buffer, offset int) error {
-	w.row = -1
+	w.startFrame()
 	written := 0
 	if previous.Size() != next.Size() {
 		for y := max(offset, 0); y < next.height; y++ {
 			start := y * next.width
 			span := Span{Y: y, Cells: next.cells[start : start+next.width]}
+			if err := w.writeSpan(previous, next, span, offset); err != nil {
+				return err
+			}
+			written++
+		}
+	} else if next.tracked {
+		for y := max(offset, 0); y < next.height; y++ {
+			if !next.rowDirty(y) {
+				continue
+			}
+			first, last := next.dirtyMin[y], next.dirtyMax[y]
+			if first < 0 || last < first {
+				continue
+			}
+			start := y * next.width
+			nextRow := next.cells[start : start+next.width]
+			if nextRow[first].Wide && first > 0 {
+				first--
+			}
+			if nextRow[last].Wide && last < next.width-1 {
+				last++
+			}
+			span := Span{Y: y, X: first, Cells: nextRow[first : last+1]}
 			if err := w.writeSpan(previous, next, span, offset); err != nil {
 				return err
 			}
@@ -109,12 +133,11 @@ func (w *Writer) WriteWindow(previous, next *Buffer, offset int) error {
 // leaves the rows above it in the terminal's scrollback. The caller clears the screen
 // first. park is the screen row the cursor is left on, the first row of the block.
 func (w *Writer) WriteAll(next *Buffer, park int) error {
+	w.startFrame()
 	size := next.Size()
 	for y := 0; y < size.Height; y++ {
 		if y > 0 {
-			if _, err := io.WriteString(w.out, "\r\n"); err != nil {
-				return err
-			}
+			w.frame = append(w.frame, '\r', '\n')
 		}
 		for x, extent := 0, next.RowExtent(y); x < extent; x++ {
 			cell := next.Cell(x, y)
@@ -125,17 +148,10 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 				return err
 			}
 		}
-		if err := w.flush(); err != nil {
-			return err
-		}
 	}
-	if err := w.endFrame(); err != nil {
-		return err
-	}
-	var buf [24]byte
-	sequence := appendPosition(buf[:0], max(park, 0))
-	_, err := w.out.Write(sequence)
-	return err
+	w.resetStyleIfNeeded()
+	w.frame = appendPosition(w.frame, max(park, 0))
+	return w.flush()
 }
 
 // WriteRows paints rows of next as full screen rows, from buffer row from for rows rows,
@@ -143,12 +159,9 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 // of it. It repaints a window that moved inside the frame, where the cells of the screen
 // change although the buffer did not.
 func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
-	var buf [24]byte
+	w.startFrame()
 	for i := 0; i < rows; i++ {
-		sequence := appendPosition(buf[:0], i)
-		if _, err := w.out.Write(sequence); err != nil {
-			return err
-		}
+		w.frame = appendPosition(w.frame, i)
 		for x, extent := 0, next.RowExtent(from+i); x < extent; x++ {
 			cell := next.Cell(x, from+i)
 			if cell.Wide {
@@ -158,12 +171,7 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 				return err
 			}
 		}
-		if err := w.flush(); err != nil {
-			return err
-		}
-		if _, err := io.WriteString(w.out, eraseLine); err != nil {
-			return err
-		}
+		w.frame = append(w.frame, eraseLine...)
 	}
 	return w.endFrame()
 }
@@ -183,13 +191,8 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 			return err
 		}
 	}
-	if err := w.flush(); err != nil {
-		return err
-	}
 	if erase {
-		if _, err := io.WriteString(w.out, eraseLine); err != nil {
-			return err
-		}
+		w.frame = append(w.frame, eraseLine...)
 	}
 	return nil
 }
@@ -204,8 +207,8 @@ func (w *Writer) move(row, x int) error {
 		sequence = append(sequence, ';')
 		sequence = strconv.AppendInt(sequence, int64(x+1), 10)
 		sequence = append(sequence, 'H')
-		_, err := w.out.Write(sequence)
-		return err
+		w.frame = append(w.frame, sequence...)
+		return nil
 	}
 	switch {
 	case w.row < 0 && row > 0:
@@ -220,8 +223,8 @@ func (w *Writer) move(row, x int) error {
 	if x > 0 {
 		sequence = appendCSI(sequence, x, 'C')
 	}
-	_, err := w.out.Write(sequence)
-	return err
+	w.frame = append(w.frame, sequence...)
+	return nil
 }
 
 func appendCSI(dst []byte, n int, code byte) []byte {
@@ -239,24 +242,35 @@ func appendPosition(dst []byte, row int) []byte {
 // writeCell appends one cell, emitting the style sequence it needs first.
 func (w *Writer) writeCell(cell Cell) error {
 	if cell.Style != w.style {
-		if err := w.flush(); err != nil {
-			return err
-		}
 		w.style = cell.Style
-		sequence := cell.Style.SGR()
-		if sequence == "" {
-			sequence = resetStyle
-		}
-		if _, err := io.WriteString(w.out, sequence); err != nil {
-			return err
-		}
+		w.frame = append(w.frame, w.sgrSequence(cell.Style)...)
 	}
 	if uint32(cell.Rune) < utf8.RuneSelf {
-		w.scratch = append(w.scratch, byte(cell.Rune))
+		w.frame = append(w.frame, byte(cell.Rune))
 		return nil
 	}
-	w.scratch = utf8.AppendRune(w.scratch, cell.Rune)
+	w.frame = utf8.AppendRune(w.frame, cell.Rune)
 	return nil
+}
+
+// sgrSequence returns the escape sequence for st, reusing earlier sequences for
+// the same style.
+func (w *Writer) sgrSequence(st style.Style) string {
+	if st.IsDefault() {
+		return resetStyle
+	}
+	if w.sgr == nil {
+		w.sgr = make(map[style.Style]string)
+	}
+	if sequence, ok := w.sgr[st]; ok {
+		return sequence
+	}
+	sequence := st.SGR()
+	if sequence == "" {
+		sequence = resetStyle
+	}
+	w.sgr[st] = sequence
+	return sequence
 }
 
 // returnToFirstRow places the cursor on the first row of an inline frame so the
@@ -268,34 +282,40 @@ func (w *Writer) returnToFirstRow() error {
 		sequence = appendCSI(sequence, w.row, 'A')
 	}
 	sequence = append(sequence, '\r')
-	if _, err := w.out.Write(sequence); err != nil {
-		return err
-	}
+	w.frame = append(w.frame, sequence...)
 	w.row = 0
 	return nil
 }
 
-// endFrame flushes buffered runes and leaves the terminal in the default style.
+// startFrame resets the bytes of the frame that is about to be encoded.
+func (w *Writer) startFrame() {
+	w.row = -1
+	w.frame = w.frame[:0]
+}
+
+// endFrame leaves the terminal in the default style and writes the encoded frame.
 func (w *Writer) endFrame() error {
-	if err := w.flush(); err != nil {
-		return err
-	}
+	w.resetStyleIfNeeded()
+	return w.flush()
+}
+
+// resetStyleIfNeeded appends the reset sequence when the frame left a style on.
+func (w *Writer) resetStyleIfNeeded() {
 	if w.style.IsDefault() {
-		return nil
+		return
 	}
 	w.style = style.Style{}
-	_, err := io.WriteString(w.out, resetStyle)
-	return err
+	w.frame = append(w.frame, resetStyle...)
 }
 
 func (w *Writer) flush() error {
-	if len(w.scratch) == 0 {
+	if len(w.frame) == 0 {
 		return nil
 	}
-	if _, err := w.out.Write(w.scratch); err != nil {
+	if _, err := w.out.Write(w.frame); err != nil {
 		return err
 	}
-	w.scratch = w.scratch[:0]
+	w.frame = w.frame[:0]
 	return nil
 }
 

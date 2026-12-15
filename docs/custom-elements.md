@@ -48,6 +48,12 @@ Every coordinate a painter accepts is local to its own rect. An element draws at
 - `Fill(r, ch, st)` writes `ch` into every cell of `r` after clipping it to the painter rect.
 - `SetOverlay(st)` applies a style to every cell painted through this painter and its children. It fills a foreground or background a cell leaves at `style.Default` and adds its attributes. A color the cell sets itself wins. A zero style clears the overlay. `Overlay()` reports the current overlay.
 
+## Layout cache
+
+The engine creates one layout cache for each runtime and carries it through `Env`. `Text` uses that cache to reuse wrapped lines between the root measure, the child measure inside `Box.Paint`, and `Paint`. A custom element should pass the `Env` it receives into child constraints and painters instead of building a fresh environment. Otherwise its text will be wrapped again.
+
+The cache belongs to one runtime and is not safe for concurrent use. Tests that paint without an engine can call `element.NewLayoutCache` and `element.WithLayoutCache` to attach one.
+
 ## Frames and nodes
 
 `Frame` is the cell grid a painter writes into. It has two methods, `Set(x, y, r, st)` and `Size()`. The engine passes its own buffer to the root painter. A custom `Frame` is useful when testing an element without starting a terminal.
