@@ -21,6 +21,8 @@ type (
 	BoxStyle = element.BoxStyle
 	// Text draws a word wrapped string.
 	Text = element.Text
+	// Link draws a label as an OSC 8 terminal hyperlink.
+	Link = element.Link
 	// TextStyle is the appearance of a Text.
 	TextStyle = element.TextStyle
 	// WrapStyle controls text wrapping and overflow.
