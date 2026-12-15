@@ -146,7 +146,7 @@ func TestInlineAppend(t *testing.T) {
 		}
 	})
 
-	t.Run("should_reanchor_and_redraw_when_a_full_block_shrinks", func(t *testing.T) {
+	t.Run("should_repaint_the_window_when_a_full_block_shrinks", func(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 10, 3)
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
@@ -164,12 +164,15 @@ func TestInlineAppend(t *testing.T) {
 			t.Fatalf("windowTop = %d, want 0 after the window moved back", engine.windowTop)
 		}
 		delta := out.String()[len(before):]
-		if !strings.Contains(delta, "\x1b[J") {
-			t.Fatalf("frame delta = %q, want the block re-anchored", delta)
+		if strings.Contains(delta, "\x1b[2J") || strings.Contains(delta, "\x1b[H") || strings.Contains(delta, "\x1b[3J") {
+			t.Fatalf("frame delta = %q, want no screen clear or scrollback erase", delta)
 		}
-		for _, row := range []string{"a", "b", "c"} {
-			if !strings.Contains(delta, "\r"+row) {
-				t.Fatalf("frame delta = %q, want row %q repainted", delta, row)
+		if strings.Contains(delta, "\r\n") {
+			t.Fatalf("frame delta = %q, want no terminal scroll", delta)
+		}
+		for row, want := range map[string]string{"a": "\x1b[1;1Ha", "b": "\x1b[2;1Hb", "c": "\x1b[3;1Hc"} {
+			if !strings.Contains(delta, want) {
+				t.Fatalf("frame delta = %q, want row %q repainted in place", delta, row)
 			}
 		}
 	})

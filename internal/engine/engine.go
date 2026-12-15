@@ -466,6 +466,7 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 		offset = limit - e.scrollOffset
 	}
 	rect := frameRect(element.Size{Width: measured.Width, Height: treeHeight}, viewport, e.state.Mode())
+	repaintWindow := false
 	if e.state.Mode() == screen.Inline && !e.reflow && !e.printStart {
 		fitsNow := treeHeight <= viewport.Height
 		fitsBefore := e.treeHeight <= viewport.Height
@@ -495,13 +496,11 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 				return err
 			}
 		case treeHeight != e.treeHeight:
-			// A full block changed height without adding rows at the tail: the window moved
-			// inside the frame and the terminal cannot scroll its scrollback back, so the
-			// block is placed again and the whole window is painted from the frame.
-			if err := e.reanchorInline(windowRows, viewport.Height); err != nil {
-				return err
-			}
-			e.front.Clear()
+			// The frame stayed taller than the viewport and changed height without
+			// appending at the tail: the window moved inside the frame. Re-anchoring
+			// would erase the block and reprint it below the previous copy in
+			// scrollback, so the visible window is repainted in place instead.
+			repaintWindow = true
 		}
 	}
 	e.treeHeight = treeHeight
@@ -543,6 +542,12 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 		// The first inline frame prints every row from the cursor, so content that does not
 		// fit stays above the block in the terminal instead of never being drawn.
 		if err := e.printStartInline(e.back, viewport, windowRows); err != nil {
+			return err
+		}
+	} else if repaintWindow {
+		// The window moved inside an inline frame that still overflows the viewport.
+		// Paint the visible rows from the buffer without touching scrollback.
+		if err := e.writer.WriteRows(e.back, e.windowTop, windowRows); err != nil {
 			return err
 		}
 	} else if e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop {
