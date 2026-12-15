@@ -28,7 +28,11 @@ func Diff(previous, next *Buffer) []Span {
 		first, last := -1, -1
 		for x := 0; x < next.width; x++ {
 			index := y*next.width + x
-			if previous.cells[index] == next.cells[index] {
+			different := previous.cells[index] != next.cells[index]
+			if !different && (previous.markCount != 0 || next.markCount != 0) {
+				different = previous.markAt(index) != next.markAt(index)
+			}
+			if !different {
 				continue
 			}
 			if first < 0 {
