@@ -481,3 +481,74 @@ func TestScrollViewCustomBar(t *testing.T) {
 		}
 	})
 }
+
+func TestScrollViewHiddenScrollBar(t *testing.T) {
+	paintView := func(view element.ScrollView, width, height int) *frameRecorder {
+		frame := newFrameRecorder(width, height)
+		painter := element.NewPainterIn(frame, element.Rect{Width: width, Height: height}, element.Env{Terminal: element.Size{Width: width, Height: height}})
+		view.Paint(painter)
+		return frame
+	}
+
+	t.Run("should_hide_the_bar_and_keep_the_reserved_width", func(t *testing.T) {
+		view := element.ScrollView{
+			Style:         element.ScrollStyle{Height: 4, ScrollBar: element.ScrollBarThin},
+			HideScrollBar: true,
+			Child:         columnOf("a", "b", "c", "d", "e", "f", "g", "h"),
+		}
+		frame := paintView(view, 4, 4)
+		for y := 0; y < 4; y++ {
+			if frame.drew(3, y) {
+				t.Fatalf("hidden bar cell (%d, %d) drawn, want none", 3, y)
+			}
+			if got := frame.row(y)[:1]; got != string(rune('a'+y)) {
+				t.Fatalf("row %d content = %q, want the reserved width kept", y, got)
+			}
+		}
+	})
+
+	t.Run("should_ignore_clicks_and_drags_on_the_hidden_bar", func(t *testing.T) {
+		var clicks []float64
+		view := element.ScrollView{
+			Style:         element.ScrollStyle{Height: 4, ScrollBar: element.ScrollBarThin},
+			HideScrollBar: true,
+			OnScrollTo:    func(fraction float64) { clicks = append(clicks, fraction) },
+			Child:         columnOf("a", "b", "c", "d", "e", "f", "g", "h"),
+		}
+		node := element.Node{
+			Element: view,
+			Rect:    element.Rect{Width: 4, Height: 4},
+			Ink:     element.Rect{Width: 4, Height: 4},
+		}
+		if node.ClickAt(element.Point{X: 3, Y: 1}) {
+			t.Fatal("click on the hidden bar was handled, want it ignored")
+		}
+		if _, ok := node.ScrollBarAt(element.Point{X: 3, Y: 1}); ok {
+			t.Fatal("drag on the hidden bar was reported, want it ignored")
+		}
+		if len(clicks) != 0 {
+			t.Fatalf("OnScrollTo calls = %v, want none", clicks)
+		}
+	})
+}
+
+func TestScrollViewScrollBarColors(t *testing.T) {
+	view := element.ScrollView{
+		Style: element.ScrollStyle{
+			Height:              4,
+			ScrollBar:           element.ScrollBarThin,
+			ScrollBarColor:      style.Yellow,
+			ScrollBarTrackColor: style.Blue,
+		},
+		Child: columnOf("a", "b", "c", "d", "e", "f", "g", "h"),
+	}
+	frame := newFrameRecorder(4, 4)
+	painter := element.NewPainterIn(frame, element.Rect{Width: 4, Height: 4}, element.Env{Terminal: element.Size{Width: 4, Height: 4}})
+	view.Paint(painter)
+	if got := frame.cells[point{3, 0}].style.Fg; got != style.Yellow {
+		t.Fatalf("thumb color = %v, want %v", got, style.Yellow)
+	}
+	if got := frame.cells[point{3, 3}].style.Fg; got != style.Blue {
+		t.Fatalf("track color = %v, want %v", got, style.Blue)
+	}
+}

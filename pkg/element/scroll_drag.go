@@ -4,7 +4,7 @@ package element
 // local lands on the configured scrollbar of a viewport of rect's size, or nil
 // when the bar is absent, the content fits, or no OnScrollTo handler is set.
 func (s ScrollView) scrollBarDrag(local Point, rect Rect, env Env) func(Point) {
-	if s.OnScrollTo == nil || s.Child == nil {
+	if s.OnScrollTo == nil || s.Child == nil || s.HideScrollBar {
 		return nil
 	}
 	size := rect.Size()

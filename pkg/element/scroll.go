@@ -135,6 +135,11 @@ type ScrollView struct {
 	// bottom; the application maps it to an offset and stores it. A nil handler
 	// draws the bar without handling pointer input.
 	OnScrollTo func(fraction float64)
+	// HideScrollBar hides the bar without changing the content width. The
+	// columns stay reserved so the content does not reflow when the bar appears
+	// and disappears. Clicks and drags on the hidden bar do nothing. It is the
+	// hook for an application-owned auto-hide timer.
+	HideScrollBar bool
 }
 
 // Measure implements Element. The child is measured at its full height so the
@@ -204,7 +209,7 @@ func (s ScrollView) Paint(p *Painter) {
 		Width:  width,
 		Height: contentHeight,
 	}, Rect{Width: width, Height: size.Height})
-	if bar > 0 {
+	if bar > 0 && !s.HideScrollBar {
 		rect := Rect{X: size.Width - bar, Y: 0, Width: bar, Height: size.Height}
 		metrics := ScrollBarMetrics{
 			ViewportHeight: size.Height,
@@ -355,7 +360,7 @@ func (s ScrollView) paintRail(p *Painter, rect Rect, metrics ScrollBarMetrics, t
 // the rail a chevron is the previous or next page and a tick is its page. A
 // click on the content does nothing, so it still reaches a parent handler.
 func (s ScrollView) clickAt(x, y int, size Size) func() {
-	if s.OnScrollTo == nil || s.Child == nil || size.Width <= 0 || size.Height <= 0 || y < 0 || y >= size.Height {
+	if s.OnScrollTo == nil || s.Child == nil || s.HideScrollBar || size.Width <= 0 || size.Height <= 0 || y < 0 || y >= size.Height {
 		return nil
 	}
 	bar := s.barWidth()

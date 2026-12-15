@@ -29,6 +29,10 @@ ranch.ScrollView{
 - `OnScrollTo func(fraction float64)` runs when the pointer clicks or drags the
   scrollbar column. `fraction` is the position along the track, `0` at the top
   and `1` at the bottom. Leave it nil to draw a bar that only reports position.
+- `HideScrollBar bool` hides the bar for this frame while keeping its columns
+  reserved, so the content does not reflow as the bar appears and disappears.
+  Clicks and drags on the hidden bar do nothing. Use it with an application
+  timer to auto-hide the bar after scrolling stops.
 
 ## ScrollStyle
 
@@ -57,7 +61,9 @@ ranch.ScrollView{
     a block and a clicked tick stays on its row. The rail reads as a timeline
     of pages rather than a proportion.
 - `ScrollBarColor` colors the thumb; the default reverses it. `ScrollBarTrackColor`
-  colors the track; the default dims it.
+  colors the track; the default dims it. For `ScrollBarRail`, `ScrollBarColor`
+  colors the active tick and `ScrollBarTrackColor` colors idle ticks and the
+  chevrons. Both apply to `ScrollBarCustom` only through the painter you write.
 - `ScrollBarCustom ScrollBarCustom` draws the bar yourself and wins over
   `ScrollBar` when `Paint` is set. `Width` reserves columns (zero uses one) and
   `Paint(p *Painter, rect Rect, metrics ScrollBarMetrics)` draws inside `rect` in
