@@ -13,7 +13,10 @@ import (
 // (0, 0) to reach the top left cell of the space it was given.
 type Painter struct {
 	frame Frame
-	rect  Rect
+	// cluster caches the frame's cluster-capable interface, so every painted cell
+	// does not have to repeat the type assertion.
+	cluster clusterFrame
+	rect    Rect
 	// clip is the box, in frame coordinates, cells may be written into. It is the
 	// rect for an ordinary painter and a smaller visible window for a clipped child.
 	clip     Rect
@@ -24,6 +27,33 @@ type Painter struct {
 	// overlay fills a foreground or background a painted cell leaves at Default
 	// and adds its attributes.
 	overlay style.Style
+	// arena hands out child painters for one frame without allocating each one.
+	// Blocks are never reused within or between frames.
+	arena *painterArena
+}
+
+const painterBlockSize = 8
+
+// painterArena allocates child painters in small blocks. Each block stays alive
+// for the frame, so a custom element may keep the pointer it was painted with
+// without it being overwritten by a later sibling.
+type painterArena struct {
+	blocks []*[painterBlockSize]Painter
+	next   int
+}
+
+func (a *painterArena) alloc() *Painter {
+	if a == nil {
+		return &Painter{}
+	}
+	if len(a.blocks) == 0 || a.next >= painterBlockSize {
+		a.blocks = append(a.blocks, new([painterBlockSize]Painter))
+		a.next = 0
+	}
+	painter := &a.blocks[len(a.blocks)-1][a.next]
+	a.next++
+	*painter = Painter{}
+	return painter
 }
 
 // NewPainter returns a painter for r inside frame, clipped to the frame bounds.
@@ -38,7 +68,8 @@ func NewPainter(frame Frame, r Rect) *Painter {
 func NewPainterIn(frame Frame, r Rect, env Env) *Painter {
 	bounds := Rect{Width: frame.Size().Width, Height: frame.Size().Height}
 	rect := r.Intersect(bounds)
-	return &Painter{frame: frame, rect: rect, clip: rect, env: env}
+	cluster, _ := frame.(clusterFrame)
+	return &Painter{frame: frame, cluster: cluster, rect: rect, clip: rect, env: env, arena: &painterArena{}}
 }
 
 // Rect reports the rect this painter owns in frame coordinates.
@@ -98,7 +129,8 @@ func applyOverlay(st, overlay style.Style) style.Style {
 
 // Child paints child into rect and records the geometry it occupied. rect is
 // relative to this painter, so a child at the origin of the space uses
-// Rect{Width: w, Height: h}. The child is clipped to the parent rect.
+// Rect{Width: w, Height: h}. The child is clipped to the parent rect; a child
+// whose visible clip is empty is skipped and records no node.
 func (p *Painter) Child(child Element, rect Rect) {
 	absolute := Rect{
 		X:      p.rect.X + rect.X,
@@ -106,6 +138,10 @@ func (p *Painter) Child(child Element, rect Rect) {
 		Width:  rect.Width,
 		Height: rect.Height,
 	}.Intersect(p.rect)
+	clip := absolute.Intersect(p.clip)
+	if clip.Empty() {
+		return
+	}
 	env := Env{
 		Terminal: p.env.Terminal,
 		Element:  absolute.Size(),
@@ -113,7 +149,7 @@ func (p *Painter) Child(child Element, rect Rect) {
 		Graphics: p.env.Graphics,
 		layout:   p.env.layout,
 	}
-	sub := &Painter{frame: p.frame, rect: absolute, clip: absolute.Intersect(p.clip), env: env, overlay: p.overlay}
+	sub := p.newChild(absolute, clip, env)
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,
@@ -124,10 +160,40 @@ func (p *Painter) Child(child Element, rect Rect) {
 	})
 }
 
+// newChild returns a zeroed painter from the frame arena, initialized with the
+// state every child of p shares.
+func (p *Painter) newChild(absolute, clip Rect, env Env) *Painter {
+	if p.arena == nil {
+		p.arena = &painterArena{}
+	}
+	sub := p.arena.alloc()
+	sub.frame = p.frame
+	sub.cluster = p.cluster
+	sub.rect = absolute
+	sub.clip = clip
+	sub.env = env
+	sub.overlay = p.overlay
+	sub.arena = p.arena
+	return sub
+}
+
+// reserveChildren pre-sizes the node list so a box with many visible children
+// does not grow and copy the slice repeatedly. It only reserves capacity, so it
+// never changes what is painted.
+func (p *Painter) reserveChildren(count int) {
+	if count <= 0 || cap(p.children) >= count {
+		return
+	}
+	children := make([]Node, len(p.children), count)
+	copy(children, p.children)
+	p.children = children
+}
+
 // ChildClipped paints child into rect and writes only the cells inside clip, both
 // relative to this painter. The child is laid out at the full size of rect, so a
 // scroll view can give its content its whole height while showing one window of it:
-// the painter clips cells rather than shrinking the rect the child measures.
+// the painter clips cells rather than shrinking the rect the child measures. A
+// child whose visible clip is empty is skipped and records no node.
 func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 	absolute := Rect{
 		X:      p.rect.X + rect.X,
@@ -141,6 +207,9 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		Width:  clip.Width,
 		Height: clip.Height,
 	}.Intersect(p.clip).Intersect(absolute)
+	if clipAbsolute.Empty() {
+		return
+	}
 	env := Env{
 		Terminal: p.env.Terminal,
 		Element:  absolute.Size(),
@@ -148,7 +217,7 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		Graphics: p.env.Graphics,
 		layout:   p.env.layout,
 	}
-	sub := &Painter{frame: p.frame, rect: absolute, clip: clipAbsolute, env: env, overlay: p.overlay}
+	sub := p.newChild(absolute, clipAbsolute, env)
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,
@@ -196,9 +265,12 @@ func (p *Painter) setCluster(x, y int, r rune, marks string, width int, st style
 	if !p.clip.Contains(Point{X: absX, Y: absY}) {
 		return
 	}
-	appearance := applyOverlay(st, p.overlay)
-	if frame, ok := p.frame.(clusterFrame); ok {
-		frame.SetCluster(absX, absY, r, marks, appearance)
+	appearance := st
+	if p.overlay != (style.Style{}) {
+		appearance = applyOverlay(st, p.overlay)
+	}
+	if p.cluster != nil {
+		p.cluster.SetCluster(absX, absY, r, marks, appearance)
 	} else {
 		p.frame.Set(absX, absY, r, appearance)
 	}
