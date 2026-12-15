@@ -173,17 +173,33 @@ type Event interface {
 // Keybind pairs a key combination with a handler.
 //
 // Mods and Key are matched exactly and the event kind is ignored, so one bind
-// answers a press, a repeat and a release alike.
+// answers a press, a repeat and a release alike. Keys lists alternative key
+// codes under the same modifiers, so aliases such as KeyUp and KeyK share one
+// bind.
 type Keybind struct {
 	// Mods are the modifiers the key must carry.
 	Mods Mods
-	// Key is the key code the bind matches.
+	// Key is the key code the bind matches. Zero is unset when Keys is used.
 	Key KeyCode
+	// Keys are further key codes the bind matches under Mods. A bind matches
+	// when the key is Key or any code in Keys.
+	Keys []KeyCode
 	// Handler runs when the bind matches. A nil handler still consumes the key.
 	Handler func()
 }
 
 // Matches reports whether key is the combination b binds.
 func (b Keybind) Matches(key Key) bool {
-	return b.Mods == key.Mods && b.Key == key.Code
+	if b.Mods != key.Mods {
+		return false
+	}
+	if b.Key != 0 && b.Key == key.Code {
+		return true
+	}
+	for _, code := range b.Keys {
+		if code == key.Code {
+			return true
+		}
+	}
+	return false
 }
