@@ -32,7 +32,8 @@ func (s *State) BindWake(wake func()) {
 
 // StateSet lets a component register the states it uses. Embed it in the component
 // and call Use for each state, usually in the constructor. Runtime.Render binds
-// every registered state before the loop starts.
+// every registered state before the loop starts and applies its queued mutations
+// before each frame, so the component does not need an ApplyStateUpdates method.
 //
 //	type App struct {
 //		ranch.StateSet

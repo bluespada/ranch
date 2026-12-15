@@ -144,7 +144,7 @@ func TestPrepareFrameSkipsUnchangedDependencies(t *testing.T) {
 		component := &prepareComponent{}
 		component.Use(&component.State)
 		builder := runtime.frameOf(component)
-		prepare := runtime.prepareFrame(component.ApplyStateUpdates)
+		prepare := runtime.prepareFrame(component.ApplyStateUpdates, nil)
 
 		if !prepare(testFrame()) {
 			t.Fatalf("prepare() = false, want true for the first frame")
@@ -168,7 +168,7 @@ func TestPrepareFrameSkipsUnchangedDependencies(t *testing.T) {
 		component := &prepareComponent{}
 		component.Use(&component.State)
 		builder := runtime.frameOf(component)
-		prepare := runtime.prepareFrame(component.ApplyStateUpdates)
+		prepare := runtime.prepareFrame(component.ApplyStateUpdates, nil)
 
 		prepare(testFrame())
 		builder(testFrame())
@@ -187,7 +187,7 @@ func TestPrepareFrameSkipsUnchangedDependencies(t *testing.T) {
 		component := &prepareComponent{}
 		component.Use(&component.State)
 		builder := runtime.frameOf(component)
-		prepare := runtime.prepareFrame(component.ApplyStateUpdates)
+		prepare := runtime.prepareFrame(component.ApplyStateUpdates, nil)
 
 		prepare(testFrame())
 		builder(testFrame())
@@ -224,7 +224,7 @@ func TestPrepareFrameStoreVersion(t *testing.T) {
 	component := &storePrepareComponent{Store: store}
 	component.Use(store)
 	builder := runtime.frameOf(component)
-	prepare := runtime.prepareFrame(func() { store.Apply() })
+	prepare := runtime.prepareFrame(func() { store.Apply() }, nil)
 
 	prepare(testFrame())
 	builder(testFrame())
@@ -257,7 +257,7 @@ func TestPrepareFrameMotion(t *testing.T) {
 	}
 	component := &motionPrepareComponent{}
 	builder := runtime.frameOf(component)
-	prepare := runtime.prepareFrame(func() {})
+	prepare := runtime.prepareFrame(func() {}, nil)
 
 	first := testFrame()
 	if !prepare(first) {

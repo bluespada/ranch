@@ -68,7 +68,7 @@ func newBenchSkipHarness(b *testing.B) *benchSkipHarness {
 	}
 	component := newBenchSkipComponent()
 	builder := runtime.frameOf(component)
-	prepare := runtime.prepareFrame(component.ApplyStateUpdates)
+	prepare := runtime.prepareFrame(component.ApplyStateUpdates, nil)
 	if !prepare(testFrame()) {
 		b.Fatalf("prepare() = false, want true for the first frame")
 	}

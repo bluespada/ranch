@@ -82,4 +82,28 @@ func TestStateSet(t *testing.T) {
 			t.Fatalf("second BindWake calls = %d, want 1", second.calls)
 		}
 	})
+
+	t.Run("should_apply_a_registered_state_without_an_apply_method_on_the_component", func(t *testing.T) {
+		runtime, err := New(Options{})
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		component := &stateUserComponent{}
+		var state State
+		component.Use(&state)
+		applied := false
+		state.Update(func() { applied = true })
+
+		appliers := runtime.bindUsedStates(component)
+		if len(appliers) != 1 {
+			t.Fatalf("appliers = %d, want 1", len(appliers))
+		}
+		for _, applier := range appliers {
+			applier()
+		}
+
+		if !applied {
+			t.Fatalf("queued mutation was not applied, want it queued by the registered state")
+		}
+	})
 }

@@ -17,6 +17,10 @@ type Unmounted interface {
 // ApplyStateUpdates before each frame, and the component applies the mutations its
 // State queued.
 //
+// Embedding StateSet and registering every state with Use is enough: the runtime
+// applies each registered state before every frame, and this interface is only
+// needed by a component that applies state the runtime does not hold.
+//
 //	type App struct {
 //		State AppState
 //	}

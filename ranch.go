@@ -119,17 +119,17 @@ func New(opts Options) (*Runtime, error) {
 //
 // The argument is a Component, a static Element, or a func() Element. A Component
 // is the usual choice because its tree is rebuilt on every frame. A Component that
-// implements Mounted, Unmounted or Stateful gets its lifecycle and state actor
-// driven by the loop.
+// implements Mounted or Unmounted gets its lifecycle driven by the loop, and
+// every state registered through StateSet is bound and applied by the loop.
 func (r *Runtime) Render(application any) error {
 	component, err := asComponent(application)
 	if err != nil {
 		return err
 	}
-	r.bindUsedStates(component)
+	appliers := r.bindUsedStates(component)
 	hooks := hooksOf(component)
 	hooks.Animating = r.animating
-	hooks.Prepare = r.prepareFrame(applyStateUpdates(component))
+	hooks.Prepare = r.prepareFrame(applyStateUpdates(component), appliers)
 	r.last = nil
 	return r.engine.Run(r.frameOf(component), hooks)
 }
@@ -148,11 +148,14 @@ func applyStateUpdates(component Component) func() {
 // reports whether the frame's recorded dependencies changed. It returns true
 // while an animation is moving or the animation settled during this step, so
 // the final frame is still drawn.
-func (r *Runtime) prepareFrame(apply func()) func(engine.Frame) bool {
+func (r *Runtime) prepareFrame(apply func(), appliers []func()) func(engine.Frame) bool {
 	return func(frame engine.Frame) bool {
 		animating := r.motions != nil && r.motions.active()
 		if r.motions != nil {
 			r.motions.step(frame.Delta)
+		}
+		for _, applier := range appliers {
+			applier()
 		}
 		apply()
 		if animating || (r.motions != nil && r.motions.active()) {
@@ -165,15 +168,23 @@ func (r *Runtime) prepareFrame(apply func()) func(engine.Frame) bool {
 	}
 }
 
-// bindUsedStates binds every state a component registered through StateSet.
-func (r *Runtime) bindUsedStates(component Component) {
+// bindUsedStates binds every state a component registered through StateSet and
+// returns the apply step of each one that can apply queued mutations. A state
+// registered with StateSet.Use is applied by the runtime before every frame, so
+// a component does not need an ApplyStateUpdates method.
+func (r *Runtime) bindUsedStates(component Component) []func() {
 	user, ok := component.(StateUser)
 	if !ok {
-		return
+		return nil
 	}
+	var appliers []func()
 	for _, state := range user.UsedStates() {
 		r.BindState(state)
+		if applier, ok := state.(interface{ Apply() }); ok {
+			appliers = append(appliers, applier.Apply)
+		}
 	}
+	return appliers
 }
 
 // Flush sends buffered frame bytes to the terminal. Render flushes after every
