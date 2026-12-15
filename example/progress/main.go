@@ -66,11 +66,6 @@ func (app *App) run() {
 	}
 }
 
-// ApplyStateUpdates applies the queued mutations.
-func (app *App) ApplyStateUpdates() {
-	app.State.Apply()
-}
-
 // OnUnmount stops the progress timer.
 func (app *App) OnUnmount() {
 	close(app.stop)

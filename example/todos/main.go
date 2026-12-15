@@ -8,6 +8,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"math"
@@ -91,11 +92,6 @@ func (app *App) OnMount() {
 // OnUnmount stops the goroutine started in OnMount.
 func (app *App) OnUnmount() {
 	close(app.done)
-}
-
-// ApplyStateUpdates applies the mutations the state actor queued.
-func (app *App) ApplyStateUpdates() {
-	app.State.Apply()
 }
 
 // move moves the cursor, wrapping at both ends, and keeps it inside the scroll
@@ -223,20 +219,26 @@ func (app *App) focusDraft() {
 	app.startEditing()
 }
 
+// copySelection sends the drag selection to the terminal clipboard with OSC 52.
+// Copying is the application's decision; ranch only reports the selected text.
+func (app *App) copySelection(text string) {
+	if text == "" {
+		return
+	}
+	fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\a", base64.StdEncoding.EncodeToString([]byte(text)))
+}
+
 // Keybinds implements ranch.KeyBinder.
 func (app *App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
-		{Key: ranch.KeyUp, Handler: func() { app.move(-1) }},
-		{Key: ranch.KeyK, Handler: func() { app.move(-1) }},
-		{Key: ranch.KeyDown, Handler: func() { app.move(1) }},
-		{Key: ranch.KeyJ, Handler: func() { app.move(1) }},
+		{Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}, Handler: func() { app.move(-1) }},
+		{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.move(1) }},
 		{Key: ranch.KeySpace, Handler: app.toggleCurrent},
 		{Key: ranch.KeyEnter, Handler: app.enter},
 		{Key: ranch.KeyI, Handler: app.startEditing},
 		{Key: ranch.KeyTab, Handler: app.leaveEditing},
 		{Key: ranch.KeyEsc, Handler: app.leaveEditing},
-		{Key: ranch.KeyD, Handler: app.deleteCurrent},
-		{Key: ranch.KeyDelete, Handler: app.deleteCurrent},
+		{Keys: []ranch.KeyCode{ranch.KeyD, ranch.KeyDelete}, Handler: app.deleteCurrent},
 	}
 }
 
@@ -295,8 +297,9 @@ func (app *App) Render() ranch.Element {
 			}
 		}
 		rows = append(rows, ranch.Box{
-			Style:   rowStyle,
-			OnClick: func() { app.toggle(index) },
+			Style:    rowStyle,
+			OnClick:  func() { app.toggle(index) },
+			OnSelect: app.copySelection,
 			Children: []ranch.Element{
 				ranch.Text{Style: style, Child: marker},
 				ranch.Text{Style: style, Child: task.Label},

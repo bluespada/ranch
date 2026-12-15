@@ -3,12 +3,14 @@
 // move the same state value.
 //
 // Press j/k or the arrow keys to scroll, PgUp/PgDn to page, Home/End to jump,
-// and q, Q, or Esc to quit. Run with --mouse to enable the wheel.
+// b to cycle the scrollbar style between none, thin, box, and rail, and q, Q,
+// or Esc to quit. Run with --mouse to enable the wheel and clickable bar.
 package main
 
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 
 	"github.com/bluespada/ranch"
@@ -22,10 +24,12 @@ const visibleRows = 10
 const itemCount = 100
 
 // AppState is the component state. Offset is the number of rows hidden above the
-// window, and positive values scroll down.
+// window, and positive values scroll down. ScrollBar is the bar style the view
+// draws, cycled by the b key.
 type AppState struct {
 	ranch.State
-	Offset int
+	Offset    int
+	ScrollBar ranch.ScrollBarStyle
 }
 
 // App is the application component.
@@ -41,13 +45,9 @@ func NewApp() *App {
 	for i := range app.items {
 		app.items[i] = fmt.Sprintf("row %03d", i+1)
 	}
+	app.State.ScrollBar = ranch.ScrollBarThin
 	app.Use(&app.State)
 	return app
-}
-
-// ApplyStateUpdates applies the mutations the state actor queued.
-func (app *App) ApplyStateUpdates() {
-	app.State.Apply()
 }
 
 // maxOffset reports the last offset that still fills the window.
@@ -69,17 +69,41 @@ func (app *App) jump(offset int) {
 	})
 }
 
+// cycleScrollBar advances the scrollbar style to the next variant, wrapping
+// after ScrollBarRail.
+func (app *App) cycleScrollBar() {
+	app.State.Update(func() {
+		app.State.ScrollBar++
+		if app.State.ScrollBar > ranch.ScrollBarRail {
+			app.State.ScrollBar = ranch.ScrollBarNone
+		}
+	})
+}
+
+// barName reports the label of a scrollbar style for the header line.
+func barName(bar ranch.ScrollBarStyle) string {
+	switch bar {
+	case ranch.ScrollBarThin:
+		return "thin"
+	case ranch.ScrollBarBox:
+		return "box"
+	case ranch.ScrollBarRail:
+		return "rail"
+	default:
+		return "none"
+	}
+}
+
 // Keybinds implements ranch.KeyBinder.
 func (app *App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
-		{Key: ranch.KeyUp, Handler: func() { app.scroll(-1) }},
-		{Key: ranch.KeyK, Handler: func() { app.scroll(-1) }},
-		{Key: ranch.KeyDown, Handler: func() { app.scroll(1) }},
-		{Key: ranch.KeyJ, Handler: func() { app.scroll(1) }},
+		{Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}, Handler: func() { app.scroll(-1) }},
+		{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.scroll(1) }},
 		{Key: ranch.KeyPgUp, Handler: func() { app.scroll(-visibleRows) }},
 		{Key: ranch.KeyPgDown, Handler: func() { app.scroll(visibleRows) }},
 		{Key: ranch.KeyHome, Handler: func() { app.jump(0) }},
 		{Key: ranch.KeyEnd, Handler: func() { app.jump(app.maxOffset()) }},
+		{Key: ranch.KeyB, Handler: app.cycleScrollBar},
 	}
 }
 
@@ -87,6 +111,7 @@ func (app *App) Keybinds() []ranch.Keybind {
 func (app *App) Render() ranch.Element {
 	offset := ranch.UseState(&app.State.Offset)
 	offset = min(max(offset, 0), app.maxOffset())
+	bar := ranch.UseState(&app.State.ScrollBar)
 
 	rows := make([]ranch.Element, 0, len(app.items))
 	for _, item := range app.items {
@@ -103,7 +128,7 @@ func (app *App) Render() ranch.Element {
 			},
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true},
-				Child: fmt.Sprintf("rows %d-%d of %d", offset+1, last, len(app.items)),
+				Child: fmt.Sprintf("rows %d-%d of %d · bar %s", offset+1, last, len(app.items), barName(bar)),
 			},
 		},
 	}
@@ -119,9 +144,16 @@ func (app *App) Render() ranch.Element {
 		Children: []ranch.Element{
 			header,
 			ranch.ScrollView{
-				Style:    ranch.ScrollStyle{Height: visibleRows},
+				Style: ranch.ScrollStyle{
+					Height:         visibleRows,
+					ScrollBar:      bar,
+					ScrollBarColor: ranch.ColorBrightCyan,
+				},
 				Offset:   offset,
 				OnScroll: app.scroll,
+				OnScrollTo: func(fraction float64) {
+					app.jump(int(math.Round(fraction * float64(app.maxOffset()))))
+				},
 				Child: ranch.Box{
 					Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
 					Children: rows,
@@ -129,7 +161,7 @@ func (app *App) Render() ranch.Element {
 			},
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true},
-				Child: "j/k or arrows scroll · PgUp/PgDn page · Home/End jump · q quits (--mouse for wheel)",
+				Child: "j/k or arrows scroll · PgUp/PgDn page · Home/End jump · b bar style · q quits (--mouse for wheel)",
 			},
 		},
 	}

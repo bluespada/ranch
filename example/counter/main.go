@@ -32,11 +32,6 @@ func NewApp() *App {
 	return app
 }
 
-// ApplyStateUpdates applies the mutations the state actor queued.
-func (app *App) ApplyStateUpdates() {
-	app.State.Apply()
-}
-
 // step adds delta to the count and clamps it at zero.
 func (app *App) step(delta int) {
 	app.State.Update(func() {

@@ -202,11 +202,6 @@ func (app *App) OnUnmount() {
 	close(app.done)
 }
 
-// ApplyStateUpdates applies the store mutations queued since the last frame.
-func (app *App) ApplyStateUpdates() {
-	app.Store.Apply()
-}
-
 func (app *App) refresh() {
 	containers, err := app.client.list(context.Background())
 	app.Store.Update(func(state *DockerState) {
@@ -252,7 +247,7 @@ func (app *App) scrollBy(delta int) {
 			state.Cursor = max(state.Scroll-1, 0)
 		}
 		if row >= state.Scroll+height {
-			state.Cursor = min(state.Scroll+height-2, len(state.Containers)-1)
+			state.Cursor = max(min(state.Scroll+height-2, len(state.Containers)-1), 0)
 		}
 	})
 }
@@ -299,10 +294,8 @@ func (app *App) act(action string) {
 // Keybinds implements ranch.KeyBinder.
 func (app *App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
-		{Key: ranch.KeyUp, Handler: func() { app.move(-1) }},
-		{Key: ranch.KeyK, Handler: func() { app.move(-1) }},
-		{Key: ranch.KeyDown, Handler: func() { app.move(1) }},
-		{Key: ranch.KeyJ, Handler: func() { app.move(1) }},
+		{Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}, Handler: func() { app.move(-1) }},
+		{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.move(1) }},
 		{Key: ranch.KeyS, Handler: func() { app.act("start") }},
 		{Key: ranch.KeyX, Handler: func() { app.act("stop") }},
 		{Key: ranch.KeyR, Handler: func() { app.act("restart") }},
@@ -340,7 +333,7 @@ func fit(text string, width int) string {
 }
 
 func textWidth(text string) int {
-	return len([]rune(text))
+	return ranch.StringWidth(text)
 }
 
 // column draws child in a box that occupies exactly width cells. Text collapses
@@ -393,14 +386,14 @@ func (app *App) Render() ranch.Element {
 	}
 
 	status := fmt.Sprintf("%d containers", len(state.Containers))
-	statusStyle := ranch.TextStyle{Dim: true, Background: barBackground}
+	statusStyle := ranch.TextStyle{Dim: true}
 	switch {
 	case state.Err != "":
 		status = state.Err
-		statusStyle = ranch.TextStyle{Color: ranch.ColorRed, Background: barBackground}
+		statusStyle = ranch.TextStyle{Color: ranch.ColorRed}
 	case state.Message != "":
 		status = state.Message
-		statusStyle = ranch.TextStyle{Color: accentColor, Background: barBackground}
+		statusStyle = ranch.TextStyle{Color: accentColor}
 	}
 
 	avail := max(width-2, 1)
@@ -416,7 +409,7 @@ func (app *App) Render() ranch.Element {
 		},
 		Children: []ranch.Element{
 			ranch.Text{
-				Style: ranch.TextStyle{Bold: true, Color: accentColor, Background: barBackground},
+				Style: ranch.TextStyle{Bold: true, Color: accentColor},
 				Child: title,
 			},
 			ranch.Box{
@@ -615,7 +608,7 @@ func (app *App) Render() ranch.Element {
 		},
 		Children: []ranch.Element{
 			ranch.Text{
-				Style: ranch.TextStyle{Dim: true, Background: barBackground},
+				Style: ranch.TextStyle{Dim: true},
 				Child: hint,
 			},
 		},
