@@ -272,3 +272,240 @@ func TestBoxPaint(t *testing.T) {
 		}
 	})
 }
+
+func TestBoxBackgroundInheritance(t *testing.T) {
+	t.Run("should_fill_the_child_text_background_when_the_text_leaves_it_unset", func(t *testing.T) {
+		frame := newFrameRecorder(6, 1)
+		painter := element.NewPainter(frame, element.Rect{Width: 6, Height: 1})
+		box := element.Box{
+			Style:    element.BoxStyle{Background: style.Blue},
+			Children: []element.Element{element.Text{Child: "ab"}},
+		}
+
+		box.Paint(painter)
+
+		for _, x := range []int{0, 1} {
+			got := frame.cells[point{x, 0}]
+			if got.style.Bg != style.Blue {
+				t.Fatalf("cell %d style = %+v, want bg Blue", x, got.style)
+			}
+		}
+	})
+
+	t.Run("should_keep_the_background_the_child_sets", func(t *testing.T) {
+		frame := newFrameRecorder(4, 1)
+		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 1})
+		box := element.Box{
+			Style: element.BoxStyle{Background: style.Blue},
+			Children: []element.Element{element.Text{
+				Child: "a",
+				Style: element.TextStyle{Background: style.Red},
+			}},
+		}
+
+		box.Paint(painter)
+
+		if got := frame.cells[point{0, 0}]; got.style.Bg != style.Red {
+			t.Fatalf("cell style = %+v, want bg Red", got.style)
+		}
+	})
+
+	t.Run("should_apply_through_a_nested_box_without_a_background", func(t *testing.T) {
+		frame := newFrameRecorder(6, 2)
+		painter := element.NewPainter(frame, element.Rect{Width: 6, Height: 2})
+		box := element.Box{
+			Style: element.BoxStyle{Background: style.Blue},
+			Children: []element.Element{element.Box{
+				Style:    element.BoxStyle{Padding: element.StylePadding{Top: 1}},
+				Children: []element.Element{element.Text{Child: "ab"}},
+			}},
+		}
+
+		box.Paint(painter)
+
+		if got := frame.cells[point{1, 1}]; got.style.Bg != style.Blue {
+			t.Fatalf("nested cell style = %+v, want bg Blue", got.style)
+		}
+	})
+
+	t.Run("should_fill_the_border_cells_with_the_box_background", func(t *testing.T) {
+		frame := newFrameRecorder(3, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 3, Height: 3})
+		box := element.Box{
+			Style: element.BoxStyle{
+				Border:     element.BorderOutline{},
+				Color:      style.Red,
+				Background: style.Blue,
+			},
+		}
+
+		box.Paint(painter)
+
+		got := frame.cells[point{0, 0}]
+		if got.style.Fg != style.Red || got.style.Bg != style.Blue {
+			t.Fatalf("corner style = %+v, want fg Red and bg Blue", got.style)
+		}
+	})
+
+	t.Run("should_keep_the_overlay_a_parent_installed", func(t *testing.T) {
+		frame := newFrameRecorder(4, 1)
+		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 1})
+		painter.SetOverlay(style.Style{Fg: style.Green, Bg: style.Red})
+		box := element.Box{
+			Style:    element.BoxStyle{Background: style.Blue},
+			Children: []element.Element{element.Text{Child: "a"}},
+		}
+
+		box.Paint(painter)
+
+		if got := frame.cells[point{0, 0}]; got.style.Bg != style.Red {
+			t.Fatalf("cell style = %+v, want the parent overlay bg Red", got.style)
+		}
+	})
+}
+
+func TestBoxMargin(t *testing.T) {
+	t.Run("should_add_margin_to_the_measured_size", func(t *testing.T) {
+		box := element.Box{
+			Style:    element.BoxStyle{Margin: element.StylePadding{Top: 1, Bottom: 2, Left: 3, Right: 4}},
+			Children: []element.Element{element.Text{Child: "hi"}},
+		}
+		size := box.Measure(element.Constraints{MaxWidth: 40})
+		if size.Width != 2+3+4 || size.Height != 1+1+2 {
+			t.Fatalf("size = %+v, want width 9 height 4", size)
+		}
+	})
+
+	t.Run("should_count_margin_in_a_fixed_width", func(t *testing.T) {
+		box := element.Box{
+			Style: element.BoxStyle{
+				Width:  4,
+				Margin: element.StylePadding{Left: 2, Right: 2},
+			},
+		}
+		size := box.Measure(element.Constraints{MaxWidth: 40})
+		if size.Width != 8 {
+			t.Fatalf("width = %d, want 8", size.Width)
+		}
+	})
+
+	t.Run("should_paint_the_content_inside_the_margin_and_leave_margin_cells_empty", func(t *testing.T) {
+		frame := newFrameRecorder(7, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 7, Height: 3})
+		box := element.Box{
+			Style: element.BoxStyle{
+				Margin:     element.StylePadding{Top: 1, Left: 2},
+				Background: style.Blue,
+			},
+			Children: []element.Element{element.Text{Child: "hi"}},
+		}
+
+		box.Paint(painter)
+
+		if _, ok := frame.cells[point{0, 0}]; ok {
+			t.Fatalf("margin cell was painted, want untouched")
+		}
+		if got := frame.cells[point{1, 0}]; got.style.Bg == style.Blue {
+			t.Fatalf("top margin cell got the box background: %+v", got.style)
+		}
+		if got := frame.cells[point{2, 1}]; got.rune != 'h' || got.style.Bg != style.Blue {
+			t.Fatalf("content cell = %+v, want 'h' on bg Blue", got)
+		}
+	})
+
+	t.Run("should_shift_the_border_by_the_margin", func(t *testing.T) {
+		frame := newFrameRecorder(6, 4)
+		painter := element.NewPainter(frame, element.Rect{Width: 6, Height: 4})
+		box := element.Box{
+			Style: element.BoxStyle{
+				Border: element.BorderOutline{},
+				Margin: element.StylePadding{Top: 1, Left: 2},
+			},
+		}
+
+		box.Paint(painter)
+
+		if _, ok := frame.cells[point{0, 0}]; ok {
+			t.Fatalf("margin cell was painted, want untouched")
+		}
+		if got := frame.cells[point{2, 1}]; got.rune != '┌' {
+			t.Fatalf("corner = %q, want ┌", got.rune)
+		}
+	})
+
+	t.Run("should_keep_the_text_width_inside_the_margin", func(t *testing.T) {
+		box := element.Box{
+			Style:    element.BoxStyle{Margin: element.StylePadding{Left: 2, Right: 2}},
+			Children: []element.Element{element.Text{Child: "abcdefghij"}},
+		}
+		size := box.Measure(element.Constraints{MaxWidth: 12})
+		if size.Width != 12 {
+			t.Fatalf("width = %d, want 12", size.Width)
+		}
+	})
+}
+
+func TestBorderStyleCustom(t *testing.T) {
+	t.Run("should_draw_the_custom_corner_and_side_glyphs", func(t *testing.T) {
+		frame := newFrameRecorder(4, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderStyleCustom{
+				TopLeft: '╭', TopRight: '╮', BottomLeft: '╰', BottomRight: '╯',
+				Horizontal: '═', Vertical: '║',
+			},
+		}}
+
+		box.Paint(painter)
+
+		want := map[point]rune{
+			{0, 0}: '╭', {3, 0}: '╮', {0, 2}: '╰', {3, 2}: '╯',
+			{1, 0}: '═', {0, 1}: '║', {3, 1}: '║', {1, 2}: '═',
+		}
+		for at, glyph := range want {
+			if got := frame.cells[at].rune; got != glyph {
+				t.Fatalf("cell %v = %q, want %q", at, got, glyph)
+			}
+		}
+	})
+
+	t.Run("should_fall_back_to_the_light_glyph_for_a_zero_rune", func(t *testing.T) {
+		frame := newFrameRecorder(4, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderStyleCustom{TopLeft: '╭', TopRight: '╮'},
+		}}
+
+		box.Paint(painter)
+
+		if got := frame.cells[point{2, 0}].rune; got != '─' {
+			t.Fatalf("horizontal = %q, want ─", got)
+		}
+		if got := frame.cells[point{0, 1}].rune; got != '│' {
+			t.Fatalf("vertical = %q, want │", got)
+		}
+		if got := frame.cells[point{0, 2}].rune; got != '└' {
+			t.Fatalf("bottom left = %q, want └", got)
+		}
+	})
+
+	t.Run("should_draw_only_the_selected_sides", func(t *testing.T) {
+		frame := newFrameRecorder(4, 1)
+		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 1})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderStyleCustom{Bottom: true, Left: true, Horizontal: '═'},
+		}}
+
+		box.Paint(painter)
+
+		if got := frame.cells[point{0, 0}].rune; got != '└' {
+			t.Fatalf("left corner = %q, want └", got)
+		}
+		if got := frame.cells[point{1, 0}].rune; got != '═' {
+			t.Fatalf("bottom cell = %q, want ═", got)
+		}
+		if got := frame.cells[point{3, 0}].rune; got != '═' {
+			t.Fatalf("bottom cell past the right side = %q, want ═", got)
+		}
+	})
+}

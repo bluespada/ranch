@@ -40,19 +40,20 @@ func (b Box) chrome() (horizontal, vertical int) {
 func (b Box) Measure(c Constraints) Size {
 	row := b.Style.Flex == StyleFlexRow
 	chromeWidth, chromeHeight := b.chrome()
+	marginWidth, marginHeight := b.Style.Margin.Horizontal(), b.Style.Margin.Vertical()
 	outerWidth, outerHeight := c.MaxWidth, c.MaxHeight
-	if b.Style.Width > 0 && (outerWidth <= 0 || b.Style.Width < outerWidth) {
-		outerWidth = b.Style.Width
+	if b.Style.Width > 0 && (outerWidth <= 0 || b.Style.Width+marginWidth < outerWidth) {
+		outerWidth = b.Style.Width + marginWidth
 	}
-	if b.Style.Height > 0 && (outerHeight <= 0 || b.Style.Height < outerHeight) {
-		outerHeight = b.Style.Height
+	if b.Style.Height > 0 && (outerHeight <= 0 || b.Style.Height+marginHeight < outerHeight) {
+		outerHeight = b.Style.Height + marginHeight
 	}
 	inner := Constraints{MaxWidth: outerWidth, MaxHeight: outerHeight, Env: c.Env}
 	if outerWidth > 0 {
-		inner.MaxWidth = max(outerWidth-chromeWidth, 1)
+		inner.MaxWidth = max(outerWidth-marginWidth-chromeWidth, 1)
 	}
 	if outerHeight > 0 {
-		inner.MaxHeight = max(outerHeight-chromeHeight, 1)
+		inner.MaxHeight = max(outerHeight-marginHeight-chromeHeight, 1)
 	}
 	var width, height int
 	for i, child := range b.Children {
@@ -80,12 +81,12 @@ func (b Box) Measure(c Constraints) Size {
 		height += size.Height
 		width = max(width, size.Width)
 	}
-	size := Size{Width: width + chromeWidth, Height: height + chromeHeight}
+	size := Size{Width: width + chromeWidth + marginWidth, Height: height + chromeHeight + marginHeight}
 	if b.Style.Width > 0 {
-		size.Width = b.Style.Width
+		size.Width = b.Style.Width + marginWidth
 	}
 	if b.Style.Height > 0 {
-		size.Height = b.Style.Height
+		size.Height = b.Style.Height + marginHeight
 	}
 	if c.MaxWidth > 0 {
 		size.Width = min(size.Width, c.MaxWidth)
@@ -102,19 +103,42 @@ func (b Box) Paint(p *Painter) {
 	if p.clip.Empty() || size.Width <= 0 || size.Height <= 0 {
 		return
 	}
+	margin := b.Style.Margin
+	area := Rect{
+		X:      margin.Left,
+		Y:      margin.Top,
+		Width:  size.Width - margin.Horizontal(),
+		Height: size.Height - margin.Vertical(),
+	}
+	if area.Width <= 0 || area.Height <= 0 {
+		return
+	}
 	if !b.Style.fillAppearance().IsDefault() {
-		p.Fill(Rect{Width: size.Width, Height: size.Height}, ' ', b.Style.fillAppearance())
+		p.Fill(area, ' ', b.Style.fillAppearance())
+	}
+	// A background fills every cell the box does not color itself, so the border
+	// and any descendant that leaves its background unset sit on the box color
+	// instead of holes in it. A background a cell sets, or an overlay a parent
+	// installed, wins.
+	if b.Style.Background != style.Default {
+		overlay := p.Overlay()
+		if overlay.Bg == style.Default {
+			previous := overlay
+			overlay.Bg = b.Style.Background
+			p.SetOverlay(overlay)
+			defer p.SetOverlay(previous)
+		}
 	}
 	padding := b.Style.Padding
 	inner := Rect{
-		X:      padding.Left,
-		Y:      padding.Top,
-		Width:  size.Width - padding.Horizontal(),
-		Height: size.Height - padding.Vertical(),
+		X:      area.X + padding.Left,
+		Y:      area.Y + padding.Top,
+		Width:  area.Width - padding.Horizontal(),
+		Height: area.Height - padding.Vertical(),
 	}
 	top, bottom, left, right := borderSides(b.Style.Border)
 	if top || bottom || left || right {
-		drawBorder(p, size, b.Style.Border, b.Style.borderAppearance())
+		drawBorder(p, area, b.Style.Border, b.Style.borderAppearance())
 	}
 	if left {
 		inner.X++
@@ -283,62 +307,54 @@ func alignCross(align BoxAlign, size, available int) (offset, extent int) {
 	}
 }
 
-// frameRunes are the cells a single line frame is drawn with.
-var frameRunes = struct {
-	topLeft     rune
-	topRight    rune
-	bottomLeft  rune
-	bottomRight rune
-	horizontal  rune
-	vertical    rune
-}{'┌', '┐', '└', '┘', '─', '│'}
-
-// drawBorder frames a rect of the given size, in the painter's coordinates. A
-// side the border does not select keeps its cells for the box content.
-func drawBorder(p *Painter, size Size, border BorderStyle, st style.Style) {
+// drawBorder frames area, in the painter's coordinates. A side the border does
+// not select keeps its cells for the box content.
+func drawBorder(p *Painter, area Rect, border BorderStyle, st style.Style) {
 	top, bottom, left, right := borderSides(border)
-	if size.Width <= 0 || size.Height <= 0 {
+	if area.Width <= 0 || area.Height <= 0 {
 		return
 	}
-	lastX, lastY := size.Width-1, size.Height-1
+	glyphs := border.glyphs()
+	firstX, firstY := area.X, area.Y
+	lastX, lastY := firstX+area.Width-1, firstY+area.Height-1
 	if top {
-		for x := 0; x <= lastX; x++ {
-			cell := frameRunes.horizontal
+		for x := firstX; x <= lastX; x++ {
+			cell := glyphs.horizontal
 			switch {
-			case x == 0 && left:
-				cell = frameRunes.topLeft
+			case x == firstX && left:
+				cell = glyphs.topLeft
 			case x == lastX && right:
-				cell = frameRunes.topRight
+				cell = glyphs.topRight
 			}
-			p.Set(x, 0, cell, st)
+			p.Set(x, firstY, cell, st)
 		}
 	}
 	if bottom {
-		for x := 0; x <= lastX; x++ {
-			cell := frameRunes.horizontal
+		for x := firstX; x <= lastX; x++ {
+			cell := glyphs.horizontal
 			switch {
-			case x == 0 && left:
-				cell = frameRunes.bottomLeft
+			case x == firstX && left:
+				cell = glyphs.bottomLeft
 			case x == lastX && right:
-				cell = frameRunes.bottomRight
+				cell = glyphs.bottomRight
 			}
 			p.Set(x, lastY, cell, st)
 		}
 	}
 	if left {
-		for y := 0; y <= lastY; y++ {
-			if (y == 0 && top) || (y == lastY && bottom) {
+		for y := firstY; y <= lastY; y++ {
+			if (y == firstY && top) || (y == lastY && bottom) {
 				continue
 			}
-			p.Set(0, y, frameRunes.vertical, st)
+			p.Set(firstX, y, glyphs.vertical, st)
 		}
 	}
 	if right {
-		for y := 0; y <= lastY; y++ {
-			if (y == 0 && top) || (y == lastY && bottom) {
+		for y := firstY; y <= lastY; y++ {
+			if (y == firstY && top) || (y == lastY && bottom) {
 				continue
 			}
-			p.Set(lastX, y, frameRunes.vertical, st)
+			p.Set(lastX, y, glyphs.vertical, st)
 		}
 	}
 }

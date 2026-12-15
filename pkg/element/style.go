@@ -120,11 +120,22 @@ func (p StylePadding) Vertical() int {
 	return p.Top + p.Bottom
 }
 
+// borderGlyphs holds the six cells a line frame is drawn with.
+type borderGlyphs struct {
+	topLeft, topRight, bottomLeft, bottomRight, horizontal, vertical rune
+}
+
+// lightBorderGlyphs is the default single line frame.
+var lightBorderGlyphs = borderGlyphs{'┌', '┐', '└', '┘', '─', '│'}
+
 // BorderStyle is the frame a Box draws around its children. The implementations
-// are BorderOutline and BorderNone; a nil BorderStyle draws nothing.
+// are BorderOutline, BorderNone, and BorderStyleCustom; a nil BorderStyle draws
+// nothing.
 type BorderStyle interface {
 	// sides reports which sides the border draws.
 	sides() (top, bottom, left, right bool)
+	// glyphs reports the cells the border draws with.
+	glyphs() borderGlyphs
 	// border keeps the set of implementations closed to this package.
 	border()
 }
@@ -135,6 +146,8 @@ type BorderNone struct{}
 func (BorderNone) sides() (top, bottom, left, right bool) {
 	return false, false, false, false
 }
+
+func (BorderNone) glyphs() borderGlyphs { return borderGlyphs{} }
 
 func (BorderNone) border() {}
 
@@ -160,7 +173,54 @@ func (b BorderOutline) sides() (top, bottom, left, right bool) {
 	return b.Top, b.Bottom, b.Left, b.Right
 }
 
+func (BorderOutline) glyphs() borderGlyphs { return lightBorderGlyphs }
+
 func (BorderOutline) border() {}
+
+// BorderStyleCustom draws a frame with caller-chosen glyphs, for a rounded,
+// double, heavy, or ASCII frame. A zero rune falls back to the light line
+// glyph, so setting only the corners draws a rounded frame over single lines.
+// Like BorderOutline, no side set means all four sides.
+type BorderStyleCustom struct {
+	// Top draws the top side.
+	Top bool
+	// Bottom draws the bottom side.
+	Bottom bool
+	// Left draws the left side.
+	Left bool
+	// Right draws the right side.
+	Right bool
+	// TopLeft, TopRight, BottomLeft, and BottomRight are the corner glyphs.
+	TopLeft, TopRight, BottomLeft, BottomRight rune
+	// Horizontal and Vertical are the side glyphs.
+	Horizontal, Vertical rune
+}
+
+func (b BorderStyleCustom) sides() (top, bottom, left, right bool) {
+	if !b.Top && !b.Bottom && !b.Left && !b.Right {
+		return true, true, true, true
+	}
+	return b.Top, b.Bottom, b.Left, b.Right
+}
+
+func (b BorderStyleCustom) glyphs() borderGlyphs {
+	pick := func(r, fallback rune) rune {
+		if r == 0 {
+			return fallback
+		}
+		return r
+	}
+	return borderGlyphs{
+		topLeft:     pick(b.TopLeft, lightBorderGlyphs.topLeft),
+		topRight:    pick(b.TopRight, lightBorderGlyphs.topRight),
+		bottomLeft:  pick(b.BottomLeft, lightBorderGlyphs.bottomLeft),
+		bottomRight: pick(b.BottomRight, lightBorderGlyphs.bottomRight),
+		horizontal:  pick(b.Horizontal, lightBorderGlyphs.horizontal),
+		vertical:    pick(b.Vertical, lightBorderGlyphs.vertical),
+	}
+}
+
+func (BorderStyleCustom) border() {}
 
 // borderSides reports the sides a border draws, treating no border as no sides.
 func borderSides(border BorderStyle) (top, bottom, left, right bool) {
@@ -209,6 +269,10 @@ type BoxStyle struct {
 	Alignment Alignment
 	// Padding is the space between the border and the children.
 	Padding StylePadding
+	// Margin is the space reserved around the box, outside its border and
+	// background. The cells a margin covers belong to the parent, so a parent
+	// background shows through and the margin is transparent when there is none.
+	Margin StylePadding
 	// Border is the frame drawn around the box.
 	Border BorderStyle
 	// Color colors the border.
