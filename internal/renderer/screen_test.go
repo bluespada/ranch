@@ -202,3 +202,25 @@ func TestWriterCellUpdates(t *testing.T) {
 		}
 	})
 }
+
+func TestWriterEraseResetsStyle(t *testing.T) {
+	t.Run("should_reset_the_style_before_erasing_the_rest_of_the_row", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(5, 1)
+		for i, r := range "hello" {
+			previous.Set(i, 0, r, style.Style{})
+		}
+		next := renderer.NewBuffer(5, 1)
+		link := style.Style{Fg: style.Blue, Attrs: style.Underline}
+		next.Set(0, 0, 'h', link)
+		next.Set(1, 0, 'i', link)
+
+		if err := writer.Write(previous, next); err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		if !strings.Contains(out.String(), "\x1b[0m\x1b[K") {
+			t.Fatalf("output = %q, want the style reset before the erase", out.String())
+		}
+	})
+}

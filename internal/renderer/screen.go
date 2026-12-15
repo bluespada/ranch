@@ -192,6 +192,7 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 				return err
 			}
 		}
+		w.resetStyleIfNeeded()
 		w.frame = append(w.frame, eraseLine...)
 	}
 	return w.endFrame()
@@ -213,6 +214,7 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 		}
 	}
 	if erase {
+		w.resetStyleIfNeeded()
 		w.frame = append(w.frame, eraseLine...)
 	}
 	return nil
