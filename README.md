@@ -4,7 +4,7 @@ ranch is a cell-buffer terminal UI library for Go. An application returns a tree
 
 A word swap shows the difference. When `"I love Go"` becomes `"I love Rust"`, the inline frame sends `\r\x1b[7CRust\r`. That is a carriage return, a move seven cells right, the new word, and a return to the frame's first column. The cells holding `"I love "` are never written again.
 
-The repository includes four runnable examples under `example/`.
+The repository includes one runnable example under `example/`.
 
 ## Install
 
@@ -192,15 +192,49 @@ Implement `KeyReleaser` for key releases. Those events use the Kitty keyboard pr
 
 ### Clicks, mouse, and selection
 
-`Box` and `Text` both have an `OnClick func()` field. Clicks arrive only when `Options.Mouse` is true. A click fires on pointer release when the pointer has not moved to another cell since the press. Hit testing uses painted cells, not layout rects, so the blank tail of a text row and transparent padding are not click targets. A click bubbles to a parent when the deepest painted node has no handler, and a child handler stops the bubble.
+`Box`, `Text`, and `Input` all have an `OnClick func()` field. Clicks arrive only when `Options.Mouse` is true. A click fires on pointer release when the pointer has not moved to another cell since the press. Hit testing uses painted cells, not layout rects, so the blank tail of a text row and transparent padding are not click targets. A click bubbles to a parent when the deepest painted node has no handler, and a child handler stops the bubble.
 
 Mouse support is off by default. With `Options.Mouse` false, ranch writes no mouse reporting sequences and terminal text selection keeps working.
 
-With `Options.Mouse` true, the terminal reports pointer events to the application, which also takes the mouse from terminal-native selection. Dragging selects text inside the frame and highlights it with reverse video. `Options.CopyOnSelect` copies the selection when the drag ends and is off by default. `Runtime.SelectedText` returns the selected text. `Runtime.CopySelection` writes it through OSC 52 and, when one is installed, pipes it to a platform clipboard program (`pbcopy`, `clip`, `wl-copy`, `xclip`, or `xsel`) on a background goroutine.
+With `Options.Mouse` true, the terminal reports pointer events to the application, which also takes the mouse from terminal-native selection. Dragging selects text inside the frame and highlights it with reverse video.
+
+`Box` and `Text` both have an `OnSelect func(text string)` field. When a drag ends, the element under the press receives the full selected text. If that element has no handler, the selection bubbles to a parent. ranch never copies a selection by itself. An application that wants copy-on-select calls `Runtime.CopySelection` from its handler. `Runtime.SelectedText` returns the selected text for any other use.
+
+`Runtime.CopySelection` writes the selection through OSC 52 and, when one is installed, pipes it to a platform clipboard program (`pbcopy`, `clip`, `wl-copy`, `xclip`, or `xsel`) on a background goroutine.
+
+### Text inputs
+
+`ranch.Input` is a controlled one-line field. Its `OnClick` handler also needs `Options.Mouse` true, while `Tab` and application keybinds can set `Focused` without the mouse.
+
+```go
+ranch.Input{
+	Style: ranch.InputStyle{
+		Color:       ranch.ColorWhite,
+		Background:  ranch.ColorHex("#1E232C"),
+		Placeholder: ranch.ColorBrightBlack,
+		Cursor:      ranch.ColorBrightCyan,
+	},
+	Value:       app.State.Draft,
+	Placeholder: "new task",
+	Focused:     app.State.Editing,
+	OnChange: func(value string) {
+		app.State.Update(func() { app.State.Draft = value })
+	},
+	OnClick: func() {
+		app.State.Update(func() { app.State.Editing = true })
+	},
+}
+```
+
+`Value` stays owned by the application. A key edit calls `OnChange` with the whole new value. The application owns `Focused`, so it decides when the field receives keys. The first focused input in the tree reads printable keys and `Backspace` before application keybinds and quit keys. Control combinations, `Enter`, and `Tab` still reach the application or the engine.
+
+`NumberInput` accepts only ASCII digits. `ObscureText` masks every value rune with `ObscureLabel`, which defaults to `"*"`.
+
+The current editor appends and backspaces at the end of the value. Arrow-key cursor movement is not implemented yet.
 
 ## Layout and styling
 
-Build a tree from `ranch.Box` and `ranch.Text`.
+Build a tree from `ranch.Box`, `ranch.Text`, and `ranch.Input`.
 
 ```go
 ranch.Box{
@@ -230,9 +264,9 @@ ranch.Box{
 
 Colors include `ranch.ColorDefault`, the 16 ANSI constants such as `ranch.ColorBrightCyan`, `ranch.Palette(0..255)`, `ranch.RGB(r, g, b)`, `ranch.Hex(0xRRGGBB)`, and `ranch.ColorHex("#RRGGBB")`.
 
-Inside `Render`, `ranch.TerminalSize()` returns the terminal width and height. Use it to change the tree for the current window, as `example/render` does when it shows or hides rows. `ranch.ElementSize()` reports the root frame box during `Render`.
+Inside `Render`, `ranch.TerminalSize()` returns the terminal width and height. Use it to change the tree for the current window, as the example does when it shortens the hint on a narrow window. `ranch.ElementSize()` reports the root frame box during `Render`.
 
-Custom elements implement `ranch.Element`. Provide `Measure(ranch.Constraints) ranch.Size` to report the space the node wants without drawing, and `Paint(*ranch.Painter)` to write cells through the painter. `example/loops-chat-style` defines a `TextStream` element this way.
+Custom elements implement `ranch.Element`. Provide `Measure(ranch.Constraints) ranch.Size` to report the space the node wants without drawing, and `Paint(*ranch.Painter)` to write cells through the painter. The package documentation for [pkg/element](pkg/element) covers the interfaces.
 
 ## Scrolling
 
@@ -243,7 +277,7 @@ On the alternate screen the engine owns scrolling. A frame taller than the viewp
 - `Runtime.ScrollBy(rows)` moves the viewport from application code. Positive rows move toward older content.
 - Rows that arrive while the user is scrolled back increase the offset, so the view does not jump. Scrolling back to the tail reattaches the view to new rows.
 
-Terminals only send wheel events when mouse reporting is enabled, so an alternate-screen app needs `Options.Mouse` true for the wheel. The page keys and `Runtime.ScrollBy` work without it. `example/scroll` sets `Mouse: !inline` for this reason.
+Terminals only send wheel events when mouse reporting is enabled, so an alternate-screen app needs `Options.Mouse` true for the wheel. The page keys and `Runtime.ScrollBy` work without it.
 
 Inline drawing delegates scrolling to the terminal. `Runtime.ScrollBy` does nothing inline because the terminal already holds the rows above the frame in its scrollback.
 
@@ -256,18 +290,20 @@ Inline drawing delegates scrolling to the terminal. `Runtime.ScrollBy` does noth
 - `CtrlCExit` makes `Ctrl+C` a quit key. It is off by default.
 - `ClearOnExit` erases the visible inline block on exit so the shell prompt takes its place. It is off by default.
 - `Mouse` enables pointer reporting and app-owned selection. It is off by default.
-- `CopyOnSelect` copies a selection when a drag ends. It is off by default.
 - `WheelLines` sets a fixed wheel step when positive. Zero uses the accelerator.
 - `In` and `Out` are an `io.Reader` and `io.Writer` that replace `os.Stdin` and `os.Stdout`, which helps tests drive a runtime with pipes or a pty.
 
-## Examples
+## Example
 
-Run an example from the repository root.
+Run the demo from the repository root.
 
-- `go run ./example/text` swaps `"I love Go"` and `"I love Rust"` every two seconds and shows the cell diff on the wire. `--alt` uses the alternate screen and `--mouse` enables app-owned selection.
-- `go run ./example/render` shows responsive rows, an actor-fed counter, a clickable text handler, `Ctrl+T` keybinds, and the space bar. Flags are `--alt`, `--clear`, and `--mouse`.
-- `go run ./example/scroll` shows a 60-line list on the alternate screen, with wheel scrolling, page keys, and `j`/`k` bound to `Runtime.ScrollBy`. `--inline` switches to terminal-owned scrollback.
-- `go run ./example/loops-chat-style` streams a message every few ticks and keeps growing the conversation past the viewport, exercising inline append and alternate-screen scrolling. `--alt` draws on the alternate screen.
+```sh
+go run ./example/todos
+```
+
+It draws a task list with a controlled input and a session clock. `tab` focuses the input, typing updates the draft, and `enter` adds a task. Outside the input, `j`/`k` or the arrow keys move the cursor, `space` toggles a task, `d` or `delete` removes the selected task, and `q` quits. `--mouse` enables clicking a row and dragging to copy through `OnSelect`. `--alt` draws on the alternate screen instead of inline.
+
+The source is [example/todos/main.go](example/todos/main.go).
 
 ## Development
 
@@ -279,7 +315,7 @@ go vet ./...
 gofmt -l .
 ```
 
-The examples are the fastest way to inspect terminal behavior. `example/text` and `example/render` both have `--alt` and `--mouse` flags for comparing screen modes and input paths.
+The example has `--alt` and `--mouse` flags for comparing screen modes and input paths.
 
 ## License
 
