@@ -1,6 +1,10 @@
 package element
 
-import "github.com/bluespada/ranch/pkg/style"
+import (
+	"unicode/utf8"
+
+	"github.com/bluespada/ranch/pkg/style"
+)
 
 // Painter draws into a Frame, clipped to the rect one element owns, and records
 // the geometry of every child painted through it.
@@ -90,11 +94,18 @@ func (p *Painter) Set(x, y int, r rune, st style.Style) {
 	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
 		return
 	}
+	p.setWidth(x, y, r, runeWidth(r), st)
+}
+
+func (p *Painter) setWidth(x, y int, r rune, width int, st style.Style) {
+	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
+		return
+	}
 	p.frame.Set(p.rect.X+x, p.rect.Y+y, r, st)
 	cell := Rect{
 		X:      p.rect.X + x,
 		Y:      p.rect.Y + y,
-		Width:  min(max(RuneWidth(r), 1), p.rect.Width-x),
+		Width:  min(max(width, 1), p.rect.Width-x),
 		Height: 1,
 	}
 	p.ink = p.ink.Union(cell)
@@ -103,13 +114,30 @@ func (p *Painter) Set(x, y int, r rune, st style.Style) {
 // Text writes s starting at x, y and advances by the display width of each rune.
 // A wide rune that does not fit before the right edge is dropped whole.
 func (p *Painter) Text(x, y int, s string, st style.Style) {
-	for _, r := range s {
-		width := RuneWidth(r)
+	if y < 0 || y >= p.rect.Height || x >= p.rect.Width {
+		return
+	}
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			i++
+			if c < 0x20 || c == 0x7F {
+				continue
+			}
+			if x >= 0 && x+1 <= p.rect.Width {
+				p.setWidth(x, y, rune(c), 1, st)
+			}
+			x++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		width := runeWidth(r)
 		if width == 0 {
 			continue
 		}
 		if x >= 0 && x+width <= p.rect.Width {
-			p.Set(x, y, r, st)
+			p.setWidth(x, y, r, width, st)
 		}
 		x += width
 	}
@@ -117,9 +145,14 @@ func (p *Painter) Text(x, y int, s string, st style.Style) {
 
 // Fill writes ch into every cell of r, in this painter's coordinates.
 func (p *Painter) Fill(r Rect, ch rune, st style.Style) {
+	r = r.Intersect(Rect{Width: p.rect.Width, Height: p.rect.Height})
+	if r.Empty() {
+		return
+	}
+	width := runeWidth(ch)
 	for y := r.Y; y < r.Y+r.Height; y++ {
 		for x := r.X; x < r.X+r.Width; x++ {
-			p.Set(x, y, ch, st)
+			p.setWidth(x, y, ch, width, st)
 		}
 	}
 }

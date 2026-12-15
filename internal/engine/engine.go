@@ -1,6 +1,6 @@
-// Package engine runs the frame loop of a ranch application: it asks the
-// application for an element tree, paints it into a cell buffer, and sends only
-// the cells that changed to the terminal.
+// Package engine, nicknamed the sheep renderer, runs the frame loop of a ranch
+// application: it asks the application for an element tree, paints it into a
+// cell buffer, and sends only the cells that changed to the terminal.
 package engine
 
 import (

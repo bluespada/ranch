@@ -64,4 +64,28 @@ func TestRuneWidth(t *testing.T) {
 			t.Fatalf("RuneWidth(%q) = %d, want 0", '\u0301', got)
 		}
 	})
+
+	t.Run("should_report_one_cell_when_rune_is_box_drawing", func(t *testing.T) {
+		got := element.RuneWidth('─')
+
+		if got != 1 {
+			t.Fatalf("RuneWidth(%q) = %d, want 1", '─', got)
+		}
+	})
+
+	t.Run("should_report_zero_cells_when_combining_mark_shares_wide_block", func(t *testing.T) {
+		for _, r := range []rune{'\u302a', '\u3099'} {
+			if got := element.RuneWidth(r); got != 0 {
+				t.Fatalf("RuneWidth(%q) = %d, want 0", r, got)
+			}
+		}
+	})
+
+	t.Run("should_report_zero_cells_when_rune_is_a_format_control", func(t *testing.T) {
+		got := element.RuneWidth('\u200b')
+
+		if got != 0 {
+			t.Fatalf("RuneWidth(%q) = %d, want 0", '\u200b', got)
+		}
+	})
 }

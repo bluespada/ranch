@@ -10,7 +10,8 @@ type Span struct {
 	Cells []Cell
 }
 
-// Diff reports the spans that turn previous into next.
+// Diff reports the spans that turn previous into next, the cell differ
+// rendering step the sheep renderer is named for.
 //
 // A size change cannot be diffed cell by cell, so every row of next is reported
 // and the terminal repaints the whole frame.

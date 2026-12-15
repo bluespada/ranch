@@ -69,4 +69,22 @@ func TestWrapText(t *testing.T) {
 			t.Fatalf("WrapText(%q, 0) = %q, want %q", "hello world", got, want)
 		}
 	})
+
+	t.Run("should_collapse_spaces_when_wrapping_ascii", func(t *testing.T) {
+		got := element.WrapText("  hello   world  ", 7)
+
+		want := []string{"hello", "world"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("WrapText(%q, 7) = %q, want %q", "  hello   world  ", got, want)
+		}
+	})
+
+	t.Run("should_treat_tabs_as_spaces_when_wrapping", func(t *testing.T) {
+		got := element.WrapText("a\tb", 8)
+
+		want := []string{"a b"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("WrapText(%q, 8) = %q, want %q", "a\tb", got, want)
+		}
+	})
 }

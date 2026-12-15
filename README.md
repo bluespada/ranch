@@ -1,6 +1,6 @@
 # ranch
 
-ranch is a cell-buffer terminal UI library for Go. An application returns a tree of boxes and text on every frame. ranch measures the tree, paints it into a cell buffer, and compares that buffer with the previous frame. Only cells whose character or style changed reach the terminal.
+ranch is a cell-buffer terminal UI library for Go. An application returns a tree of boxes and text on every frame. ranch measures the tree, paints it into a cell buffer, and compares that buffer with the previous frame. Only cells whose character or style changed reach the terminal. Under the hood, ranch uses the sheep render engine (cell differ rendering).
 
 A word swap shows the difference. When `"I love Go"` becomes `"I love Rust"`, the inline frame sends `\r\x1b[7CRust\r`. That is a carriage return, a move seven cells right, the new word, and a return to the frame's first column. The cells holding `"I love "` are never written again.
 
@@ -130,7 +130,7 @@ A terminal resize re-runs layout at the new size. An inline width change clears 
 
 `Runtime.Render` accepts a `Component`, a static `Element`, or a `func() ranch.Element`. A `Component` is any type with a `Render() ranch.Element` method. The method runs for every frame and builds the tree from current state.
 
-The engine keeps two buffers of the full logical frame, which can be taller than the viewport. The screen shows a window into those buffers.
+The sheep render engine keeps two buffers of the full logical frame, which can be taller than the viewport. The screen shows a window into those buffers.
 
 State reads inside `Render` use `ranch.UseState(&field)`. The hook records which state the frame read. Frame skipping from recorded reads is not enabled yet. Without a bound `State`, `Render` runs on every frame tick. With a bound `State`, ticker ticks skip drawing, and input, resize, and bound state updates trigger frames.
 

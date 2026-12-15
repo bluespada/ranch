@@ -1,8 +1,9 @@
 package renderer
 
 import (
-	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/bluespada/ranch/pkg/style"
@@ -46,17 +47,51 @@ func (w *Writer) Write(previous, next *Buffer) error {
 // offset is how many rows of the buffer the terminal has already scrolled away, so a
 // frame that holds the whole content writes only the part that is on screen.
 func (w *Writer) WriteWindow(previous, next *Buffer, offset int) error {
-	spans := Diff(previous, next)
 	w.row = -1
 	written := 0
-	for _, span := range spans {
-		if span.Y < offset {
-			continue
+	if previous.Size() != next.Size() {
+		for y := max(offset, 0); y < next.height; y++ {
+			start := y * next.width
+			span := Span{Y: y, Cells: next.cells[start : start+next.width]}
+			if err := w.writeSpan(previous, next, span, offset); err != nil {
+				return err
+			}
+			written++
 		}
-		if err := w.writeSpan(previous, next, span, offset); err != nil {
-			return err
+	} else {
+		for y := max(offset, 0); y < next.height; y++ {
+			start := y * next.width
+			end := start + next.width
+			previousRow := previous.cells[start:end]
+			nextRow := next.cells[start:end]
+			if slices.Equal(previousRow, nextRow) {
+				continue
+			}
+			first, last := -1, -1
+			for x := range nextRow {
+				if previousRow[x] == nextRow[x] {
+					continue
+				}
+				if first < 0 {
+					first = x
+				}
+				last = x
+			}
+			if first < 0 {
+				continue
+			}
+			if nextRow[first].Wide && first > 0 {
+				first--
+			}
+			if nextRow[last].Wide && last < next.width-1 {
+				last++
+			}
+			span := Span{Y: y, X: first, Cells: nextRow[first : last+1]}
+			if err := w.writeSpan(previous, next, span, offset); err != nil {
+				return err
+			}
+			written++
 		}
-		written++
 	}
 	if written == 0 {
 		return w.endFrame()
@@ -97,7 +132,9 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 	if err := w.endFrame(); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w.out, "\x1b[%d;1H", max(park, 0)+1)
+	var buf [24]byte
+	sequence := appendPosition(buf[:0], max(park, 0))
+	_, err := w.out.Write(sequence)
 	return err
 }
 
@@ -106,8 +143,10 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 // of it. It repaints a window that moved inside the frame, where the cells of the screen
 // change although the buffer did not.
 func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
+	var buf [24]byte
 	for i := 0; i < rows; i++ {
-		if _, err := fmt.Fprintf(w.out, "\x1b[%d;1H", i+1); err != nil {
+		sequence := appendPosition(buf[:0], i)
+		if _, err := w.out.Write(sequence); err != nil {
 			return err
 		}
 		for x, extent := 0, next.RowExtent(from+i); x < extent; x++ {
@@ -157,33 +196,44 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 
 // move puts the cursor on the first cell of a span, at screen row and column.
 func (w *Writer) move(row, x int) error {
+	var buf [32]byte
+	sequence := buf[:0]
 	if !w.inline {
-		_, err := fmt.Fprintf(w.out, "\x1b[%d;%dH", row+1, x+1)
+		sequence = append(sequence, 0x1b, '[')
+		sequence = strconv.AppendInt(sequence, int64(row+1), 10)
+		sequence = append(sequence, ';')
+		sequence = strconv.AppendInt(sequence, int64(x+1), 10)
+		sequence = append(sequence, 'H')
+		_, err := w.out.Write(sequence)
 		return err
 	}
 	switch {
 	case w.row < 0 && row > 0:
-		if _, err := fmt.Fprintf(w.out, "\x1b[%dB", row); err != nil {
-			return err
-		}
+		sequence = appendCSI(sequence, row, 'B')
 	case w.row >= 0 && row > w.row:
-		if _, err := fmt.Fprintf(w.out, "\x1b[%dB", row-w.row); err != nil {
-			return err
-		}
+		sequence = appendCSI(sequence, row-w.row, 'B')
 	case w.row >= 0 && row < w.row:
-		if _, err := fmt.Fprintf(w.out, "\x1b[%dA", w.row-row); err != nil {
-			return err
-		}
+		sequence = appendCSI(sequence, w.row-row, 'A')
 	}
 	w.row = row
-	if _, err := io.WriteString(w.out, "\r"); err != nil {
-		return err
-	}
+	sequence = append(sequence, '\r')
 	if x > 0 {
-		_, err := fmt.Fprintf(w.out, "\x1b[%dC", x)
-		return err
+		sequence = appendCSI(sequence, x, 'C')
 	}
-	return nil
+	_, err := w.out.Write(sequence)
+	return err
+}
+
+func appendCSI(dst []byte, n int, code byte) []byte {
+	dst = append(dst, 0x1b, '[')
+	dst = strconv.AppendInt(dst, int64(n), 10)
+	return append(dst, code)
+}
+
+func appendPosition(dst []byte, row int) []byte {
+	dst = append(dst, 0x1b, '[')
+	dst = strconv.AppendInt(dst, int64(row+1), 10)
+	return append(dst, ';', '1', 'H')
 }
 
 // writeCell appends one cell, emitting the style sequence it needs first.
@@ -201,6 +251,10 @@ func (w *Writer) writeCell(cell Cell) error {
 			return err
 		}
 	}
+	if uint32(cell.Rune) < utf8.RuneSelf {
+		w.scratch = append(w.scratch, byte(cell.Rune))
+		return nil
+	}
 	w.scratch = utf8.AppendRune(w.scratch, cell.Rune)
 	return nil
 }
@@ -208,12 +262,13 @@ func (w *Writer) writeCell(cell Cell) error {
 // returnToFirstRow places the cursor on the first row of an inline frame so the
 // next frame starts from the same place.
 func (w *Writer) returnToFirstRow() error {
+	var buf [20]byte
+	sequence := buf[:0]
 	if w.row > 0 {
-		if _, err := fmt.Fprintf(w.out, "\x1b[%dA", w.row); err != nil {
-			return err
-		}
+		sequence = appendCSI(sequence, w.row, 'A')
 	}
-	if _, err := io.WriteString(w.out, "\r"); err != nil {
+	sequence = append(sequence, '\r')
+	if _, err := w.out.Write(sequence); err != nil {
 		return err
 	}
 	w.row = 0
