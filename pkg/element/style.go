@@ -118,6 +118,19 @@ func (s BoxStyle) fillAppearance() style.Style {
 	return style.Style{Bg: s.Background}
 }
 
+// InputStyle is the appearance of an Input.
+type InputStyle struct {
+	// Color is the value foreground.
+	Color style.Color
+	// Background fills the whole input row.
+	Background style.Color
+	// Placeholder is the placeholder foreground.
+	Placeholder style.Color
+	// Cursor is the background of the cursor cell. Default reverses the cell
+	// instead.
+	Cursor style.Color
+}
+
 // TextStyle is the appearance of a Text.
 type TextStyle struct {
 	// Color is the foreground color.

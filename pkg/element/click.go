@@ -14,6 +14,10 @@ func (t Text) onClick() func() {
 	return t.OnClick
 }
 
+func (i Input) onClick() func() {
+	return i.OnClick
+}
+
 // ClickHandler reports the click handler of the element in n and whether it has one.
 func ClickHandler(n Node) (func(), bool) {
 	clickable, ok := n.Element.(Clickable)

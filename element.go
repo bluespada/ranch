@@ -23,6 +23,10 @@ type (
 	Text = element.Text
 	// TextStyle is the appearance of a Text.
 	TextStyle = element.TextStyle
+	// Input draws one line of editable text.
+	Input = element.Input
+	// InputStyle is the appearance of an Input.
+	InputStyle = element.InputStyle
 	// Flex is the axis a box stacks its children along.
 	Flex = element.Flex
 	// StylePadding is the space between a border and its children.

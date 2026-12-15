@@ -2,6 +2,7 @@ package engine
 
 import (
 	"time"
+	"unicode"
 
 	xinput "github.com/charmbracelet/x/input"
 
@@ -160,6 +161,9 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 			}
 			return false
 		}
+		if e.inputKey(value) {
+			return false
+		}
 		if hooks.KeyPress != nil && hooks.KeyPress(value) {
 			return false
 		}
@@ -220,6 +224,102 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.root.SelectAt(e.selection.Anchor, text)
 		}
 	}
+}
+
+// inputKey sends a key to the focused input and reports whether it handled the
+// key. A focused input takes printable keys before the application key handlers,
+// so typing q enters q instead of quitting.
+func (e *Engine) inputKey(key pkginput.Key) bool {
+	field, ok := focusedInput(e.root)
+	if !ok {
+		return false
+	}
+	value, handled, changed := editInput(field, key)
+	if !handled {
+		return false
+	}
+	if changed && field.OnChange != nil {
+		field.OnChange(value)
+	}
+	return true
+}
+
+// focusedInput reports the first focused input in the painted tree.
+func focusedInput(node element.Node) (element.Input, bool) {
+	switch field := node.Element.(type) {
+	case element.Input:
+		if field.Focused {
+			return field, true
+		}
+	case *element.Input:
+		if field != nil && field.Focused {
+			return *field, true
+		}
+	}
+	for _, child := range node.Children {
+		if field, ok := focusedInput(child); ok {
+			return field, true
+		}
+	}
+	return element.Input{}, false
+}
+
+// editInput applies one key to input and reports the new value, whether the key
+// was handled, and whether the value changed.
+func editInput(field element.Input, key pkginput.Key) (string, bool, bool) {
+	if key.Code == pkginput.KeyBackspace || key.Code == 0x08 {
+		runes := []rune(field.Value)
+		if len(runes) == 0 {
+			return field.Value, true, false
+		}
+		return string(runes[:len(runes)-1]), true, true
+	}
+	text, ok := printableKey(key)
+	if !ok {
+		return field.Value, false, false
+	}
+	if field.NumberInput && !digitsOnly(text) {
+		return field.Value, true, false
+	}
+	return field.Value + text, true, true
+}
+
+// printableKey reports the text a key inserts, and whether it is a text key at
+// all. Control combinations belong to the application and the engine quit keys.
+func printableKey(key pkginput.Key) (string, bool) {
+	if key.Mods&(pkginput.ModCtrl|pkginput.ModAlt|pkginput.ModSuper) != 0 {
+		return "", false
+	}
+	if key.Code >= pkginput.KeyUp {
+		return "", false
+	}
+	text := key.Text
+	if text == "" {
+		code := rune(key.Code)
+		if code < ' ' || code == 0x7f {
+			return "", false
+		}
+		text = string(code)
+	}
+	for _, r := range text {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return text, true
+}
+
+// digitsOnly reports whether text is one or more ASCII digits.
+func digitsOnly(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // SelectedText reports the text the current selection covers, and the empty string
