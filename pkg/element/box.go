@@ -14,9 +14,12 @@ type Box struct {
 	Children []Element
 	// Style is the layout and appearance of the box.
 	Style BoxStyle
-	// OnClick runs when the user clicks the box. Mouse input arrives with a
-	// later version of this API; until then the field only records the intent.
+	// OnClick runs when the user clicks the box.
 	OnClick func()
+	// OnSelect runs when a drag selection ends on this box. It receives the
+	// selected text, and the application decides whether to copy it, store it, or
+	// ignore it.
+	OnSelect func(text string)
 }
 
 // chrome reports the cells the box spends on its border and padding.

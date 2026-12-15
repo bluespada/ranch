@@ -6,9 +6,12 @@ type Text struct {
 	Child string
 	// Style is the appearance of the text.
 	Style TextStyle
-	// OnClick runs when the user clicks the text. Mouse input arrives with a
-	// later version of this API; until then the field only records the intent.
+	// OnClick runs when the user clicks the text.
 	OnClick func()
+	// OnSelect runs when a drag selection ends on this text. It receives the
+	// selected text, and the application decides whether to copy it, store it, or
+	// ignore it.
+	OnSelect func(text string)
 }
 
 // Measure implements Element. The width is the widest wrapped line and the

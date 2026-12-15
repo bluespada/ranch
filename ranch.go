@@ -54,9 +54,6 @@ type Options struct {
 	// pi's inline renderer never captures the mouse, and its alternate screen makes
 	// the same trade with an option.
 	Mouse bool
-	// CopyOnSelect copies a selection when the drag that made it ends. It is off by
-	// default, so a drag never writes the clipboard on its own.
-	CopyOnSelect bool
 	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. A terminal that accelerates wheel input itself always moves one row.
@@ -86,15 +83,14 @@ type Runtime struct {
 // Render or Close restores it.
 func New(opts Options) (*Runtime, error) {
 	prepared, err := engine.New(engine.Config{
-		Mode:         opts.ScreenMode,
-		MaxFPS:       opts.MaxFPS,
-		CtrlCExit:    opts.CtrlCExit,
-		ClearOnExit:  opts.ClearOnExit,
-		Mouse:        opts.Mouse,
-		CopyOnSelect: opts.CopyOnSelect,
-		WheelLines:   opts.WheelLines,
-		In:           opts.In,
-		Out:          opts.Out,
+		Mode:        opts.ScreenMode,
+		MaxFPS:      opts.MaxFPS,
+		CtrlCExit:   opts.CtrlCExit,
+		ClearOnExit: opts.ClearOnExit,
+		Mouse:       opts.Mouse,
+		WheelLines:  opts.WheelLines,
+		In:          opts.In,
+		Out:         opts.Out,
 	})
 	if err != nil {
 		return nil, err
@@ -152,8 +148,9 @@ func (r *Runtime) SelectedText() string {
 // CopySelection copies the selection to the clipboard. The text goes through OSC 52 and
 // through a platform clipboard program when one is installed, so it reaches the
 // clipboard through a terminal that refuses the sequence too. The program runs in the
-// background, so its failure is not reported. An application that binds its own copy key
-// calls this; CopyOnSelect calls it when a drag ends.
+// background, so its failure is not reported. An OnSelect handler calls this when the
+// application wants copy-on-select, and an application that binds its own copy key calls
+// it too.
 func (r *Runtime) CopySelection() error {
 	if r == nil || r.engine == nil {
 		return nil

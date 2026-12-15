@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bluespada/ranch/internal/clipboard"
 	"github.com/bluespada/ranch/internal/renderer"
 	"github.com/bluespada/ranch/internal/state"
 	"github.com/bluespada/ranch/pkg/element"
@@ -31,6 +30,14 @@ func selectionEngine(out *strings.Builder, config Config) *Engine {
 func textRoot(clicks *int) func(Frame) element.Element {
 	return func(Frame) element.Element {
 		return element.Text{Child: "hit", OnClick: func() { *clicks++ }}
+	}
+}
+
+// selectRoot draws "hit" at the top left corner and records the text passed to
+// OnSelect.
+func selectRoot(selected *string) func(Frame) element.Element {
+	return func(Frame) element.Element {
+		return element.Text{Child: "hit", OnSelect: func(text string) { *selected = text }}
 	}
 }
 
@@ -154,32 +161,71 @@ func TestMouseSelection(t *testing.T) {
 	})
 }
 
-func TestCopyOnSelect(t *testing.T) {
-	t.Run("should_copy_the_selection_when_the_drag_ends", func(t *testing.T) {
+func TestOnSelect(t *testing.T) {
+	t.Run("should_pass_the_selected_text_when_the_drag_ends", func(t *testing.T) {
 		var out strings.Builder
-		var clicks int
-		engine := selectionEngine(&out, Config{CopyOnSelect: true})
-		drawErr := engine.draw(textRoot(&clicks))
+		var selected string
+		engine := selectionEngine(&out, Config{})
+		drawErr := engine.draw(selectRoot(&selected))
 
 		engine.dispatch(press(0, 0), Hooks{})
 		engine.dispatch(motion(2, 0), Hooks{})
 		engine.dispatch(release(2, 0), Hooks{})
-		engine.term.Flush()
 
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
 		}
-		want := clipboard.OSC52("hit")
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("output = %q, want it to contain %q", out.String(), want)
+		if selected != "hit" {
+			t.Fatalf("selection = %q, want %q", selected, "hit")
 		}
 	})
 
-	t.Run("should_leave_the_clipboard_alone_when_copy_on_select_is_off", func(t *testing.T) {
+	t.Run("should_not_call_the_handler_when_the_press_ends_without_moving", func(t *testing.T) {
 		var out strings.Builder
-		var clicks int
+		var selected string
 		engine := selectionEngine(&out, Config{})
-		drawErr := engine.draw(textRoot(&clicks))
+		drawErr := engine.draw(selectRoot(&selected))
+
+		engine.dispatch(press(1, 0), Hooks{})
+		engine.dispatch(release(1, 0), Hooks{})
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if selected != "" {
+			t.Fatalf("selection = %q, want no call", selected)
+		}
+	})
+
+	t.Run("should_bubble_to_the_parent_when_the_child_has_no_handler", func(t *testing.T) {
+		var out strings.Builder
+		var selected string
+		engine := selectionEngine(&out, Config{})
+		drawErr := engine.draw(func(Frame) element.Element {
+			return element.Box{
+				Style:    element.BoxStyle{Background: style.Blue},
+				OnSelect: func(text string) { selected = text },
+				Children: []element.Element{element.Text{Child: "hit"}},
+			}
+		})
+
+		engine.dispatch(press(0, 0), Hooks{})
+		engine.dispatch(motion(2, 0), Hooks{})
+		engine.dispatch(release(2, 0), Hooks{})
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if selected != "hit" {
+			t.Fatalf("selection = %q, want %q", selected, "hit")
+		}
+	})
+
+	t.Run("should_not_write_the_clipboard_when_the_drag_ends", func(t *testing.T) {
+		var out strings.Builder
+		var selected string
+		engine := selectionEngine(&out, Config{})
+		drawErr := engine.draw(selectRoot(&selected))
 
 		engine.dispatch(press(0, 0), Hooks{})
 		engine.dispatch(motion(2, 0), Hooks{})

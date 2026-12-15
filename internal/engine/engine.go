@@ -97,9 +97,6 @@ type Config struct {
 	// terminal: while it is on, dragging over text selects it inside the application
 	// instead of in the terminal.
 	Mouse bool
-	// CopyOnSelect copies a selection when the drag that made it ends. It is off by
-	// default, so a drag never writes the clipboard on its own.
-	CopyOnSelect bool
 	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. Terminals that already accelerate wheel input themselves always move one row.

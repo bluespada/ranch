@@ -216,8 +216,8 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.root.ClickAt(point)
 			return
 		}
-		if e.config.CopyOnSelect {
-			_ = e.CopySelection()
+		if text := e.SelectedText(); text != "" {
+			e.root.SelectAt(e.selection.Anchor, text)
 		}
 	}
 }
