@@ -114,7 +114,7 @@ The store API returns errors at the call boundary:
 - `ErrNilStore` is returned by `Store.Update` on a nil receiver.
 - `ErrNilMutation` is returned by `Store.Update` when the mutation function is nil.
 
-`UseStore` is a render hook and returns no error. A failed lookup must not leave a half-built tree, so it returns the zero value instead. A wrong key or wrong type is a programming error.
+`UseStore` reads a value during `Render` and returns no error. A failed lookup must not leave a half-built tree, so it returns the zero value instead. A wrong key or wrong type is a programming error.
 
 ## Updates and applying
 

@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -44,6 +45,7 @@ type Container struct {
 type DockerState struct {
 	Containers []Container
 	Cursor     int
+	Scroll     int
 	Err        string
 	Message    string
 }
@@ -154,9 +156,12 @@ type App struct {
 	// does not have to read the store outside Render.
 	selectedID   string
 	selectedName string
-	// scroll is the first visible list row. Render adjusts it so the cursor
-	// stays on screen.
-	scroll int
+	// viewHeight is the height of the list viewport, refreshed during Render so
+	// the scroll handlers can clamp the offset.
+	viewHeight int
+	// scrollMotion is the animated scroll offset, written by UseMotion during
+	// Render.
+	scrollMotion float64
 	// listWidth is the width of the container list when the details panel is
 	// shown. Zero uses the default split, and dragging the divider updates it.
 	listWidth int
@@ -218,6 +223,37 @@ func (app *App) refresh() {
 		if state.Cursor >= len(containers) {
 			state.Cursor = len(containers) - 1
 		}
+		app.syncScroll(state)
+	})
+}
+
+// syncScroll clamps the scroll offset and moves it so the cursor row stays in
+// the table viewport. Row 0 is the table header, so the cursor is row cursor+1.
+func (app *App) syncScroll(state *DockerState) {
+	height := max(app.viewHeight, 1)
+	row := state.Cursor + 1
+	if row < state.Scroll {
+		state.Scroll = row
+	}
+	if row >= state.Scroll+height {
+		state.Scroll = row - height + 1
+	}
+	state.Scroll = clamp(state.Scroll, 0, max(len(state.Containers)+1-height, 0))
+}
+
+// scrollBy moves the scroll offset by delta rows, positive down, and keeps the
+// cursor inside the visible window.
+func (app *App) scrollBy(delta int) {
+	app.Store.Update(func(state *DockerState) {
+		height := max(app.viewHeight, 1)
+		state.Scroll = clamp(state.Scroll+delta, 0, max(len(state.Containers)+1-height, 0))
+		row := state.Cursor + 1
+		if row < state.Scroll {
+			state.Cursor = max(state.Scroll-1, 0)
+		}
+		if row >= state.Scroll+height {
+			state.Cursor = min(state.Scroll+height-2, len(state.Containers)-1)
+		}
 	})
 }
 
@@ -228,6 +264,7 @@ func (app *App) move(delta int) {
 			return
 		}
 		state.Cursor = (state.Cursor + delta + count) % count
+		app.syncScroll(state)
 	})
 }
 
@@ -235,6 +272,7 @@ func (app *App) selectIndex(index int) {
 	app.Store.Update(func(state *DockerState) {
 		if index >= 0 && index < len(state.Containers) {
 			state.Cursor = index
+			app.syncScroll(state)
 		}
 	})
 }
@@ -343,6 +381,7 @@ func (app *App) Render() ranch.Element {
 	width := max(window.Width, 1)
 	height := max(window.Height, 3)
 	bodyHeight := max(height-2, 1)
+	app.viewHeight = bodyHeight
 
 	app.selectedID = ""
 	app.selectedName = ""
@@ -411,7 +450,6 @@ func (app *App) Render() ranch.Element {
 	}
 	nameTextWidth := max(nameColWidth-2, 1)
 
-	visible := max(bodyHeight-1, 1)
 	cursor := state.Cursor
 	if cursor < 0 {
 		cursor = 0
@@ -419,36 +457,34 @@ func (app *App) Render() ranch.Element {
 	if cursor >= len(state.Containers) && len(state.Containers) > 0 {
 		cursor = len(state.Containers) - 1
 	}
-	if cursor < app.scroll {
-		app.scroll = cursor
+	// Row 0 is the table header, so the cursor is row cursor+1. The resolved
+	// offset keeps it inside the viewport without writing to the store during
+	// Render; key and wheel handlers keep state.Scroll in step the same way.
+	scroll := state.Scroll
+	row := cursor + 1
+	if row < scroll {
+		scroll = row
 	}
-	if cursor >= app.scroll+visible {
-		app.scroll = cursor - visible + 1
+	if row >= scroll+bodyHeight {
+		scroll = row - bodyHeight + 1
 	}
-	if limit := max(len(state.Containers)-visible, 0); app.scroll > limit {
-		app.scroll = limit
-	}
-	if app.scroll < 0 {
-		app.scroll = 0
-	}
+	scroll = clamp(scroll, 0, max(len(state.Containers)+1-bodyHeight, 0))
+	animated := ranch.UseMotion(&app.scrollMotion, float64(scroll), ranch.Transition{
+		Type:     ranch.TransitionTween,
+		Duration: 100 * time.Millisecond,
+		Ease:     ranch.EaseOut,
+	})
 
 	dimStyle := ranch.TextStyle{Dim: true}
-	end := min(app.scroll+visible, len(state.Containers))
-	var visibleRows []Container
-	if app.scroll < end {
-		visibleRows = state.Containers[app.scroll:end]
-	}
-
-	list := make([]ranch.Element, 0, bodyHeight)
-	listHeight := 1
+	var content ranch.Element
 	if len(state.Containers) == 0 {
 		message := "loading containers..."
 		if state.Err != "" {
 			message = "cannot reach the Docker socket"
 		}
-		list = append(list, ranch.Text{Style: dimStyle, Child: " " + fit(message, max(leftWidth-1, 0))})
+		content = ranch.Text{Style: dimStyle, Child: " " + fit(message, max(leftWidth-1, 0))}
 	} else {
-		table := ranch.Table[Container]{
+		content = ranch.Table[Container]{
 			Columns: []ranch.Column[Container]{
 				{
 					Title: "NAME",
@@ -487,24 +523,28 @@ func (app *App) Render() ranch.Element {
 					},
 				},
 			},
-			Rows:     visibleRows,
-			Selected: cursor - app.scroll,
-			OnSelect: func(index int) { app.selectIndex(app.scroll + index) },
+			Rows:     state.Containers,
+			Selected: cursor,
+			OnSelect: app.selectIndex,
 			Style: ranch.TableStyle{
 				HeaderColor:        ranch.ColorBrightBlack,
 				SelectedColor:      ranch.ColorBrightWhite,
 				SelectedBackground: cursorBackground,
 			},
 		}
-		list = append(list, table)
-		listHeight = 1 + len(visibleRows)
 	}
-	for i := listHeight; i < bodyHeight; i++ {
-		list = append(list, ranch.Text{Child: " "})
-	}
-
 	bodyChildren := []ranch.Element{
-		ranch.Box{Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol}, Children: list},
+		ranch.Box{
+			Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol, Width: leftWidth, Height: bodyHeight},
+			Children: []ranch.Element{
+				ranch.ScrollView{
+					Style:    ranch.ScrollStyle{Width: leftWidth, Height: bodyHeight},
+					Offset:   int(math.Round(animated)),
+					OnScroll: app.scrollBy,
+					Child:    content,
+				},
+			},
+		},
 	}
 	if showDetail {
 		rightWidth := max(width-leftWidth-3, 1)

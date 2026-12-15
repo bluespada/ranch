@@ -45,7 +45,7 @@ See [State and stores](state.md) for the mutation queue, store registration, and
 - `ScrollBy(rows int)` moves the alternate-screen viewport. Positive rows move toward older content and negative rows move toward the tail. Inline drawing ignores it because the terminal owns the scrollback.
 - `SelectedText() string` returns the current pointer selection text, or an empty string when nothing is selected. A selection needs `Options.Mouse` true. Dragging sets it while the button is held. Releasing sends the text to `OnSelect`, or bubbles it to a parent, and then clears the selection so the highlight disappears on the next frame. A click without a drag clears it too.
 
-## Hooks inside Render
+## Reading frame values
 
 These functions read values for the current frame:
 
@@ -55,7 +55,7 @@ These functions read values for the current frame:
 - `ranch.ElementSize()` returns the box this element was given. At the root it is the frame box, which is the whole viewport on the alternate screen and the content height inline.
 - `ranch.ParentSize()` returns the parent element's box. It is zero at the root.
 
-The three size hooks return zero outside `Render`. `UseState` still returns the field value outside `Render` and records nothing without an active frame. Reads from `UseState` and `UseStore` are recorded for a future frame-skipping pass, which is not enabled yet.
+The three size functions return zero outside `Render`. `UseState` still returns the field value outside `Render` and records nothing without an active frame. Reads from `UseState` and `UseStore` are recorded for a future frame-skipping pass, which is not enabled yet.
 
 ## Screen modes and resizing
 

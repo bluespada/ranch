@@ -80,8 +80,8 @@ func main() {
 
 Two runnable examples live under `example/`.
 
-- `go run ./example/todos` starts a task list with a text input and a clock.
-- `go run ./example/docker` starts a Docker container dashboard backed by a shared store.
+- `go run ./example/todos` starts a task list with a text input and a clock. The list sits in a height-bounded `ScrollView` that works inline and on the alternate screen, with the offset animated through `UseMotion`.
+- `go run ./example/docker` starts a Docker container dashboard backed by a shared store. Its container table scrolls inside a `ScrollView` and keeps the details panel fixed.
 
 ## Development
 

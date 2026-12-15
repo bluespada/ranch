@@ -2,6 +2,7 @@
 
 - [Runtime and options](runtime.md) covers screen modes, lifecycle, the frame loop, scrolling, and runtime methods.
 - [State and stores](state.md) covers component state, keyed stores, mutation queues, and wake scheduling.
+- [Motion](motion.md) covers animated values, transitions, and the engine frame scheduler.
 - [Input](input.md) covers keys, keybinds, pointer events, selection, and resizing.
 - [Custom elements](custom-elements.md) covers Element, Painter, geometry, and hit testing.
-- [Components](components/README.md) covers Box, Text, Input, Table, and the style and color types they share.
+- [Components](components/README.md) covers Box, Text, Input, Table, ScrollView, and the style and color types they share.

@@ -10,6 +10,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ type AppState struct {
 	Seconds int
 	Draft   string
 	Editing bool
+	Scroll  int
 }
 
 // App is the application component.
@@ -43,6 +45,12 @@ type App struct {
 	// the hint and enables clicks and selection.
 	Mouse bool
 	done  chan struct{}
+	// visible is the number of task rows that fit on screen, refreshed during
+	// Render so a key or wheel handler can clamp the scroll offset.
+	visible int
+	// scrollMotion is the animated scroll offset, written by UseMotion during
+	// Render.
+	scrollMotion float64
 }
 
 // NewApp returns the application with its initial task list.
@@ -90,7 +98,8 @@ func (app *App) ApplyStateUpdates() {
 	app.State.Apply()
 }
 
-// move moves the cursor, wrapping at both ends.
+// move moves the cursor, wrapping at both ends, and keeps it inside the scroll
+// window.
 func (app *App) move(delta int) {
 	app.State.Update(func() {
 		count := len(app.State.Tasks)
@@ -98,6 +107,35 @@ func (app *App) move(delta int) {
 			return
 		}
 		app.State.Cursor = (app.State.Cursor + delta + count) % count
+		app.syncScroll(&app.State)
+	})
+}
+
+// syncScroll clamps the scroll offset and moves it so the cursor stays visible.
+func (app *App) syncScroll(state *AppState) {
+	visible := max(app.visible, 1)
+	if state.Cursor < state.Scroll {
+		state.Scroll = state.Cursor
+	}
+	if state.Cursor >= state.Scroll+visible {
+		state.Scroll = state.Cursor - visible + 1
+	}
+	state.Scroll = min(max(state.Scroll, 0), max(len(state.Tasks)-visible, 0))
+}
+
+// scrollBy moves the scroll window by delta rows, positive down. It also keeps
+// the cursor inside the window.
+func (app *App) scrollBy(delta int) {
+	app.State.Update(func() {
+		visible := max(app.visible, 1)
+		state := &app.State
+		state.Scroll = min(max(state.Scroll+delta, 0), max(len(state.Tasks)-visible, 0))
+		if state.Cursor < state.Scroll {
+			state.Cursor = state.Scroll
+		}
+		if state.Cursor >= state.Scroll+visible {
+			state.Cursor = state.Scroll + visible - 1
+		}
 	})
 }
 
@@ -133,6 +171,7 @@ func (app *App) deleteCurrent() {
 		if app.State.Cursor >= len(app.State.Tasks) && app.State.Cursor > 0 {
 			app.State.Cursor--
 		}
+		app.syncScroll(&app.State)
 	})
 }
 
@@ -154,6 +193,7 @@ func (app *App) enter() {
 		app.State.Tasks = append(app.State.Tasks, Task{Label: label})
 		app.State.Cursor = len(app.State.Tasks) - 1
 		app.State.Draft = ""
+		app.syncScroll(&app.State)
 	})
 }
 
@@ -208,7 +248,24 @@ func (app *App) Render() ranch.Element {
 	seconds := ranch.UseState(&app.State.Seconds)
 	draft := ranch.UseState(&app.State.Draft)
 	editing := ranch.UseState(&app.State.Editing)
+	scroll := ranch.UseState(&app.State.Scroll)
 	window := ranch.TerminalSize()
+
+	// The frame has 4 rows of chrome (border and padding), header and input rows,
+	// one gap between each pair of children, and the hint when it is shown.
+	hintShown := window.Height >= 9
+	chrome := 8
+	if hintShown {
+		chrome = 10
+	}
+	visible := max(window.Height-chrome, 1)
+	app.visible = visible
+	viewHeight := min(max(len(tasks), 1), visible)
+	animated := ranch.UseMotion(&app.scrollMotion, float64(scroll), ranch.Transition{
+		Type:     ranch.TransitionTween,
+		Duration: 100 * time.Millisecond,
+		Ease:     ranch.EaseOut,
+	})
 
 	header := []ranch.Element{
 		ranch.Text{
@@ -265,12 +322,20 @@ func (app *App) Render() ranch.Element {
 			OnChange:    app.draftChanged,
 			OnClick:     app.focusDraft,
 		},
-		ranch.Box{
-			Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-			Children: rows,
+		ranch.ScrollView{
+			Style: ranch.ScrollStyle{
+				Height:     viewHeight,
+				ShrinkWrap: true,
+			},
+			Offset:   int(math.Round(animated)),
+			OnScroll: app.scrollBy,
+			Child: ranch.Box{
+				Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
+				Children: rows,
+			},
 		},
 	}
-	if window.Height >= 9 {
+	if hintShown {
 		hint := "i inserts, j/k move, space toggles, d deletes, q quits"
 		if editing {
 			hint = "enter adds, tab or esc leaves insert mode"
