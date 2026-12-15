@@ -161,7 +161,7 @@ func TestFocusedInput(t *testing.T) {
 		}
 	})
 
-	t.Run("should_leave_q_as_a_quit_key_when_the_input_is_not_focused", func(t *testing.T) {
+	t.Run("should_not_quit_on_q_when_the_input_is_not_focused", func(t *testing.T) {
 		var out strings.Builder
 		var changed string
 		engine := inputEngine(&out, Config{})
@@ -179,8 +179,8 @@ func TestFocusedInput(t *testing.T) {
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
 		}
-		if !quit {
-			t.Fatalf("dispatch(q) = no quit, want quit")
+		if quit {
+			t.Fatalf("dispatch(q) = quit, want no quit since q is not a default quit key")
 		}
 		if changed != "" {
 			t.Fatalf("changed value = %q, want no change", changed)

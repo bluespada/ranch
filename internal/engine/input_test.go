@@ -209,15 +209,15 @@ func TestMouseProtocol(t *testing.T) {
 }
 
 func TestQuitKey(t *testing.T) {
-	t.Run("should_stop_loop_when_key_is_q", func(t *testing.T) {
-		if !quitKey(input.Key{Code: input.KeyQ}, false) {
-			t.Fatalf("quitKey(q) = false, want true")
+	t.Run("should_not_stop_loop_when_key_is_q", func(t *testing.T) {
+		if quitKey(input.Key{Code: input.KeyQ}, true) {
+			t.Fatalf("quitKey(q) = true, want false")
 		}
 	})
 
-	t.Run("should_stop_loop_when_key_is_escape", func(t *testing.T) {
-		if !quitKey(input.Key{Code: input.KeyEsc}, false) {
-			t.Fatalf("quitKey(escape) = false, want true")
+	t.Run("should_not_stop_loop_when_key_is_escape", func(t *testing.T) {
+		if quitKey(input.Key{Code: input.KeyEsc}, true) {
+			t.Fatalf("quitKey(escape) = true, want false")
 		}
 	})
 
@@ -232,6 +232,12 @@ func TestQuitKey(t *testing.T) {
 		key := input.Key{Code: input.KeyC, Mods: input.ModCtrl}
 		if quitKey(key, false) {
 			t.Fatalf("quitKey(control-c, false) = true, want false")
+		}
+	})
+
+	t.Run("should_keep_loop_running_for_the_legacy_control_c_byte_when_disabled", func(t *testing.T) {
+		if quitKey(input.Key{Code: 0x03}, false) {
+			t.Fatalf("quitKey(0x03, false) = true, want false")
 		}
 	})
 

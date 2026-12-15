@@ -68,6 +68,15 @@ type Hooks struct {
 	Prepare func(Frame) bool
 }
 
+// RequestQuit asks the loop to stop after the current frame, the same way a
+// quit key does. It is safe to call from any goroutine.
+func (e *Engine) RequestQuit() {
+	if e == nil || e.state == nil {
+		return
+	}
+	e.state.RequestQuit()
+}
+
 // Frame describes the frame the loop draws next.
 type Frame struct {
 	// Viewport is the terminal size.
@@ -90,8 +99,8 @@ type Config struct {
 	// immediately. Values that are not positive fall back to DefaultMaxFPS, values
 	// above 240 are clamped.
 	MaxFPS int
-	// CtrlCExit makes Control-C stop the loop. When it is off, Control-C is not a
-	// quit key and only q, Q and Escape stop the loop.
+	// CtrlCExit makes Control-C stop the loop. When it is off, no key stops the
+	// loop unless the application binds it and calls Runtime.Quit.
 	CtrlCExit bool
 	// ClearOnExit erases the inline block when the loop ends, so the shell prompt
 	// takes the place of the last frame. It does nothing on the alternate screen,

@@ -4,11 +4,16 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"sync/atomic"
 
 	"github.com/bluespada/ranch/internal/engine"
 	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/screen"
 )
+
+// activeRuntime is the runtime whose loop is running, so the package-level Quit
+// can reach it from a key handler. One process normally runs one loop.
+var activeRuntime atomic.Pointer[Runtime]
 
 // ScreenMode selects the screen buffer frames are drawn into. Combine values
 // with |.
@@ -41,9 +46,8 @@ type Options struct {
 	// immediately. Zero and negative values draw at 30 frames per second; values
 	// above 240 are clamped to 240.
 	MaxFPS int
-	// CtrlCExit makes Control-C stop the loop. It is off by default so an
-	// application can keep Control-C for itself; q, Q and Escape always stop the
-	// loop.
+	// CtrlCExit makes Control-C stop the loop. It is off by default, and no
+	// other key stops the loop unless the application binds it and calls Quit.
 	CtrlCExit bool
 	// ClearOnExit erases the last inline frame when the loop ends, so the shell
 	// prompt takes its place instead of appearing below it. The alternate screen is
@@ -131,7 +135,26 @@ func (r *Runtime) Render(application any) error {
 	hooks.Animating = r.animating
 	hooks.Prepare = r.prepareFrame(applyStateUpdates(component), appliers)
 	r.last = nil
+	activeRuntime.Store(r)
+	defer activeRuntime.CompareAndSwap(r, nil)
 	return r.engine.Run(r.frameOf(component), hooks)
+}
+
+// Quit asks the running loop to stop after the current frame, the same way
+// Control-C does. Call it from a key handler, so an application binds its own
+// quit key, or from any goroutine. It does nothing when no loop is running.
+func Quit() {
+	if r := activeRuntime.Load(); r != nil {
+		r.Quit()
+	}
+}
+
+// Quit asks this runtime's loop to stop after the current frame.
+func (r *Runtime) Quit() {
+	if r == nil || r.engine == nil {
+		return
+	}
+	r.engine.RequestQuit()
 }
 
 // applyStateUpdates returns the component's state actor apply step, or a no-op

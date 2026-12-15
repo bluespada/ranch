@@ -52,17 +52,20 @@ const cursorReportTimeout = 300 * time.Millisecond
 
 // quitKey reports whether a key press stops the loop.
 //
-// q, Q and Escape always stop it. Control-C stops it only when the application asks
-// for that, either as the control character a legacy terminal sends or as c with
-// the control modifier a Kitty terminal reports.
+// No key quits by default. When the application sets Config.CtrlCExit, Control-C
+// stops the loop, either as the control character a legacy terminal sends or as
+// c with the control modifier a Kitty terminal reports. An application overrides
+// it by binding the same combination, because its key handler runs before this
+// check.
 func quitKey(key pkginput.Key, ctrlC bool) bool {
+	if !ctrlC {
+		return false
+	}
 	switch key.Code {
-	case pkginput.KeyEsc, 'q', 'Q':
-		return true
 	case 0x03:
-		return ctrlC
+		return true
 	case pkginput.KeyC:
-		return ctrlC && key.Mods.Contains(pkginput.ModCtrl)
+		return key.Mods.Contains(pkginput.ModCtrl)
 	}
 	return false
 }
