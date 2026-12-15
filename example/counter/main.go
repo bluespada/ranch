@@ -45,6 +45,7 @@ func (app *App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
 		{Key: ranch.KeyUp, Handler: func() { app.step(1) }},
 		{Key: ranch.KeyDown, Handler: func() { app.step(-1) }},
+		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
 	}
 }
 
@@ -84,6 +85,7 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: ranch.InlineRenderer,
 		MaxFPS:     30,
+		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "counter:", err)

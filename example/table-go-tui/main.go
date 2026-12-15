@@ -171,6 +171,7 @@ func (app *App) Keybinds() []ranch.Keybind {
 		{Key: ranch.KeyDown, Handler: func() { app.move(1) }},
 		{Key: ranch.KeyJ, Handler: func() { app.move(1) }},
 		{Key: ranch.KeySpace, Handler: app.cycleVariant},
+		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
 	}
 }
 

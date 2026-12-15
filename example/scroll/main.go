@@ -104,6 +104,7 @@ func (app *App) Keybinds() []ranch.Keybind {
 		{Key: ranch.KeyHome, Handler: func() { app.jump(0) }},
 		{Key: ranch.KeyEnd, Handler: func() { app.jump(app.maxOffset()) }},
 		{Key: ranch.KeyB, Handler: app.cycleScrollBar},
+		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
 	}
 }
 

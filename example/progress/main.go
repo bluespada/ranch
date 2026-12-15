@@ -83,6 +83,14 @@ func columns(width int) int {
 	}
 }
 
+// Keybinds implements ranch.KeyBinder. Control-C quits by default; this app
+// also binds q, Q, and Esc so the documented keys quit.
+func (app *App) Keybinds() []ranch.Keybind {
+	return []ranch.Keybind{
+		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+	}
+}
+
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
 	progress := ranch.UseState(&app.State.Progress)

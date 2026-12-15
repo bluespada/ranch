@@ -239,6 +239,7 @@ func (app *App) Keybinds() []ranch.Keybind {
 		{Key: ranch.KeyTab, Handler: app.leaveEditing},
 		{Key: ranch.KeyEsc, Handler: app.leaveEditing},
 		{Keys: []ranch.KeyCode{ranch.KeyD, ranch.KeyDelete}, Handler: app.deleteCurrent},
+		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q'}, Handler: ranch.Quit},
 	}
 }
 

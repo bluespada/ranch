@@ -300,6 +300,7 @@ func (app *App) Keybinds() []ranch.Keybind {
 		{Key: ranch.KeyX, Handler: func() { app.act("stop") }},
 		{Key: ranch.KeyR, Handler: func() { app.act("restart") }},
 		{Key: ranch.KeyF, Handler: func() { go app.refresh() }},
+		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
 	}
 }
 

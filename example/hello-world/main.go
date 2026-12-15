@@ -16,6 +16,14 @@ import (
 // skipped while its recorded dependencies stay unchanged.
 type App struct{}
 
+// Keybinds implements ranch.KeyBinder. Control-C quits by default; this app
+// also binds q, Q, and Esc so the documented keys quit.
+func (App) Keybinds() []ranch.Keybind {
+	return []ranch.Keybind{
+		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+	}
+}
+
 // Render returns a single line of text.
 func (App) Render() ranch.Element {
 	return ranch.Text{
@@ -28,6 +36,7 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: ranch.InlineRenderer,
 		MaxFPS:     30,
+		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "hello-world:", err)
