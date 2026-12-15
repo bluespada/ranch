@@ -67,9 +67,11 @@ func (s Selection) Text(b *Buffer) string {
 	return out.String()
 }
 
-// Highlight marks the cells of the selection in b as reversed, keeping whatever style
-// each cell carried. Both halves of a wide rune are marked, because a terminal draws
-// the rune and the cell to its right as one.
+// Highlight marks the cells of the selection in b as a uniform reverse-video
+// block. The block uses the terminal's default foreground and background, the
+// way the terminal's own selection follows the theme, and keeps text attributes
+// such as bold or underline. Both halves of a wide rune are marked, because a
+// terminal draws the rune and the cell to its right as one.
 func (s Selection) Highlight(b *Buffer) {
 	start, end := s.Range()
 	for y := start.Y; y <= end.Y; y++ {
@@ -78,16 +80,22 @@ func (s Selection) Highlight(b *Buffer) {
 			cell := b.Cell(x, y)
 			if cell.Wide {
 				base := b.Cell(x-1, y)
-				reverse := base.Style
-				reverse.Attrs |= style.Reverse
-				b.SetCluster(x-1, y, base.Rune, b.MarksAt(x-1, y), reverse)
+				b.SetCluster(x-1, y, base.Rune, b.MarksAt(x-1, y), selectionStyle(base.Style))
 				continue
 			}
-			reverse := cell.Style
-			reverse.Attrs |= style.Reverse
-			b.SetCluster(x, y, cell.Rune, b.MarksAt(x, y), reverse)
+			b.SetCluster(x, y, cell.Rune, b.MarksAt(x, y), selectionStyle(cell.Style))
 		}
 	}
+}
+
+// selectionStyle returns the appearance of a selected cell. Colors are reset to
+// the terminal defaults and reversed, so every cell of the block matches instead
+// of inverting each cell's own palette.
+func selectionStyle(st style.Style) style.Style {
+	st.Fg = style.Default
+	st.Bg = style.Default
+	st.Attrs |= style.Reverse
+	return st
 }
 
 // columns reports the half-open column range the selection covers on row y, clipped to

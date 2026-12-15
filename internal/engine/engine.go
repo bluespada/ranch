@@ -170,9 +170,17 @@ type Engine struct {
 	selection *renderer.Selection
 	// pressing reports whether the left button is down.
 	pressing bool
-	// dragged reports whether the press moved, which separates a click from a
-	// selection.
+	// pressPoint is the frame cell where the active left press landed.
+	pressPoint element.Point
+	// pressSelectable reports whether the press landed on a node or parent that
+	// handles OnSelect, so a drag may start a selection.
+	pressSelectable bool
+	// dragged reports whether the press moved to another cell, which separates a
+	// click from a drag.
 	dragged bool
+	// scrollDrag maps pointer points to the active scrollbar's OnScrollTo, or nil
+	// when the press did not land on a scrollbar.
+	scrollDrag func(element.Point)
 	// resizing is the edge handler the pointer is dragging, or nil when no resize
 	// is active.
 	resizing func(element.Size)
@@ -759,6 +767,9 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.treeHeight = 0
 	e.selection = nil
 	e.pressing = false
+	e.pressSelectable = false
+	e.dragged = false
+	e.scrollDrag = nil
 	if e.state.Mode() == screen.Inline {
 		if previous.Width != size.Width {
 			// A width change rewraps every row, so what the terminal holds is stale down to

@@ -59,6 +59,8 @@ type (
 	ScrollStyle = element.ScrollStyle
 	// ScrollPhysics selects how a ScrollView treats an offset outside its content.
 	ScrollPhysics = element.ScrollPhysics
+	// ScrollBarStyle selects the scrollbar a ScrollView draws.
+	ScrollBarStyle = element.ScrollBarStyle
 	// Align places a cell inside a table column.
 	Align = element.Align
 	// Justify distributes Box children along the main axis.
@@ -78,6 +80,12 @@ type (
 	BorderOutline = element.BorderOutline
 	// BorderNone draws no frame.
 	BorderNone = element.BorderNone
+	// BorderStyleCustom draws a frame with caller-chosen glyphs.
+	BorderStyleCustom = element.BorderStyleCustom
+	// ScrollBarCustom draws a scrollbar with an application callback.
+	ScrollBarCustom = element.ScrollBarCustom
+	// ScrollBarMetrics is the scroll state a custom scrollbar draws from.
+	ScrollBarMetrics = element.ScrollBarMetrics
 	// Constraints bound a measure pass.
 	Constraints = element.Constraints
 	// Env is the geometry one element is laid out in: the terminal window, the box
@@ -238,6 +246,18 @@ const (
 	ScrollNever = element.ScrollNever
 )
 
+// Scrollbar styles.
+const (
+	// ScrollBarNone draws no scrollbar and is the zero value.
+	ScrollBarNone = element.ScrollBarNone
+	// ScrollBarThin draws a one-column bar with a proportional thumb.
+	ScrollBarThin = element.ScrollBarThin
+	// ScrollBarBox draws a proportional thumb on a shaded track.
+	ScrollBarBox = element.ScrollBarBox
+	// ScrollBarRail draws a rail with a single position marker.
+	ScrollBarRail = element.ScrollBarRail
+)
+
 // Box resize edges. Combine values with |.
 const (
 	// ResizeTop lets the pointer drag the top edge.
@@ -286,4 +306,10 @@ func Hex(rgb uint32) Color {
 // RGB returns the 24 bit color built from its channels.
 func RGB(r, g, b uint8) Color {
 	return style.RGB(r, g, b)
+}
+
+// StringWidth reports how many terminal cells s occupies when drawn. A wide
+// rune counts as two cells, which counting runes does not.
+func StringWidth(s string) int {
+	return element.StringWidth(s)
 }

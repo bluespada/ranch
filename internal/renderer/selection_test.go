@@ -174,14 +174,14 @@ func TestSelectionHighlight(t *testing.T) {
 		}
 	})
 
-	t.Run("should_keep_the_style_the_cell_carried", func(t *testing.T) {
+	t.Run("should_use_a_uniform_reverse_block_and_keep_text_attributes", func(t *testing.T) {
 		buffer := renderer.NewBuffer(4, 1)
-		buffer.Set(0, 0, 'x', style.Style{Fg: style.Red, Attrs: style.Bold})
+		buffer.Set(0, 0, 'x', style.Style{Fg: style.Red, Bg: style.Blue, Attrs: style.Bold})
 		selection := renderer.Selection{Anchor: element.Point{X: 0, Y: 0}, Focus: element.Point{X: 0, Y: 0}}
 
 		selection.Highlight(buffer)
 
-		want := style.Style{Fg: style.Red, Attrs: style.Bold | style.Reverse}
+		want := style.Style{Attrs: style.Bold | style.Reverse}
 		if got := buffer.Cell(0, 0).Style; got != want {
 			t.Fatalf("cell(0,0) style = %v, want %v", got, want)
 		}

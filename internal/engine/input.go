@@ -271,8 +271,11 @@ func (e *Engine) setSelection(selection *renderer.Selection) {
 	e.viewRevision++
 }
 
-// mouseEvent updates the text selection from a pointer event and dispatches a click
-// when the press ended without moving, so dragging selects instead of clicking.
+// mouseEvent updates the text selection from a pointer event and dispatches a
+// click when the press ended without dragging. A selection starts only after the
+// pointer leaves the pressed cell and only when the node under the press, or one
+// of its parents, handles OnSelect. A scrollbar press runs a scrollbar drag
+// instead of selecting text.
 func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 	switch mouse.Kind {
 	case pkginput.MouseWheel:
@@ -285,19 +288,37 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		if !inside {
 			return
 		}
+		e.scrollDrag = nil
 		if handler, edges, ok := e.root.ResizeAt(point); ok {
 			e.resizing = handler
 			e.resizeEdges = edges
 			e.resizeLast = point
 			e.pressing = false
+			e.pressSelectable = false
 			e.dragged = false
 			e.setSelection(nil)
 			e.setPointer(pointerShapeFor(edges))
 			return
 		}
+		if drag, ok := e.root.ScrollBarAt(point); ok {
+			e.scrollDrag = drag
+			e.pressing = true
+			e.pressPoint = point
+			e.pressSelectable = false
+			e.dragged = false
+			e.setSelection(nil)
+			return
+		}
 		e.pressing = true
+		e.pressPoint = point
+		e.pressSelectable = e.root.SelectableAt(point)
 		e.dragged = false
-		e.setSelection(&renderer.Selection{Anchor: point, Focus: point})
+		e.setSelection(nil)
+		if !e.pressSelectable && !e.root.ClickableAt(point) {
+			// Nothing under the press handles a click or a selection, so no
+			// gesture starts and no selection can appear.
+			e.pressing = false
+		}
 	case pkginput.MouseMotion:
 		if e.resizing != nil {
 			point, inside := e.framePoint(mouse)
@@ -325,7 +346,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			}
 			return
 		}
-		if !e.pressing || e.selection == nil {
+		if !e.pressing {
 			if e.config.Hover {
 				e.updatePointer(mouse)
 			}
@@ -335,12 +356,26 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		if !inside {
 			return
 		}
+		if point != e.pressPoint {
+			e.dragged = true
+		}
+		if e.scrollDrag != nil {
+			e.scrollDrag(point)
+			return
+		}
+		if !e.pressSelectable {
+			return
+		}
+		if e.selection == nil {
+			if point == e.pressPoint {
+				return
+			}
+			e.setSelection(&renderer.Selection{Anchor: e.pressPoint, Focus: point})
+			return
+		}
 		if e.selection.Focus != point {
 			e.selection.Focus = point
 			e.viewRevision++
-		}
-		if point != e.selection.Anchor {
-			e.dragged = true
 		}
 	case pkginput.MouseRelease:
 		if mouse.Button != pkginput.ButtonLeft {
@@ -356,20 +391,35 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			}
 			return
 		}
-		if !e.pressing || e.selection == nil {
+		if e.scrollDrag != nil {
+			if e.pressing && !e.dragged {
+				e.root.ClickAt(e.pressPoint)
+			}
+			e.scrollDrag = nil
+			e.pressing = false
+			e.pressSelectable = false
+			e.dragged = false
+			return
+		}
+		if !e.pressing {
 			return
 		}
 		e.pressing = false
-		if !e.dragged {
-			point := e.selection.Anchor
-			e.setSelection(nil)
-			e.root.ClickAt(point)
+		if e.selection == nil {
+			if !e.dragged {
+				e.root.ClickAt(e.pressPoint)
+			}
+			e.pressSelectable = false
+			e.dragged = false
 			return
 		}
+		anchor := e.selection.Anchor
 		if text := e.SelectedText(); text != "" {
-			e.root.SelectAt(e.selection.Anchor, text)
+			e.root.SelectAt(anchor, text)
 		}
 		e.setSelection(nil)
+		e.pressSelectable = false
+		e.dragged = false
 	}
 }
 

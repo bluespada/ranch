@@ -39,3 +39,35 @@ func (n Node) ScrollAt(p Point) (func(int), bool) {
 	}
 	return handler, true
 }
+
+// scrollBarDraggable is implemented by elements whose scrollbar responds to a
+// pointer drag. The set is closed to this package: a new element implements
+// scrollBarDrag.
+type scrollBarDraggable interface {
+	scrollBarDrag(local Point, rect Rect, env Env) func(Point)
+}
+
+// ScrollBarAt reports a scrollbar drag for the deepest scrollbar covering p. The
+// returned function takes pointer points in frame coordinates and calls the
+// scrollbar's OnScrollTo whenever the mapped fraction changes. It reports false
+// when p is not on a scrollbar that has an OnScrollTo handler.
+func (n Node) ScrollBarAt(p Point) (func(Point), bool) {
+	for i := len(n.Children) - 1; i >= 0; i-- {
+		if drag, ok := n.Children[i].ScrollBarAt(p); ok {
+			return drag, true
+		}
+	}
+	if !n.Ink.Contains(p) {
+		return nil, false
+	}
+	draggable, ok := n.Element.(scrollBarDraggable)
+	if !ok {
+		return nil, false
+	}
+	local := Point{X: p.X - n.Rect.X, Y: p.Y - n.Rect.Y}
+	drag := draggable.scrollBarDrag(local, n.Rect, n.Env)
+	if drag == nil {
+		return nil, false
+	}
+	return drag, true
+}
