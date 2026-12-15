@@ -1,6 +1,10 @@
 package element
 
-import "github.com/bluespada/ranch/pkg/style"
+import (
+	"strings"
+
+	"github.com/bluespada/ranch/pkg/style"
+)
 
 // Align places a cell inside its column.
 type Align uint8
@@ -25,8 +29,32 @@ type Column[T any] struct {
 	Cell func(row T, index int) Element
 }
 
+// TableVariant selects the border around and between table rows.
+type TableVariant uint8
+
+// Table variants. TableVariantNone is the zero value and draws no border.
+const (
+	// TableVariantNone draws cells with no borders or row rules.
+	TableVariantNone TableVariant = iota
+	// TableVariantHorizontal draws a joined horizontal rule under the header
+	// and under each row, with no vertical borders.
+	TableVariantHorizontal
+	// TableVariantGrid draws an outer border with a horizontal rule between
+	// rows and between columns.
+	TableVariantGrid
+)
+
 // TableStyle is the appearance of a Table.
 type TableStyle struct {
+	// Variant selects the border style. The zero value draws no border.
+	Variant TableVariant
+	// BorderColor colors the variant borders and grid lines. Default uses
+	// SeparatorColor.
+	BorderColor style.Color
+	// Responsive lets the table expand columns to fill the available width and
+	// shrink them to wrap when the parent is narrower. It works with every
+	// variant and is most useful with TableVariantGrid.
+	Responsive bool
 	// HeaderColor is the foreground of the title row.
 	HeaderColor style.Color
 	// HeaderBackground is the background of the title row.
@@ -77,6 +105,17 @@ type Table[T any] struct {
 	Footer []Element
 	// Style sets the appearance of the table.
 	Style TableStyle
+	// Width fixes the table width when positive. Zero fits the columns.
+	Width int
+	// Height fixes the table height when positive. Zero fits the rows.
+	Height int
+	// OnResize runs while the pointer drags an enabled edge of the table. The
+	// application owns Width and Height and renders the delta back on the next
+	// frame.
+	OnResize func(delta Size)
+	// Resize selects which edges the pointer can drag. Zero uses ResizeRight and
+	// ResizeBottom.
+	Resize ResizeEdges
 }
 
 // resolveStyle reports the horizontal padding, separator, and separator width.
@@ -88,6 +127,9 @@ func (t Table[T]) resolveStyle() (padding int, separator string, separatorWidth 
 	if padding < 0 {
 		padding = 0
 	}
+	if t.Style.Variant == TableVariantGrid {
+		return padding, "│", 1
+	}
 	separator = t.Style.Separator
 	if separator == "" {
 		separator = " "
@@ -95,9 +137,23 @@ func (t Table[T]) resolveStyle() (padding int, separator string, separatorWidth 
 	return padding, separator, StringWidth(separator)
 }
 
+// borderColor reports the color of the variant border lines.
+func (t Table[T]) borderColor() style.Color {
+	if t.Style.BorderColor != style.Default {
+		return t.Style.BorderColor
+	}
+	return t.Style.SeparatorColor
+}
+
 // columnWidths reports the content width of every column, without padding or
 // separators, shrunk to fit maxWidth when it is positive.
 func (t Table[T]) columnWidths(env Env, maxWidth int) []int {
+	if t.Width > 0 && (maxWidth <= 0 || t.Width < maxWidth) {
+		maxWidth = t.Width
+	}
+	if maxWidth > 0 && t.Style.Variant == TableVariantGrid {
+		maxWidth = max(maxWidth-2, 1)
+	}
 	widths := make([]int, len(t.Columns))
 	for i, column := range t.Columns {
 		width := column.Width
@@ -133,6 +189,16 @@ func (t Table[T]) columnWidths(env Env, maxWidth int) []int {
 		}
 		widths[widest]--
 		total--
+	}
+	if (t.Style.Responsive || t.Width > 0) && total < maxWidth && len(widths) > 0 {
+		extra := maxWidth - total
+		base, remainder := extra/len(widths), extra%len(widths)
+		for i := range widths {
+			widths[i] += base
+			if i < remainder {
+				widths[i]++
+			}
+		}
 	}
 	return widths
 }
@@ -209,12 +275,39 @@ func (t Table[T]) Measure(c Constraints) Size {
 	for _, columnWidth := range widths {
 		width += columnWidth + 2*padding
 	}
-	height := t.rowHeight(t.headerCells(), widths, c.Env)
-	for row := range t.Rows {
-		height += t.rowHeight(t.dataCells(row), widths, c.Env)
+	if t.Style.Variant == TableVariantGrid {
+		width += 2
 	}
+	headerHeight := t.rowHeight(t.headerCells(), widths, c.Env)
+	rowsHeight := 0
+	for row := range t.Rows {
+		rowsHeight += t.rowHeight(t.dataCells(row), widths, c.Env)
+	}
+	footerHeight := 0
 	if len(t.Footer) > 0 {
-		height += t.rowHeight(t.footerCells(), widths, c.Env)
+		footerHeight = t.rowHeight(t.footerCells(), widths, c.Env)
+	}
+	height := headerHeight + rowsHeight + footerHeight
+	switch t.Style.Variant {
+	case TableVariantHorizontal:
+		height = headerHeight + 1 + rowsHeight + len(t.Rows)
+		if footerHeight > 0 {
+			height += footerHeight + 1
+		}
+	case TableVariantGrid:
+		height = 2 + headerHeight + 1 + rowsHeight
+		if len(t.Rows) > 1 {
+			height += len(t.Rows) - 1
+		}
+		if footerHeight > 0 {
+			height += 1 + footerHeight
+		}
+	}
+	if t.Width > 0 {
+		width = t.Width
+	}
+	if t.Height > 0 {
+		height = t.Height
 	}
 	if c.MaxWidth > 0 {
 		width = min(width, c.MaxWidth)
@@ -233,10 +326,39 @@ func (t Table[T]) Paint(p *Painter) {
 		return
 	}
 	env := p.Env()
-	padding, separator, _ := t.resolveStyle()
+	padding, separator, separatorWidth := t.resolveStyle()
 	widths := t.columnWidths(env, size.Width)
+	variant := t.Style.Variant
+	tableWidth := (len(widths) - 1) * separatorWidth
+	for _, columnWidth := range widths {
+		tableWidth += columnWidth + 2*padding
+	}
+	if variant == TableVariantGrid {
+		tableWidth += 2
+	}
+	if tableWidth > size.Width {
+		tableWidth = size.Width
+	}
+	rowX, rowWidth := 0, size.Width
+	if variant == TableVariantGrid {
+		rowX, rowWidth = 1, max(tableWidth-2, 0)
+	} else if variant == TableVariantHorizontal {
+		rowWidth = tableWidth
+	}
+	borderStyle := style.Style{Fg: t.borderColor()}
+	separatorColor := t.Style.SeparatorColor
+	if variant == TableVariantGrid {
+		separatorColor = t.borderColor()
+	}
 	rowY := 0
 
+	paintRule := func(text string) {
+		if rowY >= size.Height {
+			return
+		}
+		p.Text(0, rowY, text, borderStyle)
+		rowY++
+	}
 	paintRow := func(cells []Element, overlay style.Style, background style.Color, onClick func()) {
 		if rowY >= size.Height {
 			return
@@ -248,13 +370,19 @@ func (t Table[T]) Paint(p *Painter) {
 		}
 		row := Box{
 			Style:    BoxStyle{Flex: StyleFlexRow, Background: background},
-			Children: t.rowChildren(cells, widths, padding, separator, env),
+			Children: t.rowChildren(cells, widths, padding, separator, separatorColor, env),
 			OnClick:  onClick,
 		}
 		previous := p.Overlay()
 		p.SetOverlay(overlay)
-		p.Child(tableRow{row}, Rect{X: 0, Y: rowY, Width: size.Width, Height: height})
+		p.Child(tableRow{row}, Rect{X: rowX, Y: rowY, Width: rowWidth, Height: height})
 		p.SetOverlay(previous)
+		if variant == TableVariantGrid {
+			for y := range height {
+				p.Text(0, rowY+y, "│", borderStyle)
+				p.Text(tableWidth-1, rowY+y, "│", borderStyle)
+			}
+		}
 		rowY += height
 	}
 
@@ -265,9 +393,10 @@ func (t Table[T]) Paint(p *Painter) {
 	if t.Style.HeaderBold {
 		headerOverlay.Attrs |= style.Bold
 	}
-	paintRow(t.headerCells(), headerOverlay, t.Style.HeaderBackground, nil)
-
-	for row := range t.Rows {
+	paintHeader := func() {
+		paintRow(t.headerCells(), headerOverlay, t.Style.HeaderBackground, nil)
+	}
+	paintData := func(row int) {
 		var onClick func()
 		if t.OnSelect != nil {
 			index := row
@@ -281,21 +410,72 @@ func (t Table[T]) Paint(p *Painter) {
 		}
 		paintRow(t.dataCells(row), overlay, background, onClick)
 	}
-
-	if len(t.Footer) > 0 {
+	paintFooter := func() {
 		overlay := style.Style{Fg: t.Style.FooterColor, Bg: t.Style.FooterBackground}
 		paintRow(t.footerCells(), overlay, t.Style.FooterBackground, nil)
 	}
+
+	switch variant {
+	case TableVariantGrid:
+		paintRule(gridRule(widths, padding, "┌", "┬", "┐"))
+		paintHeader()
+		paintRule(gridRule(widths, padding, "├", "┼", "┤"))
+		for row := range t.Rows {
+			paintData(row)
+			if row < len(t.Rows)-1 {
+				paintRule(gridRule(widths, padding, "├", "┼", "┤"))
+			}
+		}
+		if len(t.Footer) > 0 {
+			paintRule(gridRule(widths, padding, "├", "┼", "┤"))
+			paintFooter()
+		}
+		paintRule(gridRule(widths, padding, "└", "┴", "┘"))
+	case TableVariantHorizontal:
+		paintHeader()
+		paintRule(strings.Repeat("─", tableWidth))
+		for row := range t.Rows {
+			paintData(row)
+			paintRule(strings.Repeat("─", tableWidth))
+		}
+		if len(t.Footer) > 0 {
+			paintFooter()
+			paintRule(strings.Repeat("─", tableWidth))
+		}
+	default:
+		paintHeader()
+		for row := range t.Rows {
+			paintData(row)
+		}
+		if len(t.Footer) > 0 {
+			paintFooter()
+		}
+	}
+}
+
+// gridRule builds one horizontal border line of a grid table, with junctions at
+// the column edges.
+func gridRule(widths []int, padding int, left, middle, right string) string {
+	var line strings.Builder
+	line.WriteString(left)
+	for column, width := range widths {
+		if column > 0 {
+			line.WriteString(middle)
+		}
+		line.WriteString(strings.Repeat("─", max(width+2*padding, 0)))
+	}
+	line.WriteString(right)
+	return line.String()
 }
 
 // rowChildren reports the cell boxes and separators of one row.
-func (t Table[T]) rowChildren(cells []Element, widths []int, padding int, separator string, env Env) []Element {
+func (t Table[T]) rowChildren(cells []Element, widths []int, padding int, separator string, separatorColor style.Color, env Env) []Element {
 	children := make([]Element, 0, len(widths)*2)
 	for column, contentWidth := range widths {
 		if column > 0 {
-			children = append(children, Text{
-				Style: TextStyle{Color: t.Style.SeparatorColor},
-				Child: separator,
+			children = append(children, tableSeparator{
+				child: separator,
+				style: TextStyle{Color: separatorColor},
 			})
 		}
 		var cell Element
@@ -313,11 +493,17 @@ func (t Table[T]) rowChildren(cells []Element, widths []int, padding int, separa
 		case AlignCenter:
 			offset = max(contentWidth-cellWidth, 0) / 2
 		}
+		// The fixed width keeps a wrapped cell inside its column. Without it,
+		// the cell box measures its child against the rest of the row and
+		// grows past the column when the child's natural width is larger.
 		box := Box{
-			Style: BoxStyle{Padding: StylePadding{
-				Left:  padding + offset,
-				Right: padding + max(contentWidth-offset-cellWidth, 0),
-			}},
+			Style: BoxStyle{
+				Width: contentWidth + 2*padding,
+				Padding: StylePadding{
+					Left:  padding + offset,
+					Right: padding + max(contentWidth-offset-cellWidth, 0),
+				},
+			},
 		}
 		if cell != nil {
 			box.Children = []Element{cell}
@@ -325,6 +511,27 @@ func (t Table[T]) rowChildren(cells []Element, widths []int, padding int, separa
 		children = append(children, box)
 	}
 	return children
+}
+
+// tableSeparator paints the cell separator on every line of its rect, so a row
+// that wraps keeps the column dividers down its full height.
+type tableSeparator struct {
+	child string
+	style TextStyle
+}
+
+// Measure implements Element.
+func (s tableSeparator) Measure(Constraints) Size {
+	return Size{Width: StringWidth(s.child), Height: 1}
+}
+
+// Paint implements Element.
+func (s tableSeparator) Paint(p *Painter) {
+	size := p.Size()
+	appearance := s.style.appearance()
+	for y := range size.Height {
+		p.Text(0, y, s.child, appearance)
+	}
 }
 
 // tableRow paints every cell of its row so a click anywhere in the row reaches

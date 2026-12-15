@@ -4,9 +4,9 @@
 package engine
 
 import (
-	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -82,14 +82,6 @@ type Frame struct {
 	Delta time.Duration
 }
 
-// Errors the engine reports.
-var (
-	// ErrNilRoot is returned by Run when it gets no element builder.
-	ErrNilRoot = errors.New("engine: root is nil")
-	// ErrNoElement is returned when the element builder returns nothing.
-	ErrNoElement = errors.New("engine: root returned no element")
-)
-
 // Config configures one engine run.
 type Config struct {
 	// Mode requests the screen mode. screen.Resolve decides which one is used.
@@ -122,6 +114,10 @@ type Config struct {
 	// They default to os.Stdin and os.Stdout.
 	In  io.Reader
 	Out io.Writer
+	// ImageProtocol overrides the detected image path. The zero value detects
+	// Kitty placeholder support from the environment and falls back to
+	// half-block cells.
+	ImageProtocol element.ImageProtocol
 }
 
 // Engine owns the terminal, the pair of frame buffers and the frame loop.
@@ -210,6 +206,9 @@ type Engine struct {
 	drawn bool
 	// layout reuses wrapped text between frames.
 	layout *element.LayoutCache
+	// graphics owns the pictures the terminal holds and the transmissions the
+	// next frame must write.
+	graphics *imageSession
 	// frameDelta is the time since the previous frame, handed to the frame builder.
 	frameDelta time.Duration
 }
@@ -398,6 +397,11 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 			dirty = true
 			immediate = true
 		case <-resizes:
+			// A dragged window delivers a burst of size signals. Coalesce them into
+			// one resize, and always force a repaint so frame skipping cannot drop a
+			// resize whose reported size did not change.
+			drainResize(resizes)
+			e.viewRevision++
 			e.resize()
 			dirty = true
 			immediate = true
@@ -408,6 +412,18 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 		}
 	}
 	return nil
+}
+
+// drainResize drops size signals already queued, so one repaint covers the whole
+// burst a window drag produces.
+func drainResize(signals <-chan os.Signal) {
+	for {
+		select {
+		case <-signals:
+		default:
+			return
+		}
+	}
 }
 
 // drainWake drops wake signals queued before a frame that is about to apply them.
@@ -466,6 +482,7 @@ func (e *Engine) start() error {
 	// cursor, which Run asks for before the first frame.
 	e.blockTop = -1
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
+	e.graphics = newImageSession(element.ResolveImageCapability(e.config.ImageProtocol, e.output))
 	e.printStart = mode == screen.Inline
 	e.wheel = wheelScroll{lines: e.config.WheelLines, accelerate: !terminalAcceleratesWheel()}
 	e.front = renderer.NewBuffer(size.Width, size.Height)
@@ -511,6 +528,9 @@ func (e *Engine) stop() {
 		_ = e.disableMouse()
 		e.term.Writer().WriteString(disableKeyEvents)
 	}
+	if sequences := e.graphics.Release(); len(sequences) > 0 {
+		_, _ = e.term.Writer().WriteString(strings.Join(sequences, ""))
+	}
 	_ = e.term.Close()
 }
 
@@ -526,7 +546,7 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	// The tree is measured without a height limit: the buffers hold everything the frame
 	// paints, and the terminal shows a window into them, so content above the window is
 	// still ours and still on the terminal.
-	frameEnv := element.WithLayoutCache(element.Env{Terminal: viewport}, e.layout)
+	frameEnv := element.WithLayoutCache(element.Env{Terminal: viewport, Graphics: e.graphics.graphics()}, e.layout)
 	measured := tree.Measure(element.Constraints{
 		MaxWidth: viewport.Width,
 		Env:      frameEnv,
@@ -610,6 +630,13 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
 	if e.config.Mouse && e.output && !e.mouse {
 		if err := e.enableMouse(); err != nil {
+			return err
+		}
+	}
+	// The transmission has to reach the terminal before the placeholder cells
+	// that reference it, so it is written to the same buffered stream first.
+	if sequences := e.graphics.Frame(); len(sequences) > 0 {
+		if _, err := e.term.Writer().WriteString(strings.Join(sequences, "")); err != nil {
 			return err
 		}
 	}

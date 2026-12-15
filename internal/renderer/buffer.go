@@ -19,6 +19,9 @@ type Cell struct {
 	// Rune is the character drawn in the cell. A continuation cell has no rune
 	// of its own.
 	Rune rune
+	// Marks holds zero-width runes drawn immediately after Rune, such as the
+	// combining diacritics a Kitty placeholder cell uses for its row and column.
+	Marks string
 	// Style is the appearance of the cell.
 	Style style.Style
 	// Wide marks the cell that follows a wide rune. The terminal moves past it
@@ -256,6 +259,13 @@ func (b *Buffer) Cell(x, y int) Cell {
 // also writes the continuation cell to its right, and a rune that no longer fits
 // is dropped.
 func (b *Buffer) Set(x, y int, r rune, st style.Style) {
+	b.SetCluster(x, y, r, "", st)
+}
+
+// SetCluster writes one cell whose base rune is followed by zero-width marks,
+// such as a Kitty placeholder with its row and column diacritics. The marks
+// occupy no cells of their own.
+func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
 		return
 	}
@@ -269,14 +279,14 @@ func (b *Buffer) Set(x, y int, r rune, st style.Style) {
 	if !b.tracked {
 		index := y*b.width + x
 		if width == 1 && !b.cells[index].Wide && b.cells[index].Rune < 0x1100 {
-			b.cells[index] = Cell{Rune: r, Style: st}
+			b.cells[index] = Cell{Rune: r, Marks: marks, Style: st}
 			return
 		}
 		b.resetCell(x, y)
 		if width == 2 {
 			b.resetCell(x+1, y)
 		}
-		b.cells[index] = Cell{Rune: r, Style: st}
+		b.cells[index] = Cell{Rune: r, Marks: marks, Style: st}
 		if width == 2 {
 			b.cells[index+1] = Cell{Style: st, Wide: true}
 		}
@@ -285,7 +295,7 @@ func (b *Buffer) Set(x, y int, r rune, st style.Style) {
 	index := y*b.width + x
 	old := b.cells[index]
 	if width == 1 && !old.Wide && (old.Rune < 0x1100 || element.RuneWidth(old.Rune) != 2) {
-		cell := Cell{Rune: r, Style: st}
+		cell := Cell{Rune: r, Marks: marks, Style: st}
 		if b.tracked {
 			b.markPainted(index)
 			if cell != old {
@@ -319,7 +329,7 @@ func (b *Buffer) Set(x, y int, r rune, st style.Style) {
 	if width == 2 {
 		b.resetCell(x+1, y)
 	}
-	b.cells[index] = Cell{Rune: r, Style: st}
+	b.cells[index] = Cell{Rune: r, Marks: marks, Style: st}
 	if width == 2 {
 		b.cells[index+1] = Cell{Style: st, Wide: true}
 	}
@@ -426,6 +436,7 @@ func (b *Buffer) Lines() []string {
 				line.WriteByte(' ')
 			default:
 				line.WriteRune(cell.Rune)
+				line.WriteString(cell.Marks)
 			}
 		}
 		lines[y] = line.String()

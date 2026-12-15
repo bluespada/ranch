@@ -43,6 +43,9 @@ func TestRender(t *testing.T) {
 		if err == nil || err.Error() != want {
 			t.Fatalf("Render(42) error = %v, want %q", err, want)
 		}
+		if !errors.Is(err, ranch.ErrApplicationType) {
+			t.Fatalf("Render(42) error = %v, want ErrApplicationType", err)
+		}
 	})
 }
 

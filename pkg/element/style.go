@@ -27,7 +27,60 @@ const (
 	// JustifySpaceBetween puts the free space between the children, with the
 	// first child at the start and the last at the end.
 	JustifySpaceBetween
+	// JustifyBetween is another name for JustifySpaceBetween.
+	JustifyBetween = JustifySpaceBetween
 )
+
+// Alignment places content in the space it was given. Horizontal and vertical
+// bits combine with |, so AlignmentCenter|AlignmentBottom places content at the
+// bottom center.
+type Alignment uint8
+
+// Alignment values. The zero value places content at the start, the top left.
+const (
+	// AlignmentLeft places content at the left edge.
+	AlignmentLeft Alignment = 1 << 0
+	// AlignmentRight places content at the right edge.
+	AlignmentRight Alignment = 1 << 1
+	// AlignmentCenter centers content horizontally.
+	AlignmentCenter = AlignmentLeft | AlignmentRight
+	// AlignmentTop places content at the top edge.
+	AlignmentTop Alignment = 1 << 2
+	// AlignmentBottom places content at the bottom edge.
+	AlignmentBottom Alignment = 1 << 3
+	// AlignmentMiddle centers content vertically.
+	AlignmentMiddle = AlignmentTop | AlignmentBottom
+)
+
+// horizontalOffset reports where content of width sits in available cells.
+func (a Alignment) horizontalOffset(width, available int) int {
+	if available <= width {
+		return 0
+	}
+	switch {
+	case a&AlignmentCenter == AlignmentCenter:
+		return (available - width) / 2
+	case a&AlignmentRight != 0:
+		return available - width
+	default:
+		return 0
+	}
+}
+
+// verticalOffset reports where content of height sits in available cells.
+func (a Alignment) verticalOffset(height, available int) int {
+	if available <= height {
+		return 0
+	}
+	switch {
+	case a&AlignmentMiddle == AlignmentMiddle:
+		return (available - height) / 2
+	case a&AlignmentBottom != 0:
+		return available - height
+	default:
+		return 0
+	}
+}
 
 // BoxAlign places children across the main axis of a Box.
 type BoxAlign uint8
@@ -149,6 +202,11 @@ type BoxStyle struct {
 	// Align places children across the main axis. The zero value stretches
 	// them to the box.
 	Align BoxAlign
+	// Alignment places children across the cross axis when it carries a bit
+	// for that axis. For a column the left, center, and right bits apply. For a
+	// row the top, middle, and bottom bits apply. It takes precedence over
+	// Align when relevant bits are set.
+	Alignment Alignment
 	// Padding is the space between the border and the children.
 	Padding StylePadding
 	// Border is the frame drawn around the box.
@@ -158,6 +216,33 @@ type BoxStyle struct {
 	// Background fills the whole rect of the box, including padding and border
 	// cells.
 	Background style.Color
+}
+
+// crossAlign reports the BoxAlign used across the cross axis, preferring the
+// bits of Alignment when they name that axis.
+func (s BoxStyle) crossAlign() BoxAlign {
+	if s.Alignment != 0 {
+		if s.Flex == StyleFlexRow {
+			switch {
+			case s.Alignment&AlignmentMiddle == AlignmentMiddle:
+				return BoxAlignCenter
+			case s.Alignment&AlignmentBottom != 0:
+				return BoxAlignEnd
+			case s.Alignment&AlignmentTop != 0:
+				return BoxAlignStart
+			}
+			return s.Align
+		}
+		switch {
+		case s.Alignment&AlignmentCenter == AlignmentCenter:
+			return BoxAlignCenter
+		case s.Alignment&AlignmentRight != 0:
+			return BoxAlignEnd
+		case s.Alignment&AlignmentLeft != 0:
+			return BoxAlignStart
+		}
+	}
+	return s.Align
 }
 
 // borderAppearance reports the style the border is drawn with.
@@ -181,6 +266,76 @@ type InputStyle struct {
 	// Cursor is the background of the cursor cell. Default reverses the cell
 	// instead.
 	Cursor style.Color
+	// Alignment places the value horizontally inside the row. The zero value
+	// starts at the left edge.
+	Alignment Alignment
+}
+
+// TextOverflow selects how a line wider than its rect or past MaxLine is
+// handled.
+type TextOverflow uint8
+
+// Text overflow modes. TextOverflowWrap is the zero value and keeps the usual
+// word wrapping.
+const (
+	// TextOverflowWrap wraps text to fit the width.
+	TextOverflowWrap TextOverflow = iota
+	// TextOverflowClip drops characters past the width.
+	TextOverflowClip
+	// TextOverflowEllipsis truncates and writes an ellipsis at the end.
+	TextOverflowEllipsis
+	// TextOverflowFade truncates and dims the last cells to suggest a fade.
+	TextOverflowFade
+)
+
+// WrapStyle controls wrapping and overflow for text.
+type WrapStyle struct {
+	// Overflow selects wrap, clip, ellipsis, or fade. Zero wraps words.
+	Overflow TextOverflow
+	// MaxLine limits the number of rendered lines when positive.
+	MaxLine int
+	// SoftWrap wraps words to the width before overflow applies. With a
+	// clipping overflow and SoftWrap false, lines only break at newlines and
+	// each line is clipped to the width.
+	SoftWrap bool
+}
+
+// BlendMode selects how a color tint combines with image pixels.
+type BlendMode uint8
+
+// Blend modes for ImageStyle. BlendModeNormal leaves the image unchanged.
+const (
+	// BlendModeNormal draws image colors as they are and ignores Color.
+	BlendModeNormal BlendMode = iota
+	// BlendModeMultiply multiplies each channel by the tint.
+	BlendModeMultiply
+	// BlendModeScreen screens each channel with the tint.
+	BlendModeScreen
+	// BlendModeOverlay overlays the tint on the image.
+	BlendModeOverlay
+)
+
+// ImageStyle is the appearance of an Image.
+type ImageStyle struct {
+	// Color is the tint combined with each pixel. Default leaves the pixels as
+	// they are.
+	Color style.Color
+	// BlendMode selects how Color combines with the image. The zero value
+	// leaves the image unchanged.
+	BlendMode BlendMode
+	// Alignment places the picture inside the space the Image was given. The
+	// zero value places it at the top left. Use AlignmentCenter|AlignmentBottom
+	// for bottom center.
+	Alignment Alignment
+	// Repeat tiles the picture at its natural cell size across the whole rect
+	// instead of scaling it into the rect once. The Kitty placeholder path does
+	// not tile, so Repeat draws with half-block cells.
+	Repeat bool
+	// Protocol overrides the runtime's detected image path for this image. The
+	// zero value uses the detected path. A tint or Repeat also falls back to
+	// half-block cells, because placeholder cells carry no tint and one
+	// transmission covers one box.
+	Protocol ImageProtocol
 }
 
 // TextStyle is the appearance of a Text.
@@ -189,6 +344,11 @@ type TextStyle struct {
 	Color style.Color
 	// Background is the background color.
 	Background style.Color
+	// Alignment places each wrapped line horizontally inside the text rect.
+	// The zero value starts at the left edge.
+	Alignment Alignment
+	// Wrap controls line wrapping and overflow for the text.
+	Wrap WrapStyle
 	// Bold draws the text in a heavier weight.
 	Bold bool
 	// Dim draws the text fainter.

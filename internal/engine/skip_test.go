@@ -125,6 +125,13 @@ func TestRunFrameSkip(t *testing.T) {
 		waitSkipRenders(t, harness, 2, time.Second)
 	})
 
+	t.Run("should_draw_when_input_arrives_even_when_prepare_reports_no_change", func(t *testing.T) {
+		harness := startSkipLoop(t, Config{MaxFPS: 1000, In: strings.NewReader("x")}, true, staticRoot)
+		defer harness.stop(t)
+
+		waitSkipRenders(t, harness, 2, time.Second)
+	})
+
 }
 
 func TestMustDrawTracksViewChanges(t *testing.T) {

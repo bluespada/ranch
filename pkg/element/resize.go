@@ -19,19 +19,30 @@ const (
 // defaultResizeEdges are the edges a resizable box uses when Resize is zero.
 const defaultResizeEdges = ResizeRight | ResizeBottom
 
-// Resizable is implemented by elements whose edge reacts to a pointer drag. The
-// set is closed to this package: a new element that handles resize implements
-// resize.
+// Resizable is implemented by elements whose edge reacts to a pointer drag.
+// Box and Table implement it, and a custom element can too by returning the
+// handler to run on a drag and the edges that can be grabbed. The element must
+// paint the cells it wants draggable, because a drag only starts on its ink.
 type Resizable interface {
-	resize() (func(Size), ResizeEdges)
+	ResizeHandle() (func(Size), ResizeEdges)
 }
 
-func (b Box) resize() (func(Size), ResizeEdges) {
+// ResizeHandle implements Resizable.
+func (b Box) ResizeHandle() (func(Size), ResizeEdges) {
 	edges := b.Resize
 	if edges == 0 {
 		edges = defaultResizeEdges
 	}
 	return b.OnResize, edges
+}
+
+// ResizeHandle implements Resizable.
+func (t Table[T]) ResizeHandle() (func(Size), ResizeEdges) {
+	edges := t.Resize
+	if edges == 0 {
+		edges = defaultResizeEdges
+	}
+	return t.OnResize, edges
 }
 
 // ResizeAt reports the resize handler of the deepest resizable node whose
@@ -53,7 +64,7 @@ func (n Node) ResizeAt(p Point) (func(Size), ResizeEdges, bool) {
 	if !ok {
 		return nil, 0, false
 	}
-	handler, edges := resizable.resize()
+	handler, edges := resizable.ResizeHandle()
 	if handler == nil {
 		return nil, 0, false
 	}

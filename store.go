@@ -1,21 +1,6 @@
 package ranch
 
-import (
-	"errors"
-	"sync/atomic"
-)
-
-// Errors returned by the store API.
-var (
-	// ErrEmptyStoreKey reports a store created without a key.
-	ErrEmptyStoreKey = errors.New("ranch: store key is empty")
-	// ErrStoreInRender reports a store created while Render is running.
-	ErrStoreInRender = errors.New("ranch: create stores before Render")
-	// ErrNilStore reports a method called on a nil store.
-	ErrNilStore = errors.New("ranch: nil store")
-	// ErrNilMutation reports Store.Update called without a mutation.
-	ErrNilMutation = errors.New("ranch: nil store mutation")
-)
+import "sync/atomic"
 
 // Store is a keyed actor state shared through a component's StateSet. It embeds
 // State, so it uses the same mutation queue, wake binding, and Apply timing as a

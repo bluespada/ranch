@@ -59,10 +59,12 @@ func (i Input) Paint(p *Painter) {
 
 	text := i.display()
 	textStyle := style.Style{Fg: i.Style.Color, Bg: i.Style.Background}
+	offset := i.Style.Alignment.horizontalOffset(StringWidth(text), size.Width)
 	if text != "" {
-		p.Text(0, 0, text, textStyle)
+		p.Text(offset, 0, text, textStyle)
 	} else if i.Placeholder != "" {
-		p.Text(0, 0, i.Placeholder, style.Style{Fg: i.Style.Placeholder, Bg: i.Style.Background})
+		offset = i.Style.Alignment.horizontalOffset(StringWidth(i.Placeholder), size.Width)
+		p.Text(offset, 0, i.Placeholder, style.Style{Fg: i.Style.Placeholder, Bg: i.Style.Background})
 	}
 	if !i.Focused {
 		return
@@ -70,13 +72,13 @@ func (i Input) Paint(p *Painter) {
 
 	if text == "" && i.Placeholder != "" {
 		for _, r := range i.Placeholder {
-			p.Set(0, 0, r, i.cursorStyle(style.Style{Fg: i.Style.Placeholder, Bg: i.Style.Background}))
+			p.Set(offset, 0, r, i.cursorStyle(style.Style{Fg: i.Style.Placeholder, Bg: i.Style.Background}))
 			return
 		}
 	}
-	cursor := min(StringWidth(text), size.Width-1)
-	if StringWidth(text) >= size.Width {
-		if r, ok := runeAtCell(text, cursor); ok {
+	cursor := offset + min(StringWidth(text), max(size.Width-offset-1, 0))
+	if StringWidth(text) >= size.Width-offset {
+		if r, ok := runeAtCell(text, cursor-offset); ok {
 			p.Set(cursor, 0, r, i.cursorStyle(textStyle))
 			return
 		}

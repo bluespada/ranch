@@ -23,16 +23,34 @@ type (
 	Text = element.Text
 	// TextStyle is the appearance of a Text.
 	TextStyle = element.TextStyle
+	// WrapStyle controls text wrapping and overflow.
+	WrapStyle = element.WrapStyle
+	// TextOverflow selects how text past the rect width or MaxLine is handled.
+	TextOverflow = element.TextOverflow
 	// Input draws one line of editable text.
 	Input = element.Input
 	// InputStyle is the appearance of an Input.
 	InputStyle = element.InputStyle
+	// Image draws a picture with half-block cells.
+	Image = element.Image
+	// ImageStyle is the appearance of an Image.
+	ImageStyle = element.ImageStyle
+	// ImageSource supplies a decoded image to Image.
+	ImageSource = element.ImageSource
+	// ImageProtocol names how an Image draws its pixels.
+	ImageProtocol = element.ImageProtocol
+	// BlendMode selects how an image tint combines with pixels.
+	BlendMode = element.BlendMode
+	// Alignment places content in the space it was given.
+	Alignment = element.Alignment
 	// Table draws typed rows as aligned columns.
 	Table[T any] = element.Table[T]
 	// Column describes one column of a Table.
 	Column[T any] = element.Column[T]
 	// TableStyle is the appearance of a Table.
 	TableStyle = element.TableStyle
+	// TableVariant selects the border style of a Table.
+	TableVariant = element.TableVariant
 	// ScrollView shows one window of a taller child.
 	ScrollView = element.ScrollView
 	// ScrollStyle is the layout and scrolling behavior of a ScrollView.
@@ -61,8 +79,14 @@ type (
 	// Constraints bound a measure pass.
 	Constraints = element.Constraints
 	// Env is the geometry one element is laid out in: the terminal window, the box
-	// the element was given, and the box of its parent.
+	// the element was given, the box of its parent, and the resolved image path.
 	Env = element.Env
+	// ImageCapability is the image path one run resolved.
+	ImageCapability = element.ImageCapability
+	// ImageGraphics is the image path and sink carried in an Env.
+	ImageGraphics = element.ImageGraphics
+	// ImageSink receives the transmissions and usage of one frame's images.
+	ImageSink = element.ImageSink
 	// Node is one element of a painted frame with the rect it occupied.
 	Node = element.Node
 	// Point is a cell position.
@@ -88,6 +112,28 @@ const (
 	StyleFlexRow = element.StyleFlexRow
 )
 
+// Text overflow modes.
+const (
+	// TextOverflowWrap wraps text to fit the width and is the zero value.
+	TextOverflowWrap = element.TextOverflowWrap
+	// TextOverflowClip drops text past the width.
+	TextOverflowClip = element.TextOverflowClip
+	// TextOverflowEllipsis truncates text with an ellipsis.
+	TextOverflowEllipsis = element.TextOverflowEllipsis
+	// TextOverflowFade truncates text and dims the last cells.
+	TextOverflowFade = element.TextOverflowFade
+)
+
+// Table variants.
+const (
+	// TableVariantNone draws no border and is the zero value.
+	TableVariantNone = element.TableVariantNone
+	// TableVariantHorizontal draws joined horizontal rules between rows.
+	TableVariantHorizontal = element.TableVariantHorizontal
+	// TableVariantGrid draws an outer border and grid lines between cells.
+	TableVariantGrid = element.TableVariantGrid
+)
+
 // Table cell alignments.
 const (
 	// AlignLeft places a cell at the start of its column and is the zero value.
@@ -108,7 +154,65 @@ const (
 	JustifyEnd = element.JustifyEnd
 	// JustifySpaceBetween puts free space between the children.
 	JustifySpaceBetween = element.JustifySpaceBetween
+	// JustifyBetween is another name for JustifySpaceBetween.
+	JustifyBetween = element.JustifyBetween
 )
+
+// Alignment values. Combine horizontal and vertical bits with |.
+const (
+	// AlignmentLeft places content at the left edge.
+	AlignmentLeft Alignment = element.AlignmentLeft
+	// AlignmentRight places content at the right edge.
+	AlignmentRight Alignment = element.AlignmentRight
+	// AlignmentCenter centers content horizontally.
+	AlignmentCenter Alignment = element.AlignmentCenter
+	// AlignmentTop places content at the top edge.
+	AlignmentTop Alignment = element.AlignmentTop
+	// AlignmentBottom places content at the bottom edge.
+	AlignmentBottom Alignment = element.AlignmentBottom
+	// AlignmentMiddle centers content vertically.
+	AlignmentMiddle Alignment = element.AlignmentMiddle
+)
+
+// Image protocols.
+const (
+	// ImageProtocolAuto detects Kitty placeholder support from the environment
+	// and falls back to half-block cells. It is the zero value.
+	ImageProtocolAuto ImageProtocol = element.ImageProtocolAuto
+	// ImageProtocolHalfBlock samples the image into half-block cells on every
+	// terminal.
+	ImageProtocolHalfBlock ImageProtocol = element.ImageProtocolHalfBlock
+	// ImageProtocolKitty transmits the image once and draws placeholder cells.
+	ImageProtocolKitty ImageProtocol = element.ImageProtocolKitty
+	// ImageProtocolNone draws no image.
+	ImageProtocolNone ImageProtocol = element.ImageProtocolNone
+)
+
+// ImageProtocolEnv names the environment variable that overrides the detected
+// image protocol. It accepts kitty, blocks, and none.
+const ImageProtocolEnv = element.ImageProtocolEnv
+
+// Image blend modes.
+const (
+	// BlendModeNormal leaves image pixels unchanged.
+	BlendModeNormal BlendMode = element.BlendModeNormal
+	// BlendModeMultiply multiplies each channel by the tint.
+	BlendModeMultiply BlendMode = element.BlendModeMultiply
+	// BlendModeScreen screens each channel with the tint.
+	BlendModeScreen BlendMode = element.BlendModeScreen
+	// BlendModeOverlay overlays the tint on the image.
+	BlendModeOverlay BlendMode = element.BlendModeOverlay
+)
+
+// ImageNetwork returns a source that fetches and decodes an image from an URL.
+func ImageNetwork(url string) ImageSource {
+	return element.ImageNetwork(url)
+}
+
+// ImageBinary returns a source from a base64 encoded image.
+func ImageBinary(data string) ImageSource {
+	return element.ImageBinary(data)
+}
 
 // Box cross-axis alignment values.
 const (

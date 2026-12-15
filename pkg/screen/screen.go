@@ -26,10 +26,6 @@ const (
 	Default = Inline | Alt
 )
 
-// ErrUnknownMode reports a mode value that carries bits this build does not
-// know.
-var ErrUnknownMode = fmt.Errorf("screen: unknown mode")
-
 // Validate reports whether m is a mode the engine can draw with. 0 is valid and
 // means Default.
 func (m Mode) Validate() error {

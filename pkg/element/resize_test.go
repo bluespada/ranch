@@ -117,3 +117,63 @@ func TestNodeResizeAt(t *testing.T) {
 		}
 	})
 }
+
+// customDivider is a custom element that paints one column and reports itself
+// as a resize handle, like an application-level split border.
+type customDivider struct {
+	onResize func(element.Size)
+	edges    element.ResizeEdges
+}
+
+func (d customDivider) Measure(c element.Constraints) element.Size {
+	return element.Size{Width: 1}
+}
+
+func (d customDivider) Paint(p *element.Painter) {
+	for y := 0; y < p.Size().Height; y++ {
+		p.Set(0, y, '│', style.Style{})
+	}
+}
+
+func (d customDivider) ResizeHandle() (func(element.Size), element.ResizeEdges) {
+	return d.onResize, d.edges
+}
+
+func TestNodeResizeAtCustomElement(t *testing.T) {
+	t.Run("should_use_a_custom_element_resize_handle", func(t *testing.T) {
+		called := false
+		frame := newFrameRecorder(12, 6)
+		painter := element.NewPainter(frame, element.Rect{Width: 12, Height: 6})
+		painter.Child(customDivider{
+			edges: element.ResizeRight,
+			onResize: func(delta element.Size) {
+				if delta.Width != 2 {
+					t.Fatalf("delta.Width = %d, want 2", delta.Width)
+				}
+				called = true
+			},
+		}, element.Rect{Width: 1, Height: 6})
+		nodes := painter.Nodes()
+		if len(nodes) != 1 {
+			t.Fatalf("Nodes() returned %d nodes, want 1", len(nodes))
+		}
+		handler, edges, ok := nodes[0].ResizeAt(element.Point{X: 0, Y: 3})
+		if !ok || edges != element.ResizeRight || handler == nil {
+			t.Fatalf("ResizeAt({0,3}) = edges %v ok %v handler %v, want ResizeRight", edges, ok, handler != nil)
+		}
+		handler(element.Size{Width: 2})
+		if !called {
+			t.Fatal("OnResize was not called")
+		}
+	})
+
+	t.Run("should_report_no_handle_when_a_custom_element_paints_nothing", func(t *testing.T) {
+		node := element.Node{
+			Element: customDivider{edges: element.ResizeRight, onResize: func(element.Size) {}},
+			Rect:    element.Rect{Width: 1, Height: 6},
+		}
+		if _, _, ok := node.ResizeAt(element.Point{X: 0, Y: 3}); ok {
+			t.Fatal("ResizeAt = true, want false without ink")
+		}
+	})
+}

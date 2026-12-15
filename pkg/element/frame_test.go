@@ -11,6 +11,7 @@ type point struct{ x, y int }
 
 type recordedCell struct {
 	rune  rune
+	marks string
 	style style.Style
 }
 
@@ -26,7 +27,11 @@ func newFrameRecorder(width, height int) *frameRecorder {
 }
 
 func (f *frameRecorder) Set(x, y int, r rune, st style.Style) {
-	f.cells[point{x, y}] = recordedCell{rune: r, style: st}
+	f.SetCluster(x, y, r, "", st)
+}
+
+func (f *frameRecorder) SetCluster(x, y int, r rune, marks string, st style.Style) {
+	f.cells[point{x, y}] = recordedCell{rune: r, marks: marks, style: st}
 }
 
 func (f *frameRecorder) Size() element.Size {
@@ -43,6 +48,7 @@ func (f *frameRecorder) row(y int) string {
 			continue
 		}
 		b.WriteRune(cell.rune)
+		b.WriteString(cell.marks)
 	}
 	return b.String()
 }

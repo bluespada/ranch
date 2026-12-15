@@ -110,6 +110,7 @@ func (p *Painter) Child(child Element, rect Rect) {
 		Terminal: p.env.Terminal,
 		Element:  absolute.Size(),
 		Parent:   p.rect.Size(),
+		Graphics: p.env.Graphics,
 		layout:   p.env.layout,
 	}
 	sub := &Painter{frame: p.frame, rect: absolute, clip: absolute.Intersect(p.clip), env: env, overlay: p.overlay}
@@ -144,6 +145,7 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		Terminal: p.env.Terminal,
 		Element:  absolute.Size(),
 		Parent:   p.rect.Size(),
+		Graphics: p.env.Graphics,
 		layout:   p.env.layout,
 	}
 	sub := &Painter{frame: p.frame, rect: absolute, clip: clipAbsolute, env: env, overlay: p.overlay}
@@ -167,7 +169,26 @@ func (p *Painter) Set(x, y int, r rune, st style.Style) {
 	p.setWidth(x, y, r, runeWidth(r), st)
 }
 
+// SetCluster writes one cell whose base rune is followed by zero-width marks,
+// such as the combining diacritics a Kitty placeholder cell carries. A frame
+// that cannot hold marks falls back to the base rune.
+func (p *Painter) SetCluster(x, y int, r rune, marks string, st style.Style) {
+	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
+		return
+	}
+	p.setCluster(x, y, r, marks, runeWidth(r), st)
+}
+
+// clusterFrame is a Frame that can hold zero-width marks after a base rune.
+type clusterFrame interface {
+	SetCluster(x, y int, r rune, marks string, st style.Style)
+}
+
 func (p *Painter) setWidth(x, y int, r rune, width int, st style.Style) {
+	p.setCluster(x, y, r, "", width, st)
+}
+
+func (p *Painter) setCluster(x, y int, r rune, marks string, width int, st style.Style) {
 	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
 		return
 	}
@@ -175,7 +196,12 @@ func (p *Painter) setWidth(x, y int, r rune, width int, st style.Style) {
 	if !p.clip.Contains(Point{X: absX, Y: absY}) {
 		return
 	}
-	p.frame.Set(absX, absY, r, applyOverlay(st, p.overlay))
+	appearance := applyOverlay(st, p.overlay)
+	if frame, ok := p.frame.(clusterFrame); ok {
+		frame.SetCluster(absX, absY, r, marks, appearance)
+	} else {
+		p.frame.Set(absX, absY, r, appearance)
+	}
 	cell := Rect{
 		X:      absX,
 		Y:      absY,

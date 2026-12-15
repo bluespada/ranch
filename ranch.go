@@ -30,8 +30,7 @@ const (
 )
 
 // ErrScreenMode reports a ScreenMode value that carries a bit this build does not
-// know.
-var ErrScreenMode = screen.ErrUnknownMode
+// know. It is kept in errors.go and aliases screen.ErrUnknownMode.
 
 // Options configures a Runtime.
 type Options struct {
@@ -67,6 +66,11 @@ type Options struct {
 	In io.Reader
 	// Out is the stream frames are written to. It defaults to os.Stdout.
 	Out io.Writer
+	// ImageProtocol overrides how Image elements draw. The zero value detects a
+	// Kitty terminal with placeholder support from the environment and falls
+	// back to half-block cells everywhere else. Set ImageProtocolKitty to force
+	// the protocol, or ImageProtocolHalfBlock to force the portable path.
+	ImageProtocol ImageProtocol
 }
 
 // Component is an application that draws itself. Render is called once per frame
@@ -92,15 +96,16 @@ type Runtime struct {
 // Render or Close restores it.
 func New(opts Options) (*Runtime, error) {
 	prepared, err := engine.New(engine.Config{
-		Mode:        opts.ScreenMode,
-		MaxFPS:      opts.MaxFPS,
-		CtrlCExit:   opts.CtrlCExit,
-		ClearOnExit: opts.ClearOnExit,
-		Mouse:       opts.Mouse,
-		Hover:       opts.Hover,
-		WheelLines:  opts.WheelLines,
-		In:          opts.In,
-		Out:         opts.Out,
+		Mode:          opts.ScreenMode,
+		MaxFPS:        opts.MaxFPS,
+		CtrlCExit:     opts.CtrlCExit,
+		ClearOnExit:   opts.ClearOnExit,
+		Mouse:         opts.Mouse,
+		Hover:         opts.Hover,
+		WheelLines:    opts.WheelLines,
+		In:            opts.In,
+		Out:           opts.Out,
+		ImageProtocol: opts.ImageProtocol,
 	})
 	if err != nil {
 		return nil, err
@@ -297,7 +302,7 @@ func asComponent(application any) (Component, error) {
 	case Element:
 		return staticComponent{tree: value}, nil
 	default:
-		return nil, fmt.Errorf("ranch: Render does not accept %T", application)
+		return nil, fmt.Errorf("%w %T", ErrApplicationType, application)
 	}
 }
 

@@ -221,6 +221,9 @@ func (e *Engine) framePoint(mouse pkginput.Mouse) (element.Point, bool) {
 func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 	switch value := event.(type) {
 	case pkginput.Key:
+		// A key handler can change application fields the engine cannot see through
+		// the frame's recorded dependencies, so a key always draws the next frame.
+		e.forceDraw.Store(true)
 		if value.Kind == pkginput.KeyRelease {
 			if hooks.KeyRelease != nil {
 				hooks.KeyRelease(value)
@@ -242,6 +245,18 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 		return quitKey(value, e.config.CtrlCExit)
 	case pkginput.Mouse:
 		e.mouseEvent(value)
+		switch value.Kind {
+		case pkginput.MouseClick, pkginput.MouseRelease, pkginput.MouseWheel:
+			// Handlers for these events can change fields no hook read.
+			e.forceDraw.Store(true)
+		case pkginput.MouseMotion:
+			// A drag changes selection or an application-owned size, and neither is
+			// a dependency the engine records itself. Pointer motion without a
+			// pressed button only moves the pointer shape.
+			if e.resizing != nil || e.pressing {
+				e.forceDraw.Store(true)
+			}
+		}
 	}
 	return false
 }

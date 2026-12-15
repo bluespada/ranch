@@ -79,6 +79,47 @@ func RGB(r, g, b uint8) Color {
 	return Hex(uint32(r)<<16 | uint32(g)<<8 | uint32(b))
 }
 
+// ansiRGB is the RGB value of a basic or bright ANSI color.
+var ansiRGB = [...][3]uint8{
+	{0x00, 0x00, 0x00}, {0x80, 0x00, 0x00}, {0x00, 0x80, 0x00}, {0x80, 0x80, 0x00},
+	{0x00, 0x00, 0x80}, {0x80, 0x00, 0x80}, {0x00, 0x80, 0x80}, {0xc0, 0xc0, 0xc0},
+	{0x80, 0x80, 0x80}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0xff, 0x00},
+	{0x00, 0x00, 0xff}, {0xff, 0x00, 0xff}, {0x00, 0xff, 0xff}, {0xff, 0xff, 0xff},
+}
+
+// RGB reports the 24 bit channels of c and whether c names a color. Palette
+// entries use the standard xterm cube and grayscale ramp. Default and unknown
+// encodings report false.
+func (c Color) RGB() (r, g, b uint8, ok bool) {
+	switch {
+	case c == Default:
+		return 0, 0, 0, false
+	case c&rgbFlag != 0:
+		rgb := uint32(c &^ rgbFlag)
+		return uint8(rgb >> 16), uint8(rgb >> 8), uint8(rgb), true
+	case c&paletteFlag != 0:
+		index := int(c &^ paletteFlag)
+		if index < 16 {
+			entry := ansiRGB[index]
+			return entry[0], entry[1], entry[2], true
+		}
+		if index >= 232 {
+			level := uint8(8 + (index-232)*10)
+			return level, level, level, true
+		}
+		index -= 16
+		levels := [6]uint8{0, 95, 135, 175, 215, 255}
+		return levels[index/36], levels[(index/6)%6], levels[index%6], true
+	case c > 0 && c < paletteFlag:
+		index := int(c) - 1
+		if index < len(ansiRGB) {
+			entry := ansiRGB[index]
+			return entry[0], entry[1], entry[2], true
+		}
+	}
+	return 0, 0, 0, false
+}
+
 // params returns the SGR parameters for c and whether c can be drawn.
 func (c Color) params(foreground bool) string {
 	selectCode := "38"

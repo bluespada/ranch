@@ -181,8 +181,9 @@ func (b Box) Paint(p *Painter) {
 		}
 		childSize := sizes[i]
 		var rect Rect
+		align := b.Style.crossAlign()
 		if row {
-			offset, extent := alignCross(b.Style.Align, childSize.Height, crossAvailable)
+			offset, extent := alignCross(align, childSize.Height, crossAvailable)
 			rect = Rect{
 				X:      inner.X + cursor,
 				Y:      inner.Y + offset,
@@ -191,7 +192,7 @@ func (b Box) Paint(p *Painter) {
 			}
 			cursor += childSize.Width
 		} else {
-			offset, extent := alignCross(b.Style.Align, childSize.Width, crossAvailable)
+			offset, extent := alignCross(align, childSize.Width, crossAvailable)
 			rect = Rect{
 				X:      inner.X + offset,
 				Y:      inner.Y + cursor,

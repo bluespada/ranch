@@ -247,9 +247,10 @@ func (w *Writer) writeCell(cell Cell) error {
 	}
 	if uint32(cell.Rune) < utf8.RuneSelf {
 		w.frame = append(w.frame, byte(cell.Rune))
-		return nil
+	} else {
+		w.frame = utf8.AppendRune(w.frame, cell.Rune)
 	}
-	w.frame = utf8.AppendRune(w.frame, cell.Rune)
+	w.frame = append(w.frame, cell.Marks...)
 	return nil
 }
 

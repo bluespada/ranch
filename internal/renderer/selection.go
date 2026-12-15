@@ -60,6 +60,7 @@ func (s Selection) Text(b *Buffer) string {
 				continue
 			}
 			line.WriteRune(cell.Rune)
+			line.WriteString(cell.Marks)
 		}
 		out.WriteString(strings.TrimRight(line.String(), " "))
 	}
@@ -79,12 +80,12 @@ func (s Selection) Highlight(b *Buffer) {
 				base := b.Cell(x-1, y)
 				reverse := base.Style
 				reverse.Attrs |= style.Reverse
-				b.Set(x-1, y, base.Rune, reverse)
+				b.SetCluster(x-1, y, base.Rune, base.Marks, reverse)
 				continue
 			}
 			reverse := cell.Style
 			reverse.Attrs |= style.Reverse
-			b.Set(x, y, cell.Rune, reverse)
+			b.SetCluster(x, y, cell.Rune, cell.Marks, reverse)
 		}
 	}
 }

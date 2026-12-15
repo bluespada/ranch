@@ -49,6 +49,9 @@ type Env struct {
 	Element Size
 	// Parent is the box of the parent element. It is zero at the root.
 	Parent Size
+	// Graphics is the image path the runtime resolved and the sink images are
+	// transmitted through. A zero value draws half-block cells.
+	Graphics ImageGraphics
 	// layout caches wrapped text across frames.
 	layout *LayoutCache
 }

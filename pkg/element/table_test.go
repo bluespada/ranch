@@ -272,6 +272,63 @@ func TestTablePaint(t *testing.T) {
 	})
 }
 
+func TestTableWrap(t *testing.T) {
+	newWrappedTable := func(footer []element.Element) element.Table[tableRowData] {
+		return element.Table[tableRowData]{
+			Columns: []element.Column[tableRowData]{
+				{
+					Title: "A",
+					Width: 3,
+					Cell: func(row tableRowData, _ int) element.Element {
+						return element.Text{Child: row.Name}
+					},
+				},
+				{
+					Title: "B",
+					Width: 4,
+					Cell: func(row tableRowData, _ int) element.Element {
+						return element.Text{Child: row.State}
+					},
+				},
+			},
+			Rows:   []tableRowData{{Name: "ab cd", State: "ok"}},
+			Footer: footer,
+			Style:  element.TableStyle{Padding: -1, Separator: "|"},
+		}
+	}
+
+	t.Run("should_wrap_a_cell_inside_its_column_and_keep_separators_aligned", func(t *testing.T) {
+		table := newWrappedTable(nil)
+		frame := newFrameRecorder(8, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 8, Height: 3})
+
+		table.Paint(painter)
+
+		for y, want := range []string{"A  |B   ", "ab |ok  ", "cd |    "} {
+			if got := frame.row(y); got != want {
+				t.Fatalf("row %d = %q, want %q", y, got, want)
+			}
+		}
+	})
+
+	t.Run("should_wrap_a_footer_cell_inside_its_column", func(t *testing.T) {
+		table := newWrappedTable([]element.Element{
+			element.Text{Child: "longer"},
+			element.Text{Child: "ok"},
+		})
+		frame := newFrameRecorder(8, 5)
+		painter := element.NewPainter(frame, element.Rect{Width: 8, Height: 5})
+
+		table.Paint(painter)
+
+		for y, want := range []string{"A  |B   ", "ab |ok  ", "cd |    ", "lon|ok  ", "ger|    "} {
+			if got := frame.row(y); got != want {
+				t.Fatalf("row %d = %q, want %q", y, got, want)
+			}
+		}
+	})
+}
+
 func TestTableClick(t *testing.T) {
 	newTable := func(clicks *[]int) element.Table[tableRowData] {
 		return element.Table[tableRowData]{
