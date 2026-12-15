@@ -53,9 +53,39 @@ offset := ranch.UseMotion(&app.Offset, target, ranch.Transition{
 The field identifies the animation across frames and seeds it with its initial
 value. `UseMotion` returns the stepped value and writes it back to the field.
 
+## Animate
+
+`ranch.Animate` is the element form of an animation for discrete frames, such as
+a spinner:
+
+```go
+ranch.Animate{
+	Children: []ranch.Element{
+		ranch.Text{Child: "⠋"},
+		ranch.Text{Child: "⠙"},
+		ranch.Text{Child: "⠹"},
+	},
+	DurationMs: 400,
+	Transition: ranch.TransitionTween,
+	Ease:       ranch.EaseLinear,
+}
+```
+
+- `Children` are the frames shown in order, one at a time.
+- `DurationMs` is the time for one full pass through the frames. Zero shows the
+  first frame without animating.
+- `Transition` selects the timing: `TransitionTween` uses `Ease`,
+  `TransitionSpring` uses linear timing, and `TransitionInstant` shows the first
+  frame.
+- `Ease` is `EaseLinear` (zero), `EaseIn`, `EaseOut`, or `EaseInOut`.
+
+The pass repeats while the element is painted. `Animate` measures the largest
+frame so the layout stays still, and marks the frame clock active so the engine
+keeps drawing until the element leaves the tree. The application starts no timer.
+
 ## Scheduling
 
-While any registered motion value is active, the engine draws frames at
-`Options.MaxFPS`. When every value settles, the loop goes idle and waits for state
-updates, input, or a new `Set`. Changing the target while a value is moving keeps
-the motion going instead of restarting from rest.
+While any registered motion value or painted `Animate` element is active, the
+engine draws frames at `Options.MaxFPS`. When every value settles, the loop goes
+idle and waits for state updates, input, or a new `Set`. Changing the target while
+a value is moving keeps the motion going instead of restarting from rest.

@@ -3,6 +3,11 @@
 `ranch.Input` draws a controlled one-line text field. The application owns the
 value and the focus flag, and the engine turns key presses into edits.
 
+`Input` is the single-line field used for prompts, search boxes, and the message
+composer of a chat interface. ranch is built to run agentic harnesses and
+streaming chat front ends in the terminal, so `Input` stays small and
+predictable for the prompt row.
+
 ```go
 ranch.Input{
 	Style: ranch.InputStyle{
@@ -42,6 +47,8 @@ ranch.Input{
 - `Placeholder` is the placeholder foreground.
 - `Cursor` is the background of the cursor cell. `ColorDefault` reverses the
   cursor cell instead.
+- `Attrs` sets text attributes on the value, using the `ranch.Attrs` flags from
+  [styles](styles.md).
 - `Alignment` places the value and cursor horizontally inside the row. The zero
   value starts at the left edge.
 

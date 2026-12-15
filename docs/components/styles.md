@@ -54,8 +54,9 @@ Used by `Text`.
 - `Alignment` places each wrapped line horizontally inside the text rect.
 - `Wrap` is a `ranch.WrapStyle` with `Overflow`, `MaxLine`, and `SoftWrap` for
   clipping, ellipsis, fade, and line limits.
-- `Bold`, `Dim`, `Italic`, `Underline`, `Reverse`, and `Strike` turn on one text
-  attribute each. A terminal that does not support an attribute ignores it.
+- `Bold`, `Dim`, `Italic`, `Underline`, `Blink`, `Reverse`, `Strike`, `Hidden`,
+  and `Overline` turn on one text attribute each. A terminal that does not
+  support an attribute ignores it.
 
 ## BoxStyle
 
@@ -66,7 +67,7 @@ padding and border included.
 ## InputStyle
 
 Used by `Input`. See [input.md](input.md). The fields are `Color`,
-`Background`, `Placeholder`, `Cursor`, and `Alignment`.
+`Background`, `Placeholder`, `Cursor`, `Attrs`, and `Alignment`.
 
 ## ImageStyle
 
@@ -91,9 +92,9 @@ color wins.
 - `Attrs` is a set of `ranch.Attrs` flags combined with `|`.
 
 The flags are `style.Bold`, `style.Dim`, `style.Italic`, `style.Underline`,
-`style.Blink`, `style.Reverse`, and `style.Strike`. `TextStyle` exposes all of
-them except `Blink`, so a custom element that needs blink writes a `ranch.Style`
-directly through `Painter.Set`. `Style.IsDefault()` reports whether the style
+`style.Blink`, `style.Reverse`, `style.Strike`, `style.Hidden`, and
+`style.Overline`. `TextStyle` exposes each one, and `InputStyle.Attrs` takes the
+same bits directly. `Style.IsDefault()` reports whether the style
 changes nothing, and `Style.SGR()` returns the escape sequence that turns it on.
 
 ## Painter overlay

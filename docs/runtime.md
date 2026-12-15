@@ -2,6 +2,8 @@
 
 `ranch.New(ranch.Options)` returns a `*ranch.Runtime`. The runtime owns the terminal, the frame buffers, and the loop that draws frames until the application quits. `New` validates the options and returns an error before touching the terminal. `Runtime.Render` starts the loop, and the end of `Render` or `Runtime.Close` restores the terminal.
 
+Frames are drawn by the sheep render engine, the internal cell-differ renderer. It is named for how sheep line up and move as a flock: each cell keeps its place, and only the cells that changed between frames are written to the terminal.
+
 ## Options
 
 - `ScreenMode` selects where frames are drawn. The zero value requests both modes. `ranch.InlineRenderer` draws in the normal screen buffer below the prompt. `ranch.AltRenderer` draws in the alternate screen buffer. When both are requested and the output is a terminal, the alternate screen wins because it leaves the scrollback untouched. Other outputs draw inline.
