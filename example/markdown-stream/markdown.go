@@ -311,6 +311,7 @@ func parseInline(source string, base style.Style) []span {
 					link := base
 					link.Fg = style.BrightBlue
 					link.Attrs |= style.Underline
+					link.Link = rest[mid+2 : mid+2+end]
 					spans = append(spans, parseInline(rest[1:mid], link)...)
 					i += mid + 2 + end + 1
 					continue
