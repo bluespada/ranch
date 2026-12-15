@@ -321,7 +321,7 @@ func TestRuntimeFrameSkipping(t *testing.T) {
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		defer writer.Close()
-		runtime, err := New(Options{MaxFPS: 1000, In: reader, Out: io.Discard})
+		runtime, err := New(Options{MaxFPS: 1000, CtrlCExit: true, In: reader, Out: io.Discard})
 		if err != nil {
 			t.Fatalf("New() error = %v, want nil", err)
 		}
@@ -349,7 +349,7 @@ func TestRuntimeFrameSkipping(t *testing.T) {
 		runtime.Wake()
 		waitRuntimeRenders(t, component, 3)
 
-		go func() { _, _ = writer.Write([]byte("q")) }()
+		go func() { _, _ = writer.Write([]byte("\x03")) }()
 		select {
 		case err := <-done:
 			if err != nil {
@@ -364,7 +364,7 @@ func TestRuntimeFrameSkipping(t *testing.T) {
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		defer writer.Close()
-		runtime, err := New(Options{MaxFPS: 200, In: reader, Out: io.Discard})
+		runtime, err := New(Options{MaxFPS: 200, CtrlCExit: true, In: reader, Out: io.Discard})
 		if err != nil {
 			t.Fatalf("New() error = %v, want nil", err)
 		}
@@ -385,7 +385,7 @@ func TestRuntimeFrameSkipping(t *testing.T) {
 		component.State.Update(func() { component.State.Count = 3 })
 		waitRuntimeRenders(t, component, 2)
 
-		go func() { _, _ = writer.Write([]byte("q")) }()
+		go func() { _, _ = writer.Write([]byte("\x03")) }()
 		select {
 		case err := <-done:
 			if err != nil {
