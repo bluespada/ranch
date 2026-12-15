@@ -1,25 +1,19 @@
 # State and stores
 
-ranch uses one actor queue for two scopes of state. The split is about ownership. Both layers queue mutations, apply them on the render goroutine, and wake the frame loop through the same binding.
+ranch has two scopes of state. Component state belongs to one component, and a keyed store is shared by whatever holds its pointer. Both use the same mutation queue, apply mutations on the render goroutine, and wake the frame loop through the same binding.
 
 ## Component state
 
-Component state is implemented today.
+Embed `ranch.State` in the component's state struct. Mutations go through `State.Update`, which queues a function and wakes the loop when a wake function is bound. `Update` is safe to call from any goroutine, so background workers and handlers can queue changes without locks.
 
-- Embed `ranch.State` in the component's state struct.
-- Embed `ranch.StateSet` in the component and register each state with `app.Use`.
-- Queue mutations with `State.Update`.
-- Apply queued mutations in `ApplyStateUpdates`, which the engine calls before each frame.
-- Read fields in `Render` with `ranch.UseState(&field)`.
-- Read `ranch.TerminalSize()` for responsive layout.
+Before each frame the engine calls `ApplyStateUpdates`, which must call `State.Apply`. `Apply` runs the queued mutations in submission order on the render goroutine and clears the queue. `State.Pending` reports whether a mutation is waiting. `State.BindWake(wake)` installs the wake function and a nil argument clears it. `Runtime.BindState` installs the frame loop's wake function for you.
 
-Use component state for fields only that component needs, such as a draft value, focus flag, cursor, or transient display state.
+Inside `Render`, read a field through `ranch.UseState(&field)`. It returns the value and records that the frame read the field.
 
 ```go
 type AppState struct {
 	ranch.State
-	Draft   string
-	Editing bool
+	Count int
 }
 
 type App struct {
@@ -37,152 +31,110 @@ func (app *App) ApplyStateUpdates() {
 	app.State.Apply()
 }
 
+func (app *App) Increment() {
+	app.State.Update(func() {
+		app.State.Count++
+	})
+}
+
 func (app *App) Render() ranch.Element {
-	draft := ranch.UseState(&app.State.Draft)
-	editing := ranch.UseState(&app.State.Editing)
-	_, _ = draft, editing
-	return ranch.Text{Child: draft}
+	count := ranch.UseState(&app.State.Count)
+	return ranch.Text{Child: fmt.Sprintf("count: %d", count)}
 }
 ```
 
-`Runtime.Render` binds every state in the component's `StateSet` before the loop starts. This keeps a component's state registration local and still works when the component owns many states. `Runtime.BindState` remains for states created outside a component.
+`ranch.StateSet` registers the states a component uses. `Use(state)` ignores a nil state and appends the state to the set. A keyed store is also indexed by its `Key()` value. `UsedStates()` reports the registered states in order, and `LookupState(key)` returns the registered state with that key and whether it was found.
+
+`Runtime.Render` binds every state returned by `UsedStates` before the loop starts. `StateSet` implements both `StateUser` and `StateLookup` for this. `Runtime.BindState` remains available for a state created outside a component.
+
+Using any bound state turns off ticker drawing for the whole component. Other sources of change, such as a time-based animation or an unbound polled value, then call `Runtime.Wake` when they need a frame. Background state updates coalesce into one frame and respect `MaxFPS`. Input and resize events draw immediately. An application that binds no state keeps drawing on every tick.
 
 ## Shared stores
 
-Shared stores are implemented on top of `ranch.State`. A store is not automatically global. Its scope is where the pointer lives.
+`ranch.Store[T]` owns a typed value under a string key and embeds `ranch.State`, so it uses the same mutation queue and wake binding. A store is not automatically global. Its scope is wherever its pointer lives:
 
-- App-global store: created once in `main` and passed to components.
-- Screen store: created once and passed to the components on that screen.
-- Component store: owned by one component and never passed out.
+- An app-wide store is created once in `main` and passed to components.
+- A screen store is created once and passed to the components on that screen.
+- A component store is owned by one component and never passed out.
 
-`Store[T]` owns a typed value under a string key and embeds `ranch.State`, so it keeps the same queue and wake behavior.
+Create a store before `Render`:
 
 ```go
 type TodoState struct {
 	Tasks []Task
 }
 
-type TodoStore struct {
-	*ranch.Store[TodoState]
-}
-
-func NewTodoStore() (*TodoStore, error) {
-	store, err := ranch.NewStore("todos", TodoState{
-		Tasks: []Task{{Label: "read the README"}},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &TodoStore{Store: store}, nil
-}
-
-func (store *TodoStore) Toggle(index int) error {
-	return store.Update(func(state *TodoState) {
-		state.Tasks[index].Done = !state.Tasks[index].Done
-	})
+todo, err := ranch.NewStore("todos", TodoState{
+	Tasks: []Task{{Label: "read the README"}},
+})
+if err != nil {
+	// handle initialization error
 }
 ```
 
-The component reads the store by key:
-
-```go
-func (app *App) Render() ranch.Element {
-	todos := ranch.UseStore[TodoState]("todos")
-	return ranch.Text{Child: todos.Tasks[0].Label}
-}
-```
-
-Register the store with the component, or bind it once before `Render`:
+Register the store with the component so `UseStore` can find it, and bind its wake function the same way as any other state:
 
 ```go
 type App struct {
 	ranch.StateSet
-	Store *TodoStore
+	Todos *ranch.Store[TodoState]
 }
 
-func NewApp(store *TodoStore) *App {
-	app := &App{Store: store}
-	app.Use(store)
+func NewApp(todos *ranch.Store[TodoState]) *App {
+	app := &App{Todos: todos}
+	app.Use(todos)
 	return app
 }
 ```
 
+Read it by key inside `Render`:
+
 ```go
-store, err := NewTodoStore()
-if err != nil {
-	// handle initialization error
+func (app *App) Render() ranch.Element {
+	todos := ranch.UseStore[TodoState]("todos")
+	if len(todos.Tasks) == 0 {
+		return ranch.Text{Child: "no tasks"}
+	}
+	return ranch.Text{Child: todos.Tasks[0].Label}
 }
-render.BindState(store)
 ```
 
-`Store[T]` embeds `State`, so it promotes `BindWake` and satisfies `WakeBinder`. `StateSet` also indexes keyed stores by `Key()`, which lets `UseStore[T]("todos")` resolve the store from the component currently rendering.
+Register every store with `StateSet.Use` before `Render`. `Runtime.BindState(store)` binds the wake function for a store created outside a component, but `UseStore` resolves stores through the component's `StateLookup`. It returns the zero value when the key is missing or the registered store has a different type.
+
+## Store methods and errors
+
+- `Store.Key()` reports the key passed to `NewStore`, or an empty string on a nil receiver.
+- `Store.Version()` reports how many mutations have been applied, or zero on a nil receiver.
+- `Store.Update(mutate func(*T)) error` queues a typed mutation. The mutation runs on the render goroutine when `Apply` runs, and the version increments after it finishes. `Store[T]` embeds `State`, so `Apply`, `Pending`, and `BindWake` are promoted from it.
+
+The store API returns errors at the call boundary:
+
+- `ErrEmptyStoreKey` is returned by `NewStore` when the key is empty.
+- `ErrStoreInRender` is returned by `NewStore` when called while `Render` is running. Create stores before the loop starts; a store created in `Render` would be recreated every frame and lose queued mutations.
+- `ErrNilStore` is returned by `Store.Update` on a nil receiver.
+- `ErrNilMutation` is returned by `Store.Update` when the mutation function is nil.
+
+`UseStore` is a render hook and returns no error. A failed lookup must not leave a half-built tree, so it returns the zero value instead. A wrong key or wrong type is a programming error.
 
 ## Updates and applying
 
-`Store.Update` queues a typed mutation and wakes the runtime. The mutation runs on the render goroutine when `Apply` runs. It must not run while `Render` is reading the value.
+`Store.Update` queues a typed mutation and wakes the runtime through the embedded `State`. The mutation runs on the render goroutine when `Apply` runs, never while `Render` is reading the value.
 
-A component that owns one or more stores applies them in `ApplyStateUpdates`:
+A component that owns stores applies them in `ApplyStateUpdates`:
 
 ```go
 func (app *App) ApplyStateUpdates() {
-	app.Store.Apply()
+	app.Todos.Apply()
 	app.State.Apply()
 }
 ```
 
-Automatic apply registration is not part of the first Store version. Explicit application keeps the ordering visible when a component owns both local state and a shared store.
+Automatic apply registration is not part of the store API. The explicit call keeps ordering visible when a component owns both local state and a shared store.
 
-## Error contract
+Two stores apply in separate queues. There is no transaction API because a transaction would need its own owner and a rollback contract. If two changes must be atomic, put them in one store.
 
-The actor queue must not turn a bad call into silent state loss or a stale frame. Errors are returned at the call boundary. Design constraints are documented and stay out of error returns.
+## Version tracking
 
-### Errors returned by the store API
+Each applied mutation increments the store's version. `UseStore` records the store and the version it read in the current frame session. Frame skipping from recorded reads is not enabled yet. A later pass can compare versions before `Render` and skip a frame when no dependency changed.
 
-- `ErrEmptyStoreKey` is returned by `NewStore` when the key is empty.
-- `ErrStoreInRender` is returned by `NewStore` when called while `Render` is running. Stores must be created before the frame loop starts, otherwise the store is recreated every frame and its queued mutations are lost.
-- `ErrNilStore` is returned by store methods that return errors when the receiver is nil.
-- `ErrNilMutation` is returned by `Store.Update` when the mutation function is nil.
-
-`UseStore` is a render hook and stays infallible because a failed lookup must not leave a partially built tree. It returns the zero value when the key is not registered in the component or the registered store has a different type. Register every store with `app.Use` before `Render`; wrong keys and wrong types are programming errors covered by tests.
-
-### Constraints that are not errors
-
-- **Whole-state reads**: `UseStore[T](key)` returns the whole store value and records the store version. A selector API that reads a subset can be added later. Until then, derive values from the returned state inside `Render`.
-- **Cross-store transactions**: two stores apply in separate queues. There is no transaction API, because a transaction would need a separate owner and a rollback contract. If two changes must be atomic, put them in one store.
-- **Apply registration**: a component applies each store it owns. Missing the call is a component bug. The pattern is shown above and should be covered by tests.
-- **Store lifetime**: a store is created once outside `Render` and bound before the loop. `NewStore` rejects creation during `Render` with `ErrStoreInRender`.
-- **Over-fragmentation**: one store per domain is the useful unit. Tiny stores make dependencies harder to follow. Keep transient UI fields in component state.
-
-## Store version tracking
-
-`Store[T]` keeps a version counter:
-
-```go
-type Store[T any] struct {
-	ranch.State
-	key     string
-	value   T
-	version atomic.Uint64
-}
-```
-
-Each applied mutation increments the version. `UseStore` records the store and the version it read in the frame session. A later phase can compare those versions before calling `Render` and skip a frame when no dependency changed.
-
-A selector API can be added later. Version tracking answers whether the store changed. Selector equality will answer whether the selected value changed. Keep the two checks separate so a selector that allocates a slice does not silently disable frame skipping.
-
-## Testing obligations
-
-Every store behavior should be covered before it ships:
-
-- an empty key returns `ErrEmptyStoreKey`;
-- an update queues the mutation and wakes the runtime;
-- the mutation runs only after `Apply`;
-- the version increments once per applied mutation;
-- a nil store returns `ErrNilStore`;
-- a nil mutation returns `ErrNilMutation`;
-- creating a store during `Render` returns `ErrStoreInRender`;
-- `UseStore` returns the registered value and records the store version;
-- a keyed store is indexed by `StateSet.LookupState`;
-- a bound store draws after a state update;
-- an idle bound store skips ticker draws;
-- an unbound store survives a ticker frame without losing queued work.
+`UseStore` returns the whole store value. A selector API is not implemented. When one is added, a selector that allocates a slice must not silently disable frame skipping, so version checks and selector equality should stay separate checks.

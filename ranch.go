@@ -53,8 +53,6 @@ type Options struct {
 	// Mouse asks the terminal to report pointer events so OnClick runs. It is off by
 	// default because reporting takes the mouse from the terminal: while it is on,
 	// dragging over text selects inside the application instead of in the terminal.
-	// pi's inline renderer never captures the mouse, and its alternate screen makes
-	// the same trade with an option.
 	Mouse bool
 	// Hover asks the terminal to report pointer motion without a button, so the
 	// engine can change the pointer shape while it hovers a resizable edge. It
@@ -65,9 +63,9 @@ type Options struct {
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. A terminal that accelerates wheel input itself always moves one row.
 	WheelLines int
-	// In and Out are the streams keys are read from and frames are written to.
-	// They default to os.Stdin and os.Stdout.
-	In  io.Reader
+	// In is the stream keys are read from. It defaults to os.Stdin.
+	In io.Reader
+	// Out is the stream frames are written to. It defaults to os.Stdout.
 	Out io.Writer
 }
 

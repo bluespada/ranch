@@ -18,7 +18,6 @@ type Unmounted interface {
 // State queued.
 //
 //	type App struct {
-//		ranch.Element
 //		State AppState
 //	}
 //

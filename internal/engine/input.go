@@ -341,6 +341,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		if text := e.SelectedText(); text != "" {
 			e.root.SelectAt(e.selection.Anchor, text)
 		}
+		e.selection = nil
 	}
 }
 

@@ -122,8 +122,11 @@ var attributeCodes = [...]struct {
 
 // Style is the foreground color, background color and attributes of a cell.
 type Style struct {
-	Fg    Color
-	Bg    Color
+	// Fg is the foreground color.
+	Fg Color
+	// Bg is the background color.
+	Bg Color
+	// Attrs is the set of text attributes.
 	Attrs Attrs
 }
 

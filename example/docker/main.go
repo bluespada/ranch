@@ -510,9 +510,10 @@ func (app *App) Render() ranch.Element {
 		rightWidth := max(width-leftWidth-3, 1)
 		bodyChildren = append(bodyChildren, ranch.Box{
 			Style: ranch.BoxStyle{
-				Width:      1,
-				Height:     bodyHeight,
-				Background: ranch.ColorHex("#3B4048"),
+				Width:  1,
+				Height: bodyHeight,
+				Border: ranch.BorderOutline{Left: true},
+				Color:  ranch.ColorHex("#3B4048"),
 			},
 			Resize: ranch.ResizeRight,
 			OnResize: func(delta ranch.Size) {

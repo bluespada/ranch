@@ -1,44 +1,33 @@
 // Package ranch renders terminal interfaces from a tree of elements.
 //
-// An application returns a tree on every frame. The engine paints the tree into
-// a cell buffer and keeps two buffers: the frame it painted last and the frame it
-// just painted. Only the cells that differ go to the terminal, so a widget that
-// changes one character costs one cursor move and one character instead of a
-// repaint of the screen.
+// An application returns a tree on every frame. ranch measures the tree, paints
+// it into a cell buffer, and compares that buffer with the previous frame. Only
+// cells whose character or style changed reach the terminal. The internal
+// renderer is the sheep render engine, which does cell differ rendering.
 //
-//	type App struct {
-//		ranch.Element
-//	}
+// A minimal application:
 //
-//	func NewApp() *App { return &App{} }
+//	type App struct{}
 //
-//	func (app *App) Render() ranch.Element {
-//		return ranch.Box{
-//			Border: ranch.BorderRounded,
-//			Children: []ranch.Element{
-//				ranch.Text{Child: "Hello"},
-//				ranch.Text{Child: "World"},
-//			},
-//		}
+//	func (App) Render() ranch.Element {
+//		return ranch.Text{Child: "Hello, ranch"}
 //	}
 //
 //	func main() {
-//		render, err := ranch.New(ranch.Options{
-//			ScreenMode: ranch.InlineRenderer | ranch.AltRenderer,
-//			MaxFPS:     30,
-//		})
+//		render, err := ranch.New(ranch.Options{})
 //		if err != nil {
 //			log.Fatal(err)
 //		}
 //		defer render.Close()
-//		if err := render.Render(NewApp()); err != nil {
+//		if err := render.Render(App{}); err != nil {
 //			log.Fatal(err)
 //		}
 //	}
 //
-// The node types live in the element and style packages. This package re-exports
-// the ones a tree needs, so an application can be written with one import.
+// The node types live in pkg/element and pkg/style. This package re-exports the
+// ones a tree needs, so an application can be written with one import.
 //
-// Rendering stops when the user presses q, Q, Escape or Control-C. A terminal
-// that receives no keys still redraws at the configured frame rate.
+// Rendering stops when the user presses q, Q, or Escape, or Control-C when
+// Options.CtrlCExit is true. A terminal that receives no keys still redraws at
+// the configured frame rate.
 package ranch

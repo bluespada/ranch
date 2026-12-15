@@ -61,7 +61,8 @@ ranch.Box{
 
 `BorderOutline{}` with no side set draws all four sides. Setting any side field
 selects only the sides that are true, so `ranch.BorderOutline{Bottom: true}`
-draws one line under the box.
+draws one line under the box. `BorderNone{}` draws no frame, and a nil `Border`
+does the same. Only `BorderOutline` and `BorderNone` implement `BorderStyle`.
 
 ```go
 ranch.BorderOutline{Top: true, Bottom: true}

@@ -47,10 +47,14 @@ const (
 
 // StylePadding is the space a Box reserves between its border and its children.
 type StylePadding struct {
-	Top    int
-	Right  int
+	// Top is the number of empty rows above the children.
+	Top int
+	// Right is the number of empty columns to the right of the children.
+	Right int
+	// Bottom is the number of empty rows below the children.
 	Bottom int
-	Left   int
+	// Left is the number of empty columns to the left of the children.
+	Left int
 }
 
 // Horizontal reports the cells the padding uses on the left and the right.
@@ -86,10 +90,14 @@ func (BorderNone) border() {}
 // A BorderOutline with no side set draws all four sides, so BorderOutline{}
 // frames the box and BorderOutline{Bottom: true} draws only the bottom line.
 type BorderOutline struct {
-	Top    bool
+	// Top draws the top side.
+	Top bool
+	// Bottom draws the bottom side.
 	Bottom bool
-	Left   bool
-	Right  bool
+	// Left draws the left side.
+	Left bool
+	// Right draws the right side.
+	Right bool
 }
 
 func (b BorderOutline) sides() (top, bottom, left, right bool) {
@@ -129,9 +137,11 @@ type BoxStyle struct {
 	Flex Flex
 	// Gap is the number of empty cells between two children.
 	Gap int
-	// Width and Height fix the outer size of the box, border and padding
-	// included, when positive. Zero fits the content.
-	Width  int
+	// Width fixes the outer width of the box, border and padding included, when
+	// positive. Zero fits the content.
+	Width int
+	// Height fixes the outer height of the box, border and padding included, when
+	// positive. Zero fits the content.
 	Height int
 	// Justify distributes children along the main axis when the box has spare
 	// room from Width, Height, or the parent.
@@ -179,14 +189,18 @@ type TextStyle struct {
 	Color style.Color
 	// Background is the background color.
 	Background style.Color
-	// Bold, Dim, Italic, Underline, Reverse and Strike turn on one text
-	// attribute each. A terminal that does not support one ignores it.
-	Bold      bool
-	Dim       bool
-	Italic    bool
+	// Bold draws the text in a heavier weight.
+	Bold bool
+	// Dim draws the text fainter.
+	Dim bool
+	// Italic draws the text in italics.
+	Italic bool
+	// Underline draws a line under the text.
 	Underline bool
-	Reverse   bool
-	Strike    bool
+	// Reverse swaps the foreground and background.
+	Reverse bool
+	// Strike draws a line through the text.
+	Strike bool
 }
 
 // appearance converts the per attribute fields into one style.Style.

@@ -148,15 +148,19 @@ const (
 	ButtonWheelRight
 )
 
-// Mouse is one pointer event. X is the column and Y the row in frame cells, with
-// (0,0) the top left cell of the frame, so a handler never deals with screen
-// coordinates.
+// Mouse is one pointer event in frame cells, with (0,0) the top left cell of the
+// frame, so a handler never deals with screen coordinates.
 type Mouse struct {
-	X      int
-	Y      int
+	// X is the column in frame cells.
+	X int
+	// Y is the row in frame cells.
+	Y int
+	// Button is the button the event belongs to.
 	Button MouseButton
-	Mods   Mods
-	Kind   MouseKind
+	// Mods are the modifiers held while the event arrived.
+	Mods Mods
+	// Kind tells what the pointer did.
+	Kind MouseKind
 }
 
 func (Mouse) event() {}
@@ -171,8 +175,11 @@ type Event interface {
 // Mods and Key are matched exactly and the event kind is ignored, so one bind
 // answers a press, a repeat and a release alike.
 type Keybind struct {
-	Mods    Mods
-	Key     KeyCode
+	// Mods are the modifiers the key must carry.
+	Mods Mods
+	// Key is the key code the bind matches.
+	Key KeyCode
+	// Handler runs when the bind matches. A nil handler still consumes the key.
 	Handler func()
 }
 

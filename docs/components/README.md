@@ -14,4 +14,6 @@ tree with one import.
 
 All elements implement `ranch.Element`. An element value is copied every frame,
 so it must not hold mutable state. Keep state in the component and rebuild the
-tree in `Render`, as described in [state and stores](../state.md).
+tree in `Render`, as described in [state and stores](../state.md). For the
+`Element` and `Painter` interfaces behind these components, see [custom
+elements](../custom-elements.md).

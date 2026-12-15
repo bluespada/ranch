@@ -52,7 +52,9 @@ still reach the application or the engine, so an application can bind them to
 focus changes or submit actions.
 
 The editor appends and backspaces at the end of the value. Cursor movement with
-arrows is not implemented yet.
+arrows is not implemented yet. A rejected key leaves `OnChange` uncalled. For
+example, a letter in a `NumberInput` is consumed by the field but does not
+change `Value`.
 
 ## Measurement
 

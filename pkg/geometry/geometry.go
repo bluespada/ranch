@@ -7,22 +7,30 @@ package geometry
 
 // Point is a cell position.
 type Point struct {
+	// X is the column.
 	X int
+	// Y is the row.
 	Y int
 }
 
 // Size is a width and a height measured in terminal cells.
 type Size struct {
-	Width  int
+	// Width is the number of columns.
+	Width int
+	// Height is the number of rows.
 	Height int
 }
 
 // Rect is a rectangle in terminal cells. X is the column and Y the row of its top
 // left cell.
 type Rect struct {
-	X      int
-	Y      int
-	Width  int
+	// X is the column of the left edge.
+	X int
+	// Y is the row of the top edge.
+	Y int
+	// Width is the number of columns the rect covers.
+	Width int
+	// Height is the number of rows the rect covers.
 	Height int
 }
 

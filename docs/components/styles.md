@@ -6,7 +6,7 @@ the same value as `style.Color` from `pkg/style`.
 ## Colors
 
 - `ranch.ColorDefault` leaves the terminal's own foreground or background in
-  place. It is the zero value.
+  place. It is the zero value and is the same as `style.Default`.
 - The 16 ANSI constants are `ColorBlack`, `ColorRed`, `ColorGreen`,
   `ColorYellow`, `ColorBlue`, `ColorMagenta`, `ColorCyan`, `ColorWhite`, and
   their `ColorBright*` versions such as `ColorBrightCyan` and
@@ -19,6 +19,8 @@ the same value as `style.Color` from `pkg/style`.
   6 hex digits are accepted. Any other text returns `ColorDefault`, so a typo
   in a theme leaves the cell in the terminal's own color instead of painting it
   black.
+- `style.ANSI(index)` returns one of the 16 basic colors by index. It is
+  available from `pkg/style` rather than re-exported by `ranch`.
 
 The renderer emits the 16 basic colors as `30` to `37` and `90` to `97` for the
 foreground and `40` to `47` and `100` to `107` for the background. A
@@ -33,10 +35,6 @@ Used by `Text`.
 - `Background` is the background behind the glyphs.
 - `Bold`, `Dim`, `Italic`, `Underline`, `Reverse`, and `Strike` turn on one text
   attribute each. A terminal that does not support an attribute ignores it.
-
-`ranch.Style` and `ranch.Attrs` expose the low-level form used by the cell
-buffer, including `style.Bold`, `style.Dim`, `style.Italic`,
-`style.Underline`, `style.Blink`, `style.Reverse`, and `style.Strike`.
 
 ## BoxStyle
 
@@ -54,6 +52,20 @@ Used by `Input`. See [input.md](input.md). The fields are `Color`,
 Used by `Table`. See [table.md](table.md). The header, selected row, footer, and
 separator each have a color field. The selected row can fill the foreground or
 background of a cell that left that color unset, and a cell's own color wins.
+
+## Low-level styles
+
+`ranch.Style` is an alias for `style.Style`. It has three fields:
+
+- `Fg` is the foreground color.
+- `Bg` is the background color.
+- `Attrs` is a set of `ranch.Attrs` flags combined with `|`.
+
+The flags are `style.Bold`, `style.Dim`, `style.Italic`, `style.Underline`,
+`style.Blink`, `style.Reverse`, and `style.Strike`. `TextStyle` exposes all of
+them except `Blink`, so a custom element that needs blink writes a `ranch.Style`
+directly through `Painter.Set`. `Style.IsDefault()` reports whether the style
+changes nothing, and `Style.SGR()` returns the escape sequence that turns it on.
 
 ## Painter overlay
 

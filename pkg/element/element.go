@@ -25,11 +25,14 @@ type (
 	Point = geometry.Point
 )
 
-// Constraints bound one measure pass. MaxWidth is the width the parent can give
-// the element. MaxHeight 0 means the parent does not limit the height, so the
-// element may report the height its content needs.
+// Constraints bound one measure pass.
 type Constraints struct {
-	MaxWidth  int
+	// MaxWidth is the width the parent can give the element. Zero means the
+	// parent does not limit the width.
+	MaxWidth int
+	// MaxHeight is the height the parent can give the element. Zero means the
+	// parent does not limit the height, so the element may report the height its
+	// content needs.
 	MaxHeight int
 	// Env is the geometry the element is measured in, the same environment Paint
 	// receives from its painter. An element that changes shape with the window

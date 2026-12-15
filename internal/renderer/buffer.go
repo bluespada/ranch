@@ -1,9 +1,9 @@
 // Package renderer turns painted cells into terminal output.
 //
 // The engine keeps two buffers. It paints a frame into the back buffer and asks
-// Diff what changed since the front buffer, so a frame that changes one cell
-// costs one cursor move and one character instead of a full repaint. This cell
-// differ rendering is the sheep render engine at work.
+// Diff what changed since the front buffer. A frame that changes one cell costs
+// one cursor move and one character instead of a full repaint. That diff is the
+// cell differ rendering the sheep render engine is named for.
 package renderer
 
 import (

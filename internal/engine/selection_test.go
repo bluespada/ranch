@@ -90,8 +90,32 @@ func TestMouseSelection(t *testing.T) {
 		if clicks != 0 {
 			t.Fatalf("clicks = %d, want 0", clicks)
 		}
-		if got := engine.SelectedText(); got != "hit" {
-			t.Fatalf("SelectedText() = %q, want %q", got, "hit")
+		if got := engine.SelectedText(); got != "" {
+			t.Fatalf("SelectedText() = %q, want empty after release", got)
+		}
+	})
+
+	t.Run("should_clear_the_highlight_on_the_frame_after_release", func(t *testing.T) {
+		var out strings.Builder
+		var clicks int
+		engine := selectionEngine(&out, Config{})
+		root := textRoot(&clicks)
+		if err := engine.draw(root); err != nil {
+			t.Fatalf("draw() error = %v, want nil", err)
+		}
+
+		engine.dispatch(press(0, 0), Hooks{})
+		engine.dispatch(motion(1, 0), Hooks{})
+		engine.dispatch(release(1, 0), Hooks{})
+		if err := engine.draw(root); err != nil {
+			t.Fatalf("draw() error = %v, want nil", err)
+		}
+
+		if got := engine.front.Cell(0, 0).Style.Attrs; got != 0 {
+			t.Fatalf("cell(0,0) attrs = %v, want none after release", got)
+		}
+		if got := engine.front.Cell(1, 0).Style.Attrs; got != 0 {
+			t.Fatalf("cell(1,0) attrs = %v, want none after release", got)
 		}
 	})
 

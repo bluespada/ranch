@@ -26,7 +26,7 @@ func UseState[T any](value *T) T {
 // rendered, the value a browser calls innerWidth and innerHeight. Build a
 // responsive tree from it:
 //
-//	width := return ranch.TerminalSize().Width
+//	width := ranch.TerminalSize().Width
 //
 // It reports a zero size outside Render.
 func TerminalSize() Size {

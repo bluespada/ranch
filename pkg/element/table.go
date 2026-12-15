@@ -27,16 +27,21 @@ type Column[T any] struct {
 
 // TableStyle is the appearance of a Table.
 type TableStyle struct {
-	// HeaderColor, HeaderBackground, and HeaderBold style the title row.
-	HeaderColor      style.Color
+	// HeaderColor is the foreground of the title row.
+	HeaderColor style.Color
+	// HeaderBackground is the background of the title row.
 	HeaderBackground style.Color
-	HeaderBold       bool
-	// SelectedColor and SelectedBackground style the selected row. They only
-	// fill a color or attribute a cell left unset.
-	SelectedColor      style.Color
+	// HeaderBold draws the title row in a heavier weight.
+	HeaderBold bool
+	// SelectedColor is the foreground of the selected row. It only fills a color
+	// the cell left unset.
+	SelectedColor style.Color
+	// SelectedBackground is the background of the selected row. It only fills a
+	// color the cell left unset.
 	SelectedBackground style.Color
-	// FooterColor and FooterBackground style the footer row.
-	FooterColor      style.Color
+	// FooterColor is the foreground of the footer row.
+	FooterColor style.Color
+	// FooterBackground is the background of the footer row.
 	FooterBackground style.Color
 	// Separator sits between two columns. An empty separator draws one space.
 	Separator string
@@ -58,12 +63,20 @@ type TableStyle struct {
 // selects none. OnSelect receives the row index when a row is clicked. Footer,
 // when not empty, is laid out like one more row with the column alignment.
 type Table[T any] struct {
-	Columns  []Column[T]
-	Rows     []T
+	// Columns sets the order, header, and cells of the table.
+	Columns []Column[T]
+	// Rows holds the values passed to each Column.Cell.
+	Rows []T
+	// Selected picks the row that receives the selected style. Zero selects the
+	// first row. Use -1 for no selection.
 	Selected int
+	// OnSelect receives the row index when a data row is clicked. It needs
+	// Options.Mouse true.
 	OnSelect func(index int)
-	Footer   []Element
-	Style    TableStyle
+	// Footer holds one footer element per column, paired by position.
+	Footer []Element
+	// Style sets the appearance of the table.
+	Style TableStyle
 }
 
 // resolveStyle reports the horizontal padding, separator, and separator width.

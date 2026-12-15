@@ -1,0 +1,81 @@
+# Runtime and options
+
+`ranch.New(ranch.Options)` returns a `*ranch.Runtime`. The runtime owns the terminal, the frame buffers, and the loop that draws frames until the application quits. `New` validates the options and returns an error before touching the terminal. `Runtime.Render` starts the loop, and the end of `Render` or `Runtime.Close` restores the terminal.
+
+## Options
+
+- `ScreenMode` selects where frames are drawn. The zero value requests both modes. `ranch.InlineRenderer` draws in the normal screen buffer below the prompt. `ranch.AltRenderer` draws in the alternate screen buffer. When both are requested and the output is a terminal, the alternate screen wins because it leaves the scrollback untouched. Other outputs draw inline.
+- `MaxFPS` caps scheduled frame draws per second. The default is 30, and values above 240 are clamped to 240. Input and resize events draw immediately instead of waiting for the next tick.
+- `CtrlCExit` makes `Ctrl+C` stop the loop. It defaults to false. `q`, `Q`, and `Esc` always stop the loop.
+- `ClearOnExit` erases the visible inline block when the loop ends, so the shell prompt returns to that row. Rows that already scrolled into the terminal scrollback stay there. The alternate screen is restored by the terminal on its own.
+- `Mouse` asks the terminal to report pointer events so `OnClick`, `OnSelect`, and `OnResize` run. It defaults to false. With it off, ranch writes no mouse reporting sequences and terminal native selection keeps working.
+- `Hover` reports pointer motion without a button, which lets the pointer shape change over resizable edges. It requires `Mouse` and defaults to false because terminals send more motion input in this mode.
+- `WheelLines` sets a fixed row count per wheel event when positive. Zero selects the wheel accelerator described under [Scrolling](#scrolling).
+- `In` and `Out` replace `os.Stdin` and `os.Stdout` with an `io.Reader` and an `io.Writer`. This is useful for tests and for embedding the runtime.
+
+An unknown `ScreenMode` bit makes `ranch.New` return `ranch.ErrScreenMode`, which is an alias for `screen.ErrUnknownMode`. `ScreenMode` is an alias for `screen.Mode`, and `screen.Default` names `Inline | Alt`. Callers that use `pkg/screen` directly also have `Mode.Validate` and `screen.Resolve`.
+
+## Render and lifecycle
+
+`Runtime.Render(application any) error` accepts three forms of application:
+
+- a `Component` with a `Render() ranch.Element` method;
+- a static `Element`;
+- a `func() ranch.Element`.
+
+A `Component` or function builds a new tree on every frame. The tree is measured, painted into the back buffer, and discarded after the frame. `Render` blocks until a quit key ends the loop, then restores the terminal. Any other argument type makes `Render` return an error.
+
+A component can implement these optional interfaces:
+
+- `Mounted` with `OnMount()` starts work before the first frame, such as launching a background goroutine.
+- `Unmounted` with `OnUnmount()` stops that work after the loop ends and before the terminal is restored.
+- `Stateful` with `ApplyStateUpdates()` runs before each frame. The method applies queued mutations on the render goroutine.
+- `StateUser` with `UsedStates() []WakeBinder` is implemented by `ranch.StateSet`. `Render` binds every registered state before the loop starts.
+- `StateLookup` with `LookupState(key string) (WakeBinder, bool)` is also implemented by `ranch.StateSet`. It resolves a keyed store for `ranch.UseStore`.
+
+See [State and stores](state.md) for the mutation queue, store registration, and wake rules.
+
+## Runtime methods
+
+- `Render(application any) error` runs the frame loop and returns when a quit key stops it or the loop hits an error.
+- `Close() error` restores the terminal. It is safe before or after `Render` and safe to call more than once.
+- `Flush() error` sends buffered output to the terminal. `Render` flushes after every frame, so this is only needed for output written between frames.
+- `BindState(state WakeBinder)` binds a state to the loop wake. Call it before `Render` for state created outside a component. States registered through `StateSet` are bound automatically. A nil state is ignored. Once any state is bound, an idle ticker skips drawing, and a state update or `Wake` call draws the next frame.
+- `Wake()` asks the loop to draw without waiting for the next tick. Bound state updates call it for you. Call it directly for an animation, a polled value, or any change the engine cannot see.
+- `ScrollBy(rows int)` moves the alternate-screen viewport. Positive rows move toward older content and negative rows move toward the tail. Inline drawing ignores it because the terminal owns the scrollback.
+- `SelectedText() string` returns the current pointer selection text, or an empty string when nothing is selected. A selection needs `Options.Mouse` true. Dragging sets it while the button is held. Releasing sends the text to `OnSelect`, or bubbles it to a parent, and then clears the selection so the highlight disappears on the next frame. A click without a drag clears it too.
+
+## Hooks inside Render
+
+These functions read values for the current frame:
+
+- `ranch.UseState(&field)` returns the field value and records that the frame read it.
+- `ranch.UseStore[T](key)` returns the store value registered under `key` in the component's `StateSet`. It returns the zero value when the key is missing or the store has another type. See [State and stores](state.md).
+- `ranch.TerminalSize()` returns the terminal viewport size.
+- `ranch.ElementSize()` returns the box this element was given. At the root it is the frame box, which is the whole viewport on the alternate screen and the content height inline.
+- `ranch.ParentSize()` returns the parent element's box. It is zero at the root.
+
+The three size hooks return zero outside `Render`. `UseState` still returns the field value outside `Render` and records nothing without an active frame. Reads from `UseState` and `UseStore` are recorded for a future frame-skipping pass, which is not enabled yet.
+
+## Screen modes and resizing
+
+- `InlineRenderer` draws below the prompt in the normal buffer. The first frame prints in full at the cursor row. When content grows past the viewport, each new row scrolls the terminal and the rows that leave the top become terminal scrollback. The engine still keeps the full logical frame in memory.
+- `AltRenderer` draws in the alternate screen buffer. The frame owns the whole viewport, and the terminal restores the normal buffer on exit. The engine owns scrolling on this screen.
+- Zero or `InlineRenderer | AltRenderer` requests both. A terminal gets the alternate screen; other outputs get inline drawing.
+
+An inline frame stays on screen after exit with the cursor below it unless `ClearOnExit` is set. Rows already in the terminal scrollback remain there.
+
+A terminal resize runs layout again at the new size. An inline width change clears the screen and the terminal scrollback, which removes shell history above the frame, and prints the full frame again at the new width. The old rows may have wrapped for the previous width and terminal reflow makes them unreliable to reuse. An inline height-only change clears the visible screen and redraws from its top row while leaving scrollback intact. The alternate screen clears and redraws on any size change.
+
+## Scrolling
+
+On the alternate screen the engine owns scrolling. A frame taller than the viewport keeps its full height in the frame buffers, and scrolling moves a window over those rows.
+
+- The wheel scrolls one row for an isolated notch and up to six rows for a fast spin. A slice of a row carries into the next event. Set `Options.WheelLines` to a positive number for a fixed row count per event. Terminals that accelerate wheel input themselves always move one row.
+- `PgUp` and `PgDn` move by the viewport height minus two rows, so two rows of context stay visible. The engine handles these keys after application key handlers.
+- `Runtime.ScrollBy(rows)` moves the viewport from application code. Positive rows move toward older content.
+- Rows that arrive while the user is scrolled back increase the offset, so the view does not jump. Scrolling back to the tail reattaches the view to new rows.
+
+The terminal only sends wheel events when mouse reporting is on. An alternate-screen application needs `Options.Mouse` true for the wheel. Page keys and `Runtime.ScrollBy` work without it.
+
+Inline drawing delegates scrolling to the terminal. `Runtime.ScrollBy` does nothing inline because the rows above the frame already live in the terminal's scrollback.

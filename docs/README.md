@@ -1,6 +1,7 @@
 # Documentation
 
-- [State and stores](state.md) describes component state, keyed stores, the
-  error contract, and wake scheduling.
-- [Components](components/README.md) covers Box, Text, Input, Table, and the
-  styles and colors they use.
+- [Runtime and options](runtime.md) covers screen modes, lifecycle, the frame loop, scrolling, and runtime methods.
+- [State and stores](state.md) covers component state, keyed stores, mutation queues, and wake scheduling.
+- [Input](input.md) covers keys, keybinds, pointer events, selection, and resizing.
+- [Custom elements](custom-elements.md) covers Element, Painter, geometry, and hit testing.
+- [Components](components/README.md) covers Box, Text, Input, Table, and the style and color types they share.
