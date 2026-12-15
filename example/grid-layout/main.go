@@ -24,7 +24,7 @@ var cards = []card{
 	{title: "Rows", body: "StyleFlexRow places children left to right.", color: ranch.ColorBrightCyan},
 	{title: "Columns", body: "StyleFlexCol stacks children top to bottom.", color: ranch.ColorGreen},
 	{title: "Gap", body: "Gap keeps empty cells between children.", color: ranch.ColorYellow},
-	{title: "Padding", body: "Padding sits inside the border.", color: ranch.ColorMagenta},
+	{title: "Padding", body: "Padding sits inside the card.", color: ranch.ColorMagenta},
 	{title: "Sizing", body: "Width and Height fix an outer size.", color: ranch.ColorBlue},
 	{title: "Alignment", body: "Align places children across the other axis.", color: ranch.ColorRed},
 }
@@ -65,11 +65,11 @@ func (app App) Render() ranch.Element {
 			item := cards[start+i]
 			children = append(children, ranch.Box{
 				Style: ranch.BoxStyle{
-					Width:   cardWidth,
-					Height:  cardHeight,
-					Padding: ranch.StylePadding{Left: 1, Right: 1},
-					Border:  ranch.BorderOutline{},
-					Color:   item.color,
+					Width:      cardWidth,
+					Height:     cardHeight,
+					Padding:    ranch.StylePadding{Left: 1, Right: 1},
+					Background: ranch.ColorHex("#1E232C"),
+					Color:      item.color,
 				},
 				Children: []ranch.Element{
 					ranch.Text{
