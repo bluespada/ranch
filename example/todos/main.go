@@ -43,9 +43,6 @@ type App struct {
 	// the hint and enables clicks and selection.
 	Mouse bool
 	done  chan struct{}
-	// scroll is the first visible task row. Render adjusts it so the cursor
-	// stays inside the viewport.
-	scroll int
 }
 
 // NewApp returns the application with its initial task list.
@@ -226,28 +223,8 @@ func (app *App) Render() ranch.Element {
 		})
 	}
 
-	maxTasks := window.Height - 8
-	if window.Height >= 9 {
-		maxTasks = window.Height - 10
-	}
-	maxTasks = max(maxTasks, 1)
-	if cursor < app.scroll {
-		app.scroll = cursor
-	}
-	if cursor >= app.scroll+maxTasks {
-		app.scroll = cursor - maxTasks + 1
-	}
-	if limit := len(tasks) - maxTasks; app.scroll > limit {
-		app.scroll = limit
-	}
-	if app.scroll < 0 {
-		app.scroll = 0
-	}
-	end := min(app.scroll+maxTasks, len(tasks))
-
-	rows := make([]ranch.Element, 0, end-app.scroll)
-	for i := app.scroll; i < end; i++ {
-		task := tasks[i]
+	rows := make([]ranch.Element, 0, len(tasks))
+	for i, task := range tasks {
 		index := i
 		marker, style := "[ ]", ranch.TextStyle{Color: ranch.ColorBrightBlack}
 		rowStyle := ranch.BoxStyle{Flex: ranch.StyleFlexRow, Gap: 1}
