@@ -56,6 +56,9 @@ type Hooks struct {
 	KeyPress func(key pkginput.Key) bool
 	// KeyRelease runs for every key release a terminal reports.
 	KeyRelease func(key pkginput.Key)
+	// Animating reports whether an animation still needs frames. While it returns
+	// true the loop keeps drawing at the frame rate instead of going idle.
+	Animating func() bool
 }
 
 // Frame describes the frame the loop draws next.
@@ -68,6 +71,8 @@ type Frame struct {
 	Rect element.Rect
 	// Number counts frames from 1.
 	Number uint64
+	// Delta is the time since the previous frame, which animations advance by.
+	Delta time.Duration
 }
 
 // Errors the engine reports.
@@ -183,6 +188,8 @@ type Engine struct {
 	wakeBound atomic.Bool
 	// layout reuses wrapped text between frames.
 	layout *element.LayoutCache
+	// frameDelta is the time since the previous frame, handed to the frame builder.
+	frameDelta time.Duration
 }
 
 // New prepares an engine for config. It rejects a screen mode that carries bits
@@ -293,11 +300,13 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 				// Updates queued before this frame are about to be applied, so a wake
 				// already waiting in the channel would only cause a duplicate frame.
 				e.drainWake()
-				lastFrame = time.Now()
+				now := time.Now()
+				e.frameDelta = now.Sub(lastFrame)
+				lastFrame = now
 				if err := e.draw(root); err != nil {
 					return err
 				}
-				dirty = false
+				dirty = hooks.Animating != nil && hooks.Animating()
 				immediate = false
 				stopTimer()
 				continue
@@ -575,7 +584,7 @@ func (e *Engine) frameContext() Frame {
 	if e.state.Mode() == screen.Inline {
 		rect.Height = min(max(e.contentHeight, 1), viewport.Height)
 	}
-	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame()}
+	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta}
 }
 
 // resize reacts to a terminal size change reported by the operating system.

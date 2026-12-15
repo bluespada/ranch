@@ -63,10 +63,11 @@ type storeRead struct {
 
 // session records what one frame reads and the geometry it is rendered in.
 type session struct {
-	env    Env
-	reads  int
-	states StateLookup
-	stores []storeRead
+	env     Env
+	reads   int
+	states  StateLookup
+	stores  []storeRead
+	motions *motionSet
 }
 
 // frameSession is the session of the frame being rendered. Only the render

@@ -78,7 +78,8 @@ type Component interface {
 
 // Runtime is a ranch application that owns the terminal.
 type Runtime struct {
-	engine *engine.Engine
+	engine  *engine.Engine
+	motions *motionSet
 }
 
 // New prepares a runtime for opts.
@@ -101,7 +102,9 @@ func New(opts Options) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runtime{engine: prepared}, nil
+	runtime := &Runtime{engine: prepared}
+	runtime.motions = newMotionSet(prepared.Wake)
+	return runtime, nil
 }
 
 // Render draws frames until the user quits and then restores the terminal.
@@ -116,7 +119,9 @@ func (r *Runtime) Render(application any) error {
 		return err
 	}
 	r.bindUsedStates(component)
-	return r.engine.Run(r.frameOf(component), hooksOf(component))
+	hooks := hooksOf(component)
+	hooks.Animating = r.animating
+	return r.engine.Run(r.frameOf(component), hooks)
 }
 
 // bindUsedStates binds every state a component registered through StateSet.
@@ -216,11 +221,20 @@ func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Elemen
 		states = lookup
 	}
 	return func(frame engine.Frame) element.Element {
+		if r.motions != nil {
+			r.motions.step(frame.Delta)
+		}
 		apply()
-		beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, states)
+		session := beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, states)
+		session.motions = r.motions
 		defer endFrame()
 		return component.Render()
 	}
+}
+
+// animating reports whether any registered motion value is still moving.
+func (r *Runtime) animating() bool {
+	return r.motions != nil && r.motions.active()
 }
 
 // hooksOf reports the lifecycle and input callbacks a component implements.
