@@ -146,7 +146,7 @@ func (b Box) Paint(p *Painter) {
 		if i > 0 {
 			used += gap
 		}
-		constraints := Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height}
+		constraints := Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height, Env: p.Env()}
 		if row {
 			constraints.MaxWidth = max(inner.Width-used, 1)
 		} else {

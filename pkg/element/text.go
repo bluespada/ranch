@@ -17,13 +17,8 @@ type Text struct {
 // Measure implements Element. The width is the widest wrapped line and the
 // height the number of wrapped lines.
 func (t Text) Measure(c Constraints) Size {
-	lines := WrapText(t.Child, c.MaxWidth)
-	size := Size{Height: len(lines)}
-	for _, line := range lines {
-		if width := StringWidth(line); width > size.Width {
-			size.Width = width
-		}
-	}
+	wrapped := wrapLayout(c.Env.layout, t.Child, c.MaxWidth)
+	size := Size{Width: wrapped.width, Height: len(wrapped.lines)}
 	if c.MaxWidth > 0 && size.Width > c.MaxWidth {
 		size.Width = c.MaxWidth
 	}
@@ -37,7 +32,8 @@ func (t Text) Measure(c Constraints) Size {
 func (t Text) Paint(p *Painter) {
 	size := p.Size()
 	appearance := t.Style.appearance()
-	for i, line := range WrapText(t.Child, size.Width) {
+	wrapped := wrapLayout(p.Env().layout, t.Child, size.Width)
+	for i, line := range wrapped.lines {
 		if i >= size.Height {
 			return
 		}

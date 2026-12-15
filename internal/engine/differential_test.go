@@ -87,6 +87,32 @@ func TestCellDifferential(t *testing.T) {
 		}
 	})
 
+	t.Run("should_write_nothing_when_the_frame_does_not_change", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 40, 3)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+		build := func(Frame) element.Element {
+			return element.Box{Children: []element.Element{
+				element.Text{Child: "first row stays"},
+				element.Text{Child: "second row stays"},
+			}}
+		}
+
+		if err := engine.draw(build); err != nil {
+			t.Fatal(err)
+		}
+		engine.term.Flush()
+		before := out.String()
+		if err := engine.draw(build); err != nil {
+			t.Fatal(err)
+		}
+		engine.term.Flush()
+
+		if delta := out.String()[len(before):]; delta != "" {
+			t.Fatalf("frame delta = %q, want no output", delta)
+		}
+	})
+
 	t.Run("should_write_only_the_changed_cells_when_drawing_on_the_alternate_screen", func(t *testing.T) {
 		var out strings.Builder
 		engine := &Engine{
