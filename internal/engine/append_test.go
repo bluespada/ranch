@@ -70,7 +70,7 @@ func TestInlineAppend(t *testing.T) {
 		}
 	})
 
-	t.Run("should_reanchor_instead_of_scrolling_when_the_block_is_not_full", func(t *testing.T) {
+	t.Run("should_append_without_rewriting_existing_rows_when_the_block_is_not_full", func(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 10, 3)
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
@@ -85,9 +85,92 @@ func TestInlineAppend(t *testing.T) {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
 		}
 		delta := out.String()[len(before):]
-		const want = "\x1b[3;1H\x1b[J\r\n\x1b[1A\r" + "\ra\x1b[1B\rb\x1b[1A\r"
+		const want = "\x1b[3;1H\r\n\x1b[3;1H\x1b[J\x1b[2;1H\r" + "\x1b[1B\rb\x1b[1A\r"
 		if delta != want {
 			t.Fatalf("frame delta = %q, want %q", delta, want)
+		}
+		if strings.Contains(delta, "\ra") {
+			t.Fatalf("frame delta = %q, want the existing row left untouched", delta)
+		}
+	})
+
+	t.Run("should_update_an_existing_row_by_diff_when_a_row_is_appended", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 4)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+
+		firstErr := engine.draw(func(Frame) element.Element { return column("a") })
+		engine.term.Flush()
+		before := out.String()
+		secondErr := engine.draw(func(Frame) element.Element { return column("z", "b") })
+		engine.term.Flush()
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		delta := out.String()[len(before):]
+		if !strings.Contains(delta, "\rz") {
+			t.Fatalf("frame delta = %q, want the changed first row written by diff", delta)
+		}
+		if !strings.Contains(delta, "\rb") {
+			t.Fatalf("frame delta = %q, want the appended row written", delta)
+		}
+		if strings.Contains(delta, "\ra") {
+			t.Fatalf("frame delta = %q, want no rewrite of the previous value", delta)
+		}
+	})
+
+	t.Run("should_clear_only_the_removed_rows_when_the_block_shrinks", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 4)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+
+		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
+		engine.term.Flush()
+		before := out.String()
+		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b") })
+		engine.term.Flush()
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		delta := out.String()[len(before):]
+		if !strings.Contains(delta, "\x1b[J") {
+			t.Fatalf("frame delta = %q, want the removed rows cleared", delta)
+		}
+		if strings.Contains(delta, "\ra") || strings.Contains(delta, "\rb") {
+			t.Fatalf("frame delta = %q, want the remaining rows left untouched", delta)
+		}
+		if engine.reserved != 2 {
+			t.Fatalf("reserved = %d, want 2", engine.reserved)
+		}
+	})
+
+	t.Run("should_reanchor_and_redraw_when_a_full_block_shrinks", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 3)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+
+		grownErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d") })
+		engine.term.Flush()
+		before := out.String()
+		shrunkErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
+		engine.term.Flush()
+
+		if grownErr != nil || shrunkErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", grownErr, shrunkErr)
+		}
+		if engine.windowTop != 0 {
+			t.Fatalf("windowTop = %d, want 0 after the window moved back", engine.windowTop)
+		}
+		delta := out.String()[len(before):]
+		if !strings.Contains(delta, "\x1b[J") {
+			t.Fatalf("frame delta = %q, want the block re-anchored", delta)
+		}
+		for _, row := range []string{"a", "b", "c"} {
+			if !strings.Contains(delta, "\r"+row) {
+				t.Fatalf("frame delta = %q, want row %q repainted", delta, row)
+			}
 		}
 	})
 

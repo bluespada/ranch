@@ -98,3 +98,34 @@ func TestBufferResize(t *testing.T) {
 		}
 	})
 }
+
+func TestBufferTruncate(t *testing.T) {
+	t.Run("should_keep_the_rows_when_the_buffer_shrinks", func(t *testing.T) {
+		buffer := renderer.NewBuffer(3, 3)
+		buffer.Set(0, 0, 'a', style.Style{})
+		buffer.Set(0, 1, 'b', style.Style{})
+
+		buffer.Truncate(2)
+
+		if got := buffer.Size(); got != (element.Size{Width: 3, Height: 2}) {
+			t.Fatalf("Size() = %v, want {3 2}", got)
+		}
+		if got := buffer.Lines(); len(got) != 2 || got[0] != "a  " || got[1] != "b  " {
+			t.Fatalf("Lines() = %q, want the kept rows", got)
+		}
+	})
+
+	t.Run("should_ignore_a_height_that_is_not_smaller", func(t *testing.T) {
+		buffer := renderer.NewBuffer(3, 2)
+		buffer.Set(0, 1, 'b', style.Style{})
+
+		buffer.Truncate(4)
+
+		if got := buffer.Size(); got != (element.Size{Width: 3, Height: 2}) {
+			t.Fatalf("Size() = %v, want {3 2}", got)
+		}
+		if got := buffer.Lines()[1]; got != "b  " {
+			t.Fatalf("row 1 = %q, want %q", got, "b  ")
+		}
+	})
+}

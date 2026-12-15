@@ -54,6 +54,54 @@ func (e *Engine) reanchorInline(rows, viewport int) error {
 	return nil
 }
 
+// extendInline reserves rows for an inline block that grew while it still fits the
+// viewport. The rows already painted stay untouched, so the next frame diffs them
+// instead of writing them again. Only the new rows are cleared, and when the block
+// no longer fits below its top row the terminal scrolls just enough to make room.
+func (e *Engine) extendInline(rows, viewport int) error {
+	out := e.term.Writer()
+	overflow := max(e.blockTop+rows-viewport, 0)
+	if overflow > 0 {
+		if _, err := fmt.Fprintf(out, "\x1b[%d;1H", max(viewport, 1)); err != nil {
+			return err
+		}
+		for range min(overflow, max(viewport, 1)) {
+			if _, err := out.WriteString("\r\n"); err != nil {
+				return err
+			}
+		}
+		e.blockTop -= overflow
+	}
+	firstNewRow := e.blockTop + e.reserved
+	if firstNewRow < viewport {
+		if _, err := fmt.Fprintf(out, "\x1b[%d;1H\x1b[J", firstNewRow+1); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(out, "\x1b[%d;1H\r", max(e.blockTop, 0)+1); err != nil {
+		return err
+	}
+	e.reserved = max(rows, 1)
+	return nil
+}
+
+// shrinkInline releases rows from an inline block that shrank while it still fits
+// the viewport. Only the rows below the new height are cleared; the remaining rows
+// stay painted and update through the next diff.
+func (e *Engine) shrinkInline(rows, viewport int) error {
+	out := e.term.Writer()
+	if firstRemoved := e.blockTop + rows; firstRemoved < viewport {
+		if _, err := fmt.Fprintf(out, "\x1b[%d;1H\x1b[J", firstRemoved+1); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(out, "\x1b[%d;1H\r", max(e.blockTop, 0)+1); err != nil {
+		return err
+	}
+	e.reserved = max(rows, 1)
+	return nil
+}
+
 // printStartInline prints the whole first inline frame from where the prompt left the cursor,
 // so an application whose first frame is taller than the screen leaves the rows that do not
 // fit above the block, where the terminal keeps them. The cursor ends on the first row of the

@@ -123,6 +123,17 @@ func (b *Buffer) Grow(height int) {
 	b.cells = cells
 }
 
+// Truncate shrinks the buffer height while keeping the rows it already holds. A
+// height that is not smaller is ignored.
+func (b *Buffer) Truncate(height int) {
+	height = max(height, 0)
+	if height >= b.height {
+		return
+	}
+	b.height = height
+	b.cells = b.cells[:b.width*height]
+}
+
 // RowExtent reports how many cells of row y carry anything other than a blank.
 func (b *Buffer) RowExtent(y int) int {
 	if y < 0 || y >= b.height {

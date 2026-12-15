@@ -464,7 +464,20 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	}
 	rect := frameRect(element.Size{Width: measured.Width, Height: treeHeight}, viewport, e.state.Mode())
 	if e.state.Mode() == screen.Inline && !e.reflow && !e.printStart {
+		fitsNow := treeHeight <= viewport.Height
+		fitsBefore := e.treeHeight <= viewport.Height
 		switch {
+		case fitsNow && fitsBefore && windowRows > e.reserved && e.blockTop >= 0 && e.treeHeight > 0:
+			// The block grows inside the viewport: reserve the new rows below it and keep
+			// the rows already painted so the next diff updates only what changed.
+			if err := e.extendInline(windowRows, viewport.Height); err != nil {
+				return err
+			}
+		case fitsNow && fitsBefore && windowRows < e.reserved && e.blockTop >= 0 && e.treeHeight > 0:
+			// The block shrinks inside the viewport: clear only the rows that left it.
+			if err := e.shrinkInline(windowRows, viewport.Height); err != nil {
+				return err
+			}
 		case windowRows != e.reserved:
 			if err := e.reanchorInline(windowRows, viewport.Height); err != nil {
 				return err
@@ -478,6 +491,14 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 			if err := e.scrollInline(treeHeight-e.treeHeight, viewport.Height); err != nil {
 				return err
 			}
+		case treeHeight != e.treeHeight:
+			// A full block changed height without adding rows at the tail: the window moved
+			// inside the frame and the terminal cannot scroll its scrollback back, so the
+			// block is placed again and the whole window is painted from the frame.
+			if err := e.reanchorInline(windowRows, viewport.Height); err != nil {
+				return err
+			}
+			e.front.Clear()
 		}
 	}
 	e.treeHeight = treeHeight
@@ -486,8 +507,13 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	env := element.Env{Terminal: viewport, Element: rect.Size()}
 	if e.front.Size().Width == viewport.Width {
 		// The same width and a taller frame: the rows already painted stay, which is what
-		// makes an appended row cost only that row.
-		e.front.Grow(treeHeight)
+		// makes an appended row cost only that row. A shorter inline frame that still fits
+		// the viewport keeps its remaining rows for the diff.
+		if treeHeight > e.front.Size().Height {
+			e.front.Grow(treeHeight)
+		} else if e.state.Mode() == screen.Inline && treeHeight < e.front.Size().Height {
+			e.front.Truncate(treeHeight)
+		}
 	}
 	resetBuffer(e.back, viewport.Width, treeHeight)
 	painter := element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)

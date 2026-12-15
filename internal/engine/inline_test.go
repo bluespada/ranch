@@ -219,12 +219,12 @@ func TestDrawInlineBlock(t *testing.T) {
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
 		}
-		const reservation = "\x1b[10;1H\x1b[J\r\n\x1b[1A\r"
-		if !strings.Contains(out.String(), reservation) {
-			t.Fatalf("output = %q, want it to contain the re-anchor %q", out.String(), reservation)
+		const extension = "\x1b[10;1H\x1b[J\x1b[9;1H\r"
+		if !strings.Contains(out.String(), extension) {
+			t.Fatalf("output = %q, want the appended row cleared and the cursor returned %q", out.String(), extension)
 		}
-		if strings.Count(out.String(), "\x1b[10;1H") != 2 {
-			t.Fatalf("output = %q, want the first placement and the growth reservation", out.String())
+		if strings.Contains(out.String(), "\x1b[10;1H\x1b[J\r\n") {
+			t.Fatalf("output = %q, want no re-anchor erase of the existing block", out.String())
 		}
 		if engine.reserved != 2 {
 			t.Fatalf("reserved = %d, want 2", engine.reserved)
