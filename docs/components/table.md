@@ -59,8 +59,9 @@ The table draws every row it is given. Slice `Rows` to the viewport and pass
 ## Column
 
 - `Title string` is the header text and the default width.
-- `Width int` fixes the content width when positive. Zero fits the widest title
-  or cell.
+- `Width int` sets the preferred content width when positive. Zero fits the
+  widest title or cell. A fixed column still shrinks when the table has to fit
+  the parent width, down to one cell.
 - `Align ranch.Align` places a cell in the column. Values are `AlignLeft` (zero),
   `AlignRight`, and `AlignCenter`.
 - `Cell func(row T, index int) ranch.Element` returns the element for one row. A
@@ -70,20 +71,23 @@ The table draws every row it is given. Slice `Rows` to the viewport and pass
 
 - `HeaderColor`, `HeaderBackground`, and `HeaderBold` style the title row.
 - `SelectedColor` and `SelectedBackground` style the selected row. They fill a
-  color or attribute a cell left unset, so a cell that sets its own color keeps
-  it.
+  foreground or background a cell left unset, so a cell that sets its own color
+  keeps it. The selected row has no attribute field.
 - `FooterColor` and `FooterBackground` style the footer row.
 - `Separator` sits between columns. An empty separator draws one space.
 - `SeparatorColor` colors the separator.
-- `Padding` is the number of cells on each side of a cell. Zero uses 1, and a
-  negative value uses 0.
+- `Padding` is the number of cells on each side of every cell, including the
+  outer edges of the row, so the gap between cells is `2*Padding` plus the
+  separator width. Zero uses 1, and a negative value uses 0.
 
 ## Width and wrapping
 
 A column with `Width` 0 measures its title and every cell. When the table is
 narrower than its columns need, the widest columns shrink until the table fits
-the parent width. Cells then wrap inside their column, and a row grows to the
-tallest cell in it. The footer follows the same widths and alignment.
+the parent width or every column reaches one cell. Cells then wrap inside their
+column, and a row grows to the tallest cell in it. The footer follows the same
+widths and alignment. `Footer` elements past `len(Columns)` are ignored, and the
+header row is always painted, even when every title is empty.
 
 Selected and footer styles reach arbitrary cell elements through
 `Painter.SetOverlay`. A cell element that leaves its foreground or background at

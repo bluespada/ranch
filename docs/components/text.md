@@ -27,8 +27,9 @@ replaces, so a wrapped line has no trailing space. Runs of spaces collapse into
 one separator, which matters when you try to align columns with space padding.
 Use `Box` padding or `Table` for columns instead.
 
-An empty width disables wrapping and keeps each paragraph on one line. Lines
-that do not fit the rect height are dropped.
+A zero or negative width disables wrapping and keeps each paragraph on one line.
+Lines that do not fit the rect height are dropped. `Measure` also clips height
+to the parent's `MaxHeight`.
 
 ## Measurement
 

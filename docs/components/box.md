@@ -42,8 +42,9 @@ ranch.Box{
   constraints.
 - `Justify` distributes children along the main axis when spare room exists.
   Values are `JustifyStart` (zero), `JustifyCenter`, `JustifyEnd`, and
-  `JustifySpaceBetween`.
-- `Align` places children across the main axis. Values are `BoxAlignStretch`
+  `JustifySpaceBetween`. Space between divides the extra cells evenly with
+  integer division, so an uneven remainder stays at the end.
+- `Align` places children on the cross axis. Values are `BoxAlignStretch`
   (zero), `BoxAlignStart`, `BoxAlignCenter`, and `BoxAlignEnd`. Stretch gives a
   child the full cross axis, which is why a header `Box` with a `Background`
   fills the width of a column parent.
@@ -52,7 +53,9 @@ ranch.Box{
 - `Border` is `ranch.BorderOutline` or `ranch.BorderNone`. A nil border draws
   nothing.
 - `Color` colors the border.
-- `Background` fills the whole rect, including padding and border cells.
+- `Background` fills the whole rect before the border is drawn. Border glyphs
+  replace the cell style, so border cells lose the background unless a painter
+  overlay sets it again. Padding and content cells keep it.
 
 ## BorderOutline
 
@@ -85,6 +88,7 @@ left edge or top edge is inverted so dragging outward still grows the box.
 
 `Resize` selects the edges with `ResizeTop`, `ResizeRight`, `ResizeBottom`, and
 `ResizeLeft`. Combine values with `|`. Zero uses `ResizeRight | ResizeBottom`.
+There is no disabled value, so leave `OnResize` nil to make a box unresizable.
 
 The application owns the size. Store it, apply the delta with a clamp, and pass
 the value back through `BoxStyle.Width` and `BoxStyle.Height` on the next frame.

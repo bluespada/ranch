@@ -14,13 +14,16 @@ the same value as `style.Color` from `pkg/style`.
 - `ranch.Palette(index)` selects one of the 256 palette entries.
 - `ranch.RGB(r, g, b)` builds a 24-bit color from its channels.
 - `ranch.Hex(0xRRGGBB)` builds a 24-bit color from a packed value.
-- `ranch.ColorHex("#RRGGBB")` parses text. It also accepts `#RGB` shorthand and
-  a string without the leading `#`. Text that is not a color returns
-  `ColorDefault`, so a typo in a theme leaves the cell in the terminal's own
-  color instead of painting it black.
+- `ranch.ColorHex("#RRGGBB")` parses text. It trims surrounding whitespace and
+  also accepts `#RGB` shorthand and a string without the leading `#`. Only 3 or
+  6 hex digits are accepted. Any other text returns `ColorDefault`, so a typo
+  in a theme leaves the cell in the terminal's own color instead of painting it
+  black.
 
-The renderer emits foreground as `38;2;r;g;b` or the palette form, and
-background as `48;2;r;g;b` or the palette form.
+The renderer emits the 16 basic colors as `30` to `37` and `90` to `97` for the
+foreground and `40` to `47` and `100` to `107` for the background. A
+`ranch.Palette` color uses `38;5;n` or `48;5;n`, and a 24-bit color uses
+`38;2;r;g;b` or `48;2;r;g;b`.
 
 ## TextStyle
 
@@ -49,8 +52,8 @@ Used by `Input`. See [input.md](input.md). The fields are `Color`,
 ## TableStyle
 
 Used by `Table`. See [table.md](table.md). The header, selected row, footer, and
-separator each have a color field, and the selected row can also override the
-foreground of a cell that left its color unset.
+separator each have a color field. The selected row can fill the foreground or
+background of a cell that left that color unset, and a cell's own color wins.
 
 ## Painter overlay
 
