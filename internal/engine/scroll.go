@@ -87,10 +87,11 @@ func terminalAcceleratesWheel() bool {
 // negative back towards the tail. Inline drawing ignores it, because there the terminal owns
 // the scrollback and the rows above the window are already readable.
 func (e *Engine) ScrollBy(rows int) {
-	if e.state == nil || e.state.Mode() != screen.Alt {
+	if e.state == nil || e.state.Mode() != screen.Alt || rows == 0 {
 		return
 	}
 	e.scrollOffset += rows
+	e.viewRevision++
 }
 
 // scrollKey moves the viewport for the page keys and reports whether it took the key.

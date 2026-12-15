@@ -6,9 +6,9 @@ ranch has two scopes of state. Component state belongs to one component, and a k
 
 Embed `ranch.State` in the component's state struct. Mutations go through `State.Update`, which queues a function and wakes the loop when a wake function is bound. `Update` is safe to call from any goroutine, so background workers and handlers can queue changes without locks.
 
-Before each frame the engine calls `ApplyStateUpdates`, which must call `State.Apply`. `Apply` runs the queued mutations in submission order on the render goroutine and clears the queue. `State.Pending` reports whether a mutation is waiting. `State.BindWake(wake)` installs the wake function and a nil argument clears it. `Runtime.BindState` installs the frame loop's wake function for you.
+Before each frame attempt the engine calls `ApplyStateUpdates`, which must call `State.Apply`. `Apply` runs the queued mutations in submission order on the render goroutine and clears the queue. `State.Pending` reports whether a mutation is waiting. `State.BindWake(wake)` installs the wake function and a nil argument clears it. `Runtime.BindState` installs the frame loop's wake function for you.
 
-Inside `Render`, read a field through `ranch.UseState(&field)`. It returns the value and records that the frame read the field.
+Inside `Render`, read a field through `ranch.UseState(&field)`. It returns the value and records that the frame read the field. The engine snapshots the value and skips the next frame when the field still holds it, so values a component renders have to be read through `UseState` to be tracked.
 
 ```go
 type AppState struct {
@@ -47,7 +47,7 @@ func (app *App) Render() ranch.Element {
 
 `Runtime.Render` binds every state returned by `UsedStates` before the loop starts. `StateSet` implements both `StateUser` and `StateLookup` for this. `Runtime.BindState` remains available for a state created outside a component.
 
-Using any bound state turns off ticker drawing for the whole component. Other sources of change, such as a time-based animation or an unbound polled value, then call `Runtime.Wake` when they need a frame. Background state updates coalesce into one frame and respect `MaxFPS`. Input and resize events draw immediately. An application that binds no state keeps drawing on every tick.
+Using any bound state turns off ticker drawing for the whole component. Other sources of change, such as a time-based animation or an unbound polled value, then call `Runtime.Wake` when they need a frame. Background state updates coalesce into one check and respect `MaxFPS`; an update that changes a value the frame read draws, and one that leaves every read unchanged is skipped. Input and resize events run their handlers immediately, and the following frame is skipped when the handlers changed nothing the frame read. An application that binds no state still wakes on every tick, but the frame is skipped when its recorded dependencies did not change.
 
 ## Shared stores
 
@@ -135,6 +135,8 @@ Two stores apply in separate queues. There is no transaction API because a trans
 
 ## Version tracking
 
-Each applied mutation increments the store's version. `UseStore` records the store and the version it read in the current frame session. Frame skipping from recorded reads is not enabled yet. A later pass can compare versions before `Render` and skip a frame when no dependency changed.
+Each applied mutation increments the store's version. `UseStore` records the store and the version it read in the current frame session. Before the next frame the engine compares that version with the current one: a store mutation draws a frame even when the store value happens to compare equal, while an unchanged version lets the frame be skipped when every other recorded dependency also matches.
+
+Frame skipping compares `UseState` read values against deep-copied snapshots, `UseStore` versions, and `UseMotion` read values. When all of them match and no animation is moving, `Render` is not called, the tree is not painted, and the frame number does not advance. A first frame, terminal resize, scroll, pointer selection change, and `Runtime.Wake` always draw. See [Runtime and options](runtime.md#frame-skipping).
 
 `UseStore` returns the whole store value. A selector API is not implemented. When one is added, a selector that allocates a slice must not silently disable frame skipping, so version checks and selector equality should stay separate checks.

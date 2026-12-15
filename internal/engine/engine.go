@@ -59,6 +59,13 @@ type Hooks struct {
 	// Animating reports whether an animation still needs frames. While it returns
 	// true the loop keeps drawing at the frame rate instead of going idle.
 	Animating func() bool
+	// Prepare runs before each frame attempt. It applies queued state updates and
+	// steps animations, and reports whether the frame has to be built. When it
+	// returns false and the engine has no reason of its own to draw (the first
+	// frame, a resize, a scroll or selection change, a forced Wake, or an active
+	// animation), the loop skips the frame: the root builder, layout, paint, and
+	// terminal writes do not run and the frame number does not advance.
+	Prepare func(Frame) bool
 }
 
 // Frame describes the frame the loop draws next.
@@ -183,9 +190,24 @@ type Engine struct {
 	// wake carries a request to draw before the next tick. The channel holds at most
 	// one signal, so a burst of state updates produces one frame.
 	wake chan struct{}
+	// stateWake carries a state update's request to check the recorded dependencies.
+	// Unlike wake it does not force a frame: an update that changes nothing the last
+	// frame read is skipped.
+	stateWake chan struct{}
+	// forceDraw records that Wake asked for a frame regardless of its dependencies.
+	forceDraw atomic.Bool
 	// wakeBound reports that the application bound its state, which lets an idle
 	// ticker skip drawing.
 	wakeBound atomic.Bool
+	// viewRevision counts changes to engine-owned view state that the element tree
+	// does not describe, such as scrolling and the pointer selection. The loop draws
+	// whenever it differs from drawnViewRevision.
+	viewRevision uint64
+	// drawnViewRevision is the viewRevision of the last completed frame.
+	drawnViewRevision uint64
+	// drawn reports that at least one frame has completed, so a skip cannot drop the
+	// first frame.
+	drawn bool
 	// layout reuses wrapped text between frames.
 	layout *element.LayoutCache
 	// frameDelta is the time since the previous frame, handed to the frame builder.
@@ -208,17 +230,38 @@ func New(config Config) (*Engine, error) {
 		config.MaxFPS = DefaultMaxFPS
 	}
 	config.MaxFPS = min(config.MaxFPS, maxFPS)
-	return &Engine{config: config, wake: make(chan struct{}, 1), layout: element.NewLayoutCache()}, nil
+	return &Engine{
+		config:    config,
+		wake:      make(chan struct{}, 1),
+		stateWake: make(chan struct{}, 1),
+		layout:    element.NewLayoutCache(),
+	}, nil
 }
 
-// Wake asks the loop to draw before the next tick. It never blocks, and repeated
-// calls coalesce into one frame.
+// Wake asks the loop to draw before the next tick regardless of the frame's
+// recorded dependencies. It never blocks, and repeated calls coalesce into one
+// frame.
 func (e *Engine) Wake() {
 	if e.wake == nil {
 		return
 	}
+	e.forceDraw.Store(true)
 	select {
 	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+// WakeState asks the loop to check the frame's recorded dependencies without
+// forcing a draw. A bound state update calls it so a mutation that changes what
+// the last frame read draws a frame, and one that changes nothing is skipped.
+func (e *Engine) WakeState() {
+	if e.stateWake == nil {
+		e.Wake()
+		return
+	}
+	select {
+	case e.stateWake <- struct{}{}:
 	default:
 	}
 }
@@ -301,7 +344,20 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 				// already waiting in the channel would only cause a duplicate frame.
 				e.drainWake()
 				now := time.Now()
-				e.frameDelta = now.Sub(lastFrame)
+				delta := now.Sub(lastFrame)
+				forced := e.forceDraw.Swap(false)
+				if hooks.Prepare != nil {
+					frame := e.pendingFrame(delta)
+					animating := hooks.Animating != nil && hooks.Animating()
+					if !hooks.Prepare(frame) && !forced && !animating && !e.mustDraw() {
+						// Keep lastFrame so the next real frame measures from the last drawn one.
+						dirty = false
+						immediate = false
+						stopTimer()
+						continue
+					}
+				}
+				e.frameDelta = delta
 				lastFrame = now
 				if err := e.draw(root); err != nil {
 					return err
@@ -324,8 +380,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 		}
 		select {
 		case <-frames.C:
-			// Without a bound state the ticker is the only signal that state may
-			// have changed, so keep drawing every tick.
+			// Without a bound state the ticker triggers Prepare on every tick.
 			if !e.wakeBound.Load() {
 				dirty = true
 			}
@@ -348,6 +403,8 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 			immediate = true
 		case <-e.wake:
 			dirty = true
+		case <-e.stateWake:
+			dirty = true
 		}
 	}
 	return nil
@@ -355,13 +412,23 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 
 // drainWake drops wake signals queued before a frame that is about to apply them.
 func (e *Engine) drainWake() {
-	if e.wake == nil {
-		return
-	}
 	for {
-		select {
-		case <-e.wake:
-		default:
+		drained := false
+		if e.wake != nil {
+			select {
+			case <-e.wake:
+				drained = true
+			default:
+			}
+		}
+		if !drained && e.stateWake != nil {
+			select {
+			case <-e.stateWake:
+				drained = true
+			default:
+			}
+		}
+		if !drained {
 			return
 		}
 	}
@@ -391,6 +458,10 @@ func (e *Engine) start() error {
 	size, _ := e.term.Size()
 	mode := screen.Resolve(e.config.Mode, e.output)
 	e.state = state.New(mode, size.Width, size.Height)
+	e.drawn = false
+	e.viewRevision = 0
+	e.drawnViewRevision = 0
+	e.forceDraw.Store(false)
 	// The row the inline block starts on is unknown until the terminal reports its
 	// cursor, which Run asks for before the first frame.
 	e.blockTop = -1
@@ -574,7 +645,32 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 		return err
 	}
 	e.front, e.back = e.back, e.front
+	e.drawn = true
+	e.drawnViewRevision = e.viewRevision
 	return nil
+}
+
+// mustDraw reports whether the engine has a view change of its own that forces a
+// frame regardless of the dependencies the root builder records.
+func (e *Engine) mustDraw() bool {
+	return !e.drawn || e.viewRevision != e.drawnViewRevision || e.reflow
+}
+
+// pendingFrame reports the frame the loop will draw next without advancing the frame
+// count. The Prepare hook reads it to step animations for the elapsed delta before
+// the engine decides whether to skip the frame.
+func (e *Engine) pendingFrame(delta time.Duration) Frame {
+	viewport := e.state.Size()
+	rect := element.Rect{Width: viewport.Width, Height: viewport.Height}
+	if e.state.Mode() == screen.Inline {
+		rect.Height = min(max(e.contentHeight, 1), viewport.Height)
+	}
+	return Frame{
+		Viewport: viewport,
+		Rect:     rect,
+		Number:   e.state.Frames() + 1,
+		Delta:    delta,
+	}
 }
 
 // frameContext reports the frame the loop draws next.
@@ -603,6 +699,7 @@ func (e *Engine) resizeTo(size element.Size) {
 	if !e.state.Resize(size.Width, size.Height) {
 		return
 	}
+	e.viewRevision++
 	// Every cell is laid out again for the new size, so both buffers take the new
 	// geometry and the previous frame is emptied: the next frame writes every cell the
 	// tree paints instead of diffing against cells that belong to the old size.

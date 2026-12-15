@@ -23,7 +23,7 @@ An unknown `ScreenMode` bit makes `ranch.New` return `ranch.ErrScreenMode`, whic
 - a static `Element`;
 - a `func() ranch.Element`.
 
-A `Component` or function builds a new tree on every frame. The tree is measured, painted into the back buffer, and discarded after the frame. `Render` blocks until a quit key ends the loop, then restores the terminal. Any other argument type makes `Render` return an error.
+A `Component` or function builds a new tree on each frame that is drawn. The tree is measured, painted into the back buffer, and discarded after the frame. `Render` blocks until a quit key ends the loop, then restores the terminal. Any other argument type makes `Render` return an error. A frame whose recorded dependencies did not change is skipped before the tree is built; see [Frame skipping](#frame-skipping).
 
 A component can implement these optional interfaces:
 
@@ -40,8 +40,8 @@ See [State and stores](state.md) for the mutation queue, store registration, and
 - `Render(application any) error` runs the frame loop and returns when a quit key stops it or the loop hits an error.
 - `Close() error` restores the terminal. It is safe before or after `Render` and safe to call more than once.
 - `Flush() error` sends buffered output to the terminal. `Render` flushes after every frame, so this is only needed for output written between frames.
-- `BindState(state WakeBinder)` binds a state to the loop wake. Call it before `Render` for state created outside a component. States registered through `StateSet` are bound automatically. A nil state is ignored. Once any state is bound, an idle ticker skips drawing, and a state update or `Wake` call draws the next frame.
-- `Wake()` asks the loop to draw without waiting for the next tick. Bound state updates call it for you. Call it directly for an animation, a polled value, or any change the engine cannot see.
+- `BindState(state WakeBinder)` binds a state to the loop wake. Call it before `Render` for state created outside a component. States registered through `StateSet` are bound automatically. A nil state is ignored. Once any state is bound, an idle ticker skips drawing, and a state update asks the loop to check the frame's recorded dependencies. An update that changes a value `Render` read draws the next frame; one that changes nothing the frame read is skipped.
+- `Wake()` asks the loop to draw without waiting for the next tick, regardless of the frame's recorded dependencies. Call it directly for an animation, a polled value, or any change the engine cannot see. Bound state updates call the loop's dependency check for you instead of forcing a frame.
 - `ScrollBy(rows int)` moves the alternate-screen viewport. Positive rows move toward older content and negative rows move toward the tail. Inline drawing ignores it because the terminal owns the scrollback.
 - `SelectedText() string` returns the current pointer selection text, or an empty string when nothing is selected. A selection needs `Options.Mouse` true. Dragging sets it while the button is held. Releasing sends the text to `OnSelect`, or bubbles it to a parent, and then clears the selection so the highlight disappears on the next frame. A click without a drag clears it too.
 
@@ -55,7 +55,19 @@ These functions read values for the current frame:
 - `ranch.ElementSize()` returns the box this element was given. At the root it is the frame box, which is the whole viewport on the alternate screen and the content height inline.
 - `ranch.ParentSize()` returns the parent element's box. It is zero at the root.
 
-The three size functions return zero outside `Render`. `UseState` still returns the field value outside `Render` and records nothing without an active frame. Reads from `UseState` and `UseStore` are recorded for a future frame-skipping pass, which is not enabled yet.
+The three size functions return zero outside `Render`. `UseState` still returns the field value outside `Render` and records nothing without an active frame. Reads from `UseState`, `UseStore`, and `UseMotion` are recorded so the next frame can be skipped when they did not change.
+
+## Frame skipping
+
+Before building a frame, the engine compares the dependencies the last rendered frame recorded:
+
+- every `UseState(&field)` read, against a snapshot of the value it returned;
+- every `UseStore` read, against the store version it read;
+- every `UseMotion` or `MotionValue.Current` read, against the value it returned.
+
+When every dependency still holds, no motion value is moving, and the engine has no view change of its own to paint, the loop skips the frame. `Render` does not run, the tree is not measured or painted, no terminal bytes are written, and the frame number does not advance. A frame that recorded no dependencies is always rendered, so a component has to read its rendered values through the hooks to benefit from skipping. Values read outside the hooks are invisible to the check; call `Runtime.Wake` when such a value changes.
+
+Some changes always draw a frame regardless of recorded dependencies: the first frame, a terminal resize, scrolling the alternate screen, a pointer selection change, an active animation, and `Runtime.Wake`. A state update bound through `BindState` or `StateSet` asks the engine to check the recorded dependencies instead, so an update that leaves every read value unchanged is skipped.
 
 ## Screen modes and resizing
 

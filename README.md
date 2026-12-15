@@ -1,6 +1,6 @@
 # ranch
 
-ranch is a cell-buffer terminal UI library for Go. An application returns a tree of boxes and text on every frame. ranch measures the tree, paints it into a cell buffer, and compares that buffer with the previous frame. Only cells whose character or style changed reach the terminal. The internal renderer is the sheep render engine, which does cell differ rendering.
+ranch is a cell-buffer terminal UI library for Go. An application returns a tree of boxes and text on every frame. ranch measures the tree, paints it into a cell buffer, and compares that buffer with the previous frame. Only cells whose character or style changed reach the terminal. When none of the values the last frame read through its hooks changed, ranch skips building the frame at all. The internal renderer is the sheep render engine, which does cell differ rendering.
 
 A word swap shows the work. When `"I love Go"` changes to `"I love Rust"`, the inline frame sends `\r\x1b[7CRust\r`. That is a carriage return, a move seven cells right, the new word, and a return to the frame's first column. The cells holding `"I love "` stay on screen untouched.
 

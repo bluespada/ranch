@@ -80,7 +80,9 @@ func (s *Store[T]) Update(mutate func(*T)) error {
 // rendering this frame. It returns the zero value when the key is not registered
 // in the component or the registered store has a different type.
 //
-// UseStore records the store and its current version for future frame skipping.
+// UseStore records the store and its current version for frame skipping: the next
+// frame is skipped while the version is unchanged and every other recorded
+// dependency still matches.
 func UseStore[T any](key string) T {
 	var zero T
 	if frameSession == nil || frameSession.states == nil {

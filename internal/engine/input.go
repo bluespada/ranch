@@ -246,6 +246,16 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 	return false
 }
 
+// setSelection replaces the pointer selection and marks the frame view changed only
+// when the highlighted cells change.
+func (e *Engine) setSelection(selection *renderer.Selection) {
+	if e.selection == selection {
+		return
+	}
+	e.selection = selection
+	e.viewRevision++
+}
+
 // mouseEvent updates the text selection from a pointer event and dispatches a click
 // when the press ended without moving, so dragging selects instead of clicking.
 func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
@@ -266,13 +276,13 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.resizeLast = point
 			e.pressing = false
 			e.dragged = false
-			e.selection = nil
+			e.setSelection(nil)
 			e.setPointer(pointerShapeFor(edges))
 			return
 		}
 		e.pressing = true
 		e.dragged = false
-		e.selection = &renderer.Selection{Anchor: point, Focus: point}
+		e.setSelection(&renderer.Selection{Anchor: point, Focus: point})
 	case pkginput.MouseMotion:
 		if e.resizing != nil {
 			point, inside := e.framePoint(mouse)
@@ -310,7 +320,10 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		if !inside {
 			return
 		}
-		e.selection.Focus = point
+		if e.selection.Focus != point {
+			e.selection.Focus = point
+			e.viewRevision++
+		}
 		if point != e.selection.Anchor {
 			e.dragged = true
 		}
@@ -334,14 +347,14 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		e.pressing = false
 		if !e.dragged {
 			point := e.selection.Anchor
-			e.selection = nil
+			e.setSelection(nil)
 			e.root.ClickAt(point)
 			return
 		}
 		if text := e.SelectedText(); text != "" {
 			e.root.SelectAt(e.selection.Anchor, text)
 		}
-		e.selection = nil
+		e.setSelection(nil)
 	}
 }
 

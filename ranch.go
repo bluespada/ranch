@@ -80,6 +80,9 @@ type Component interface {
 type Runtime struct {
 	engine  *engine.Engine
 	motions *motionSet
+	// last is the hook session of the last rendered frame. Prepare compares its
+	// recorded reads against the current values to skip a frame that cannot change.
+	last *session
 }
 
 // New prepares a runtime for opts.
@@ -121,7 +124,40 @@ func (r *Runtime) Render(application any) error {
 	r.bindUsedStates(component)
 	hooks := hooksOf(component)
 	hooks.Animating = r.animating
+	hooks.Prepare = r.prepareFrame(applyStateUpdates(component))
+	r.last = nil
 	return r.engine.Run(r.frameOf(component), hooks)
+}
+
+// applyStateUpdates returns the component's state actor apply step, or a no-op
+// for a component that does not implement Stateful.
+func applyStateUpdates(component Component) func() {
+	if stateful, ok := component.(Stateful); ok {
+		return stateful.ApplyStateUpdates
+	}
+	return func() {}
+}
+
+// prepareFrame builds the engine Prepare hook. It steps the motion values and
+// applies queued state updates before the engine decides whether to draw, then
+// reports whether the frame's recorded dependencies changed. It returns true
+// while an animation is moving or the animation settled during this step, so
+// the final frame is still drawn.
+func (r *Runtime) prepareFrame(apply func()) func(engine.Frame) bool {
+	return func(frame engine.Frame) bool {
+		animating := r.motions != nil && r.motions.active()
+		if r.motions != nil {
+			r.motions.step(frame.Delta)
+		}
+		apply()
+		if animating || (r.motions != nil && r.motions.active()) {
+			return true
+		}
+		if r.last == nil {
+			return true
+		}
+		return r.last.needsFrame()
+	}
 }
 
 // bindUsedStates binds every state a component registered through StateSet.
@@ -153,17 +189,19 @@ type WakeBinder interface {
 	BindWake(func())
 }
 
-// BindState makes updates to state wake the frame loop, so a mutation queued from a
-// goroutine draws without waiting for the next tick. Bind every State the
-// component reads, before Render.
+// BindState makes updates to state ask the frame loop to check the frame's
+// recorded dependencies, so a mutation queued from a goroutine draws without
+// waiting for the next tick when it changes something the frame read. Bind every
+// State the component reads, before Render.
 //
 // When at least one State is bound, an idle ticker skips drawing. An application
-// that does not bind State keeps the old behavior and draws on every tick.
+// that does not bind State wakes on every tick, and the frame is still skipped
+// when its recorded dependencies did not change.
 func (r *Runtime) BindState(state WakeBinder) {
 	if r == nil || r.engine == nil || isNilBinder(state) {
 		return
 	}
-	state.BindWake(r.engine.Wake)
+	state.BindWake(r.engine.WakeState)
 	r.engine.EnableWake()
 }
 
@@ -177,9 +215,10 @@ func isNilBinder(state WakeBinder) bool {
 	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
-// Wake asks the frame loop to draw without waiting for the next tick. State
-// updates call it once bound. An application that drives an animation itself can
-// call it directly.
+// Wake asks the frame loop to draw without waiting for the next tick and
+// regardless of the frame's recorded dependencies. Call it for a polled value or
+// a change the engine cannot see; bound state updates use the dependency check
+// instead.
 func (r *Runtime) Wake() {
 	if r == nil || r.engine == nil {
 		return
@@ -209,26 +248,22 @@ func (r *Runtime) SelectedText() string {
 }
 
 // frameOf wraps a component into the builder the engine calls once per frame. The
-// builder applies queued state mutations, then opens the hook session Render reads
-// the terminal size and state in.
+// builder opens the hook session Render reads the terminal size and state in, and
+// keeps the session so the prepare hook can compare its recorded reads next time.
+// Applying state updates and stepping motions happen in prepareFrame before the
+// engine decides whether the frame has to be built at all.
 func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Element {
-	apply := func() {}
-	if stateful, ok := component.(Stateful); ok {
-		apply = stateful.ApplyStateUpdates
-	}
 	var states StateLookup
 	if lookup, ok := component.(StateLookup); ok {
 		states = lookup
 	}
 	return func(frame engine.Frame) element.Element {
-		if r.motions != nil {
-			r.motions.step(frame.Delta)
-		}
-		apply()
 		session := beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, states)
 		session.motions = r.motions
 		defer endFrame()
-		return component.Render()
+		tree := component.Render()
+		r.last = session
+		return tree
 	}
 }
 

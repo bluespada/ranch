@@ -82,14 +82,25 @@ func (m *MotionValue) Jump(value float64) {
 
 // Current reports the value for the frame being drawn. Calling it inside Render
 // registers the value with the loop, so the loop steps it and keeps drawing while
-// it is moving.
+// it is moving. The read is also recorded for frame skipping, so a settled value
+// that changed through Jump draws a frame while an unchanged one can be skipped.
 func (m *MotionValue) Current() float64 {
 	if m == nil {
 		return 0
 	}
-	if frameSession != nil && frameSession.motions != nil {
-		frameSession.motions.register(m)
+	session := frameSession
+	if session != nil && session.motions != nil {
+		session.motions.register(m)
 	}
+	current := m.value()
+	if session != nil {
+		session.recordMotion(m, current)
+	}
+	return current
+}
+
+// value reports the current value under the value lock.
+func (m *MotionValue) value() float64 {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	return m.inner.Current()

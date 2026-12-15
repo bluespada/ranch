@@ -9,17 +9,20 @@ package ranch
 //	}
 //
 // Read state through the hook rather than through the field directly: the hook is
-// where a frame records what it looked at, which is what frame skipping will use
-// once the engine can tell that nothing changed.
+// where a frame records what it looked at, which is what frame skipping uses. A
+// frame whose recorded reads still hold the same values is skipped before Render
+// runs.
 //
 // The hook is valid only while the engine renders a frame, on the goroutine that
 // runs Render. A call from anywhere else still returns the value and records
 // nothing.
 func UseState[T any](value *T) T {
+	current := *value
 	if frameSession != nil {
 		frameSession.reads++
+		frameSession.recordState(value, current)
 	}
-	return *value
+	return current
 }
 
 // TerminalSize reports the size of the terminal window for the frame being
@@ -63,11 +66,13 @@ type storeRead struct {
 
 // session records what one frame reads and the geometry it is rendered in.
 type session struct {
-	env     Env
-	reads   int
-	states  StateLookup
-	stores  []storeRead
-	motions *motionSet
+	env         Env
+	reads       int
+	states      StateLookup
+	stores      []storeRead
+	motions     *motionSet
+	stateReads  []stateRead
+	motionReads []motionRead
 }
 
 // frameSession is the session of the frame being rendered. Only the render
