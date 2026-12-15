@@ -46,3 +46,26 @@ func TestBufferGrow(t *testing.T) {
 		}
 	})
 }
+
+func TestBufferRowExtentAcrossHeightChanges(t *testing.T) {
+	t.Run("should_reset_the_extent_of_a_row_recreated_by_grow", func(t *testing.T) {
+		buffer := renderer.NewBuffer(10, 5)
+		buffer.Prepare(renderer.NewBuffer(10, 5), 10, 5)
+		buffer.Set(0, 4, 'a', style.Style{})
+		buffer.Set(8, 4, 'x', style.Style{})
+		if got := buffer.RowExtent(4); got != 9 {
+			t.Fatalf("RowExtent(4) = %d, want 9 before the shrink", got)
+		}
+
+		buffer.Truncate(4)
+		buffer.Grow(5)
+		if got := buffer.RowExtent(4); got != 0 {
+			t.Fatalf("RowExtent(4) = %d, want 0 for the blank row Grow added", got)
+		}
+
+		buffer.Set(0, 4, 'b', style.Style{})
+		if got := buffer.RowExtent(4); got != 1 {
+			t.Fatalf("RowExtent(4) = %d, want 1 after writing the short row", got)
+		}
+	})
+}

@@ -120,11 +120,15 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 		b.width = width
 		b.height = height
 		b.cells = make([]Cell, width*height)
+		b.extents = make([]int, height)
+		for i := range b.extents {
+			b.extents[i] = -1
+		}
 	}
 	if sameSize {
 		copy(b.cells, previous.cells)
 		b.copyMarks(previous)
-		if previous.tracked && len(b.extents) == height && len(previous.extents) == height {
+		if previous.tracked && len(previous.extents) == height {
 			copy(b.extents, previous.extents)
 		} else {
 			for i := range b.extents {
@@ -590,7 +594,13 @@ func (b *Buffer) Grow(height int) {
 		cells[i] = blank
 	}
 	extents := make([]int, height)
+	for i := range extents {
+		extents[i] = -1
+	}
 	copy(extents, b.extents)
+	for i := oldHeight; i < height; i++ {
+		extents[i] = 0
+	}
 	b.height = height
 	b.cells = cells
 	b.extents = extents
@@ -622,6 +632,16 @@ func (b *Buffer) Truncate(height int) {
 	}
 	b.height = height
 	b.cells = b.cells[:b.width*height]
+	if len(b.extents) > height {
+		b.extents = b.extents[:height]
+	} else if len(b.extents) < height {
+		extents := make([]int, height)
+		for i := range extents {
+			extents[i] = -1
+		}
+		copy(extents, b.extents)
+		b.extents = extents
+	}
 	b.trimMarks(len(b.cells))
 }
 
