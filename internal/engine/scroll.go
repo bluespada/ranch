@@ -131,6 +131,14 @@ func (e *Engine) scrollWheel(mouse pkginput.Mouse) bool {
 	if e.now != nil {
 		now = e.now()
 	}
-	e.ScrollBy(direction * e.wheel.next(direction, now))
+	rows := e.wheel.next(direction, now)
+	if point, inside := e.framePoint(mouse); inside {
+		// A wheel up moves toward older rows, which is a negative ScrollView delta.
+		if handler, ok := e.root.ScrollAt(point); ok {
+			handler(-direction * rows)
+			return true
+		}
+	}
+	e.ScrollBy(direction * rows)
 	return true
 }

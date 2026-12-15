@@ -33,6 +33,12 @@ type (
 	Column[T any] = element.Column[T]
 	// TableStyle is the appearance of a Table.
 	TableStyle = element.TableStyle
+	// ScrollView shows one window of a taller child.
+	ScrollView = element.ScrollView
+	// ScrollStyle is the layout and scrolling behavior of a ScrollView.
+	ScrollStyle = element.ScrollStyle
+	// ScrollPhysics selects how a ScrollView treats an offset outside its content.
+	ScrollPhysics = element.ScrollPhysics
 	// Align places a cell inside a table column.
 	Align = element.Align
 	// Justify distributes Box children along the main axis.
@@ -114,6 +120,16 @@ const (
 	BoxAlignCenter = element.BoxAlignCenter
 	// BoxAlignEnd places children at the end of the cross axis.
 	BoxAlignEnd = element.BoxAlignEnd
+)
+
+// Scroll physics values.
+const (
+	// ScrollClamping clamps the offset to the content and is the zero value.
+	ScrollClamping = element.ScrollClamping
+	// ScrollBounce lets the offset pass the ends by up to one viewport.
+	ScrollBounce = element.ScrollBounce
+	// ScrollNever pins the offset to zero.
+	ScrollNever = element.ScrollNever
 )
 
 // Box resize edges. Combine values with |.

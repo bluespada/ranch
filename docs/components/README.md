@@ -9,6 +9,8 @@ tree with one import.
 - [Text](text.md) draws a wrapped string with colors and attributes.
 - [Input](input.md) draws a controlled one-line field.
 - [Table](table.md) draws typed rows as aligned columns.
+- [ScrollView](scroll.md) clips a taller child to a viewport and routes the wheel
+  to it.
 - [Styles and colors](styles.md) lists the color helpers and the style structs
   shared by the components.
 

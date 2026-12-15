@@ -12,8 +12,11 @@ import (
 // Every coordinate a painter accepts is local to its own rect: an element draws at
 // (0, 0) to reach the top left cell of the space it was given.
 type Painter struct {
-	frame    Frame
-	rect     Rect
+	frame Frame
+	rect  Rect
+	// clip is the box, in frame coordinates, cells may be written into. It is the
+	// rect for an ordinary painter and a smaller visible window for a clipped child.
+	clip     Rect
 	env      Env
 	children []Node
 	// ink is the box of the cells written through this painter, in frame coordinates.
@@ -34,7 +37,8 @@ func NewPainter(frame Frame, r Rect) *Painter {
 // which is how a nested element receives the viewport size and its parent box.
 func NewPainterIn(frame Frame, r Rect, env Env) *Painter {
 	bounds := Rect{Width: frame.Size().Width, Height: frame.Size().Height}
-	return &Painter{frame: frame, rect: r.Intersect(bounds), env: env}
+	rect := r.Intersect(bounds)
+	return &Painter{frame: frame, rect: rect, clip: rect, env: env}
 }
 
 // Rect reports the rect this painter owns in frame coordinates.
@@ -108,11 +112,45 @@ func (p *Painter) Child(child Element, rect Rect) {
 		Parent:   p.rect.Size(),
 		layout:   p.env.layout,
 	}
-	sub := &Painter{frame: p.frame, rect: absolute, env: env, overlay: p.overlay}
+	sub := &Painter{frame: p.frame, rect: absolute, clip: absolute.Intersect(p.clip), env: env, overlay: p.overlay}
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,
 		Rect:     absolute,
+		Ink:      sub.ink,
+		Env:      env,
+		Children: sub.children,
+	})
+}
+
+// ChildClipped paints child into rect and writes only the cells inside clip, both
+// relative to this painter. The child is laid out at the full size of rect, so a
+// scroll view can give its content its whole height while showing one window of it:
+// the painter clips cells rather than shrinking the rect the child measures.
+func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
+	absolute := Rect{
+		X:      p.rect.X + rect.X,
+		Y:      p.rect.Y + rect.Y,
+		Width:  rect.Width,
+		Height: rect.Height,
+	}
+	clipAbsolute := Rect{
+		X:      p.rect.X + clip.X,
+		Y:      p.rect.Y + clip.Y,
+		Width:  clip.Width,
+		Height: clip.Height,
+	}.Intersect(p.clip).Intersect(absolute)
+	env := Env{
+		Terminal: p.env.Terminal,
+		Element:  absolute.Size(),
+		Parent:   p.rect.Size(),
+		layout:   p.env.layout,
+	}
+	sub := &Painter{frame: p.frame, rect: absolute, clip: clipAbsolute, env: env, overlay: p.overlay}
+	child.Paint(sub)
+	p.children = append(p.children, Node{
+		Element:  child,
+		Rect:     clipAbsolute,
 		Ink:      sub.ink,
 		Env:      env,
 		Children: sub.children,
@@ -133,14 +171,20 @@ func (p *Painter) setWidth(x, y int, r rune, width int, st style.Style) {
 	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
 		return
 	}
-	p.frame.Set(p.rect.X+x, p.rect.Y+y, r, applyOverlay(st, p.overlay))
+	absX, absY := p.rect.X+x, p.rect.Y+y
+	if !p.clip.Contains(Point{X: absX, Y: absY}) {
+		return
+	}
+	p.frame.Set(absX, absY, r, applyOverlay(st, p.overlay))
 	cell := Rect{
-		X:      p.rect.X + x,
-		Y:      p.rect.Y + y,
+		X:      absX,
+		Y:      absY,
 		Width:  min(max(width, 1), p.rect.Width-x),
 		Height: 1,
+	}.Intersect(p.clip)
+	if !cell.Empty() {
+		p.ink = p.ink.Union(cell)
 	}
-	p.ink = p.ink.Union(cell)
 }
 
 // Text writes s starting at x, y and advances by the display width of each rune.
