@@ -58,7 +58,7 @@ func (i Input) Paint(p *Painter) {
 	p.Fill(Rect{Width: size.Width, Height: size.Height}, ' ', style.Style{Bg: i.Style.Background})
 
 	text := i.display()
-	textStyle := style.Style{Fg: i.Style.Color, Bg: i.Style.Background}
+	textStyle := style.Style{Fg: i.Style.Color, Bg: i.Style.Background, Attrs: i.Style.Attrs}
 	offset := i.Style.Alignment.horizontalOffset(StringWidth(text), size.Width)
 	if text != "" {
 		p.Text(offset, 0, text, textStyle)

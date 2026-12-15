@@ -7,7 +7,7 @@ import (
 )
 
 // Attrs is a set of text attributes. Combine values with |.
-type Attrs uint8
+type Attrs uint16
 
 // Text attributes. A terminal that does not support one ignores it.
 const (
@@ -18,6 +18,8 @@ const (
 	Blink
 	Reverse
 	Strike
+	Hidden
+	Overline
 )
 
 // Color identifies one terminal color. The zero value is Default, which leaves
@@ -158,7 +160,9 @@ var attributeCodes = [...]struct {
 	{Underline, "4"},
 	{Blink, "5"},
 	{Reverse, "7"},
+	{Hidden, "8"},
 	{Strike, "9"},
+	{Overline, "53"},
 }
 
 // Style is the foreground color, background color and attributes of a cell.

@@ -54,6 +54,8 @@ type Env struct {
 	Graphics ImageGraphics
 	// layout caches wrapped text across frames.
 	layout *LayoutCache
+	// clock is the runtime frame clock for elements that animate.
+	clock *AnimationClock
 }
 
 // Element is one node of the interface tree.

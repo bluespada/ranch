@@ -112,6 +112,7 @@ func (p *Painter) Child(child Element, rect Rect) {
 		Parent:   p.rect.Size(),
 		Graphics: p.env.Graphics,
 		layout:   p.env.layout,
+		clock:    p.env.clock,
 	}
 	sub := &Painter{frame: p.frame, rect: absolute, clip: absolute.Intersect(p.clip), env: env, overlay: p.overlay}
 	child.Paint(sub)
@@ -147,6 +148,7 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		Parent:   p.rect.Size(),
 		Graphics: p.env.Graphics,
 		layout:   p.env.layout,
+		clock:    p.env.clock,
 	}
 	sub := &Painter{frame: p.frame, rect: absolute, clip: clipAbsolute, env: env, overlay: p.overlay}
 	child.Paint(sub)

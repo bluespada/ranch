@@ -71,6 +71,17 @@ func TestStyleSGR(t *testing.T) {
 			t.Fatalf("SGR() = %q, want %q", got, want)
 		}
 	})
+
+	t.Run("should_write_hidden_and_overline_codes_ascending", func(t *testing.T) {
+		s := style.Style{Attrs: style.Overline | style.Hidden | style.Bold}
+
+		got := s.SGR()
+
+		const want = "\x1b[0;1;8;53m"
+		if got != want {
+			t.Fatalf("SGR() = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestStyleIsDefault(t *testing.T) {

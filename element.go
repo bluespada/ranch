@@ -51,6 +51,8 @@ type (
 	TableStyle = element.TableStyle
 	// TableVariant selects the border style of a Table.
 	TableVariant = element.TableVariant
+	// Animate cycles through child frames on the frame clock.
+	Animate = element.Animate
 	// ScrollView shows one window of a taller child.
 	ScrollView = element.ScrollView
 	// ScrollStyle is the layout and scrolling behavior of a ScrollView.

@@ -206,6 +206,8 @@ type Engine struct {
 	drawn bool
 	// layout reuses wrapped text between frames.
 	layout *element.LayoutCache
+	// clock is the frame clock that element animations read and mark active.
+	clock *element.AnimationClock
 	// graphics owns the pictures the terminal holds and the transmissions the
 	// next frame must write.
 	graphics *imageSession
@@ -234,6 +236,7 @@ func New(config Config) (*Engine, error) {
 		wake:      make(chan struct{}, 1),
 		stateWake: make(chan struct{}, 1),
 		layout:    element.NewLayoutCache(),
+		clock:     element.NewAnimationClock(),
 	}, nil
 }
 
@@ -343,11 +346,17 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 				// already waiting in the channel would only cause a duplicate frame.
 				e.drainWake()
 				now := time.Now()
-				delta := now.Sub(lastFrame)
+				// The first frame has no previous frame to measure from, so its
+				// delta is zero instead of now.Sub(zero), which overflows a
+				// time.Duration.
+				delta := time.Duration(0)
+				if !lastFrame.IsZero() {
+					delta = now.Sub(lastFrame)
+				}
 				forced := e.forceDraw.Swap(false)
 				if hooks.Prepare != nil {
 					frame := e.pendingFrame(delta)
-					animating := hooks.Animating != nil && hooks.Animating()
+					animating := e.animating(hooks)
 					if !hooks.Prepare(frame) && !forced && !animating && !e.mustDraw() {
 						// Keep lastFrame so the next real frame measures from the last drawn one.
 						dirty = false
@@ -361,7 +370,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 				if err := e.draw(root); err != nil {
 					return err
 				}
-				dirty = hooks.Animating != nil && hooks.Animating()
+				dirty = e.animating(hooks)
 				immediate = false
 				stopTimer()
 				continue
@@ -534,9 +543,22 @@ func (e *Engine) stop() {
 	_ = e.term.Close()
 }
 
+// animating reports whether a motion value or an element animation still needs
+// frames.
+func (e *Engine) animating(hooks Hooks) bool {
+	if hooks.Animating != nil && hooks.Animating() {
+		return true
+	}
+	return e.clock != nil && e.clock.Active()
+}
+
 // draw paints one frame and sends the cells that changed since the last frame. The
 // geometry of every painted element is kept as the frame tree.
 func (e *Engine) draw(root func(Frame) element.Element) error {
+	if e.clock != nil {
+		e.clock.Advance(e.frameDelta)
+		e.clock.Reset()
+	}
 	frame := e.frameContext()
 	tree := root(frame)
 	if tree == nil {
@@ -546,7 +568,7 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	// The tree is measured without a height limit: the buffers hold everything the frame
 	// paints, and the terminal shows a window into them, so content above the window is
 	// still ours and still on the terminal.
-	frameEnv := element.WithLayoutCache(element.Env{Terminal: viewport, Graphics: e.graphics.graphics()}, e.layout)
+	frameEnv := element.WithAnimationClock(element.WithLayoutCache(element.Env{Terminal: viewport, Graphics: e.graphics.graphics()}, e.layout), e.clock)
 	measured := tree.Measure(element.Constraints{
 		MaxWidth: viewport.Width,
 		Env:      frameEnv,

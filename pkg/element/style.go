@@ -266,6 +266,10 @@ type InputStyle struct {
 	// Cursor is the background of the cursor cell. Default reverses the cell
 	// instead.
 	Cursor style.Color
+	// Attrs sets text attributes for the value, the same bits TextStyle uses.
+	// The cursor keeps the value attributes and adds reverse when Cursor is
+	// default.
+	Attrs style.Attrs
 	// Alignment places the value horizontally inside the row. The zero value
 	// starts at the left edge.
 	Alignment Alignment
@@ -357,10 +361,17 @@ type TextStyle struct {
 	Italic bool
 	// Underline draws a line under the text.
 	Underline bool
+	// Blink makes the text blink on terminals that support it.
+	Blink bool
 	// Reverse swaps the foreground and background.
 	Reverse bool
 	// Strike draws a line through the text.
 	Strike bool
+	// Hidden paints the text in the background color. It is useful for
+	// password entry without an obscure label.
+	Hidden bool
+	// Overline draws a line above the text.
+	Overline bool
 }
 
 // appearance converts the per attribute fields into one style.Style.
@@ -374,8 +385,11 @@ func (s TextStyle) appearance() style.Style {
 		{s.Dim, style.Dim},
 		{s.Italic, style.Italic},
 		{s.Underline, style.Underline},
+		{s.Blink, style.Blink},
 		{s.Reverse, style.Reverse},
 		{s.Strike, style.Strike},
+		{s.Hidden, style.Hidden},
+		{s.Overline, style.Overline},
 	} {
 		if entry.on {
 			attrs |= entry.attr
