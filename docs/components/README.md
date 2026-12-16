@@ -8,7 +8,8 @@ tree with one import.
   and columns, and can report pointer drags on its edges.
 - [Text](text.md) draws a wrapped string with colors and attributes.
 - [Link](link.md) draws a label as an OSC 8 terminal hyperlink.
-- [Input](input.md) draws a controlled one-line field.
+- [Input](input.md) draws a controlled single-line or multi-line field with
+  cursor tracking.
 - [Image](image.md) draws a picture with Kitty placeholder cells when the
   terminal supports them, and half-block cells otherwise.
 - [Table](table.md) draws typed rows as aligned columns.

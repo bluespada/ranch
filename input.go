@@ -35,6 +35,14 @@ type KeyBinder interface {
 	Keybinds() []Keybind
 }
 
+// InputFocuser is implemented by components that observe the focused Input.
+// OnInputFocus runs once when an Input becomes focused and OnInputBlur runs
+// once when that Input stops being focused.
+type InputFocuser interface {
+	OnInputFocus(input Input)
+	OnInputBlur(input Input)
+}
+
 // keyPressHandler returns the callback that runs binds before the component's own
 // key handler. The callback reports whether the application handled the key.
 func keyPressHandler(component Component) func(pkginput.Key) bool {

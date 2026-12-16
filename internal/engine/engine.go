@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -57,6 +58,11 @@ type Hooks struct {
 	KeyPress func(key pkginput.Key) bool
 	// KeyRelease runs for every key release a terminal reports.
 	KeyRelease func(key pkginput.Key)
+	// FocusedInput runs after a frame when the input that owns focus changes.
+	// It receives the input that gained or lost focus and whether it gained it.
+	// A switch from one input to another calls it for the old input and then
+	// the new one.
+	FocusedInput func(input element.Input, focused bool)
 	// Animating reports whether an animation still needs frames. While it returns
 	// true the loop keeps drawing at the frame rate instead of going idle.
 	Animating func() bool
@@ -155,8 +161,26 @@ type Engine struct {
 	// treeHeight is the height the tree asked for on the last frame, before the frame
 	// clipped it, which is how an append tells the engine how far to scroll.
 	treeHeight int
-	output     bool
-	mouse      bool
+	// focusKnown reports whether a frame has recorded the focused input yet.
+	focusKnown bool
+	// focusActive reports whether the recorded frame had a focused input.
+	focusActive bool
+	// focusPath is the child-index path to the focused input on the last frame.
+	focusPath []int
+	// focusInput is the focused input on the last frame, passed to blur hooks.
+	focusInput element.Input
+	// defaultCursor is the caret the engine owns for a focused Input whose
+	// Cursor is nil.
+	defaultCursor element.InputCursor
+	// defaultCursorPath is the painted path defaultCursor belongs to.
+	defaultCursorPath []int
+	// defaultCursorValue is the Value defaultCursor positions into.
+	defaultCursorValue string
+	// defaultCursorActive reports whether defaultCursor belongs to a focused
+	// input.
+	defaultCursorActive bool
+	output              bool
+	mouse               bool
 	// syncing reports whether a synchronized output block is open.
 	syncing bool
 	// windowTop is the buffer row the first row of the screen holds. Everything above it
@@ -397,8 +421,12 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 				if err := e.draw(root); err != nil {
 					return err
 				}
-				dirty = e.animating(hooks)
-				immediate = false
+				focusChanged := e.applyFocusedInput(hooks)
+				if focusChanged {
+					e.forceDraw.Store(true)
+				}
+				dirty = e.animating(hooks) || focusChanged
+				immediate = focusChanged
 				stopTimer()
 				continue
 			}
@@ -519,6 +547,14 @@ func (e *Engine) start() error {
 	e.viewRevision = 0
 	e.drawnViewRevision = 0
 	e.forceDraw.Store(false)
+	e.focusKnown = false
+	e.focusActive = false
+	e.focusPath = nil
+	e.focusInput = element.Input{}
+	e.defaultCursor = element.InputCursor{}
+	e.defaultCursorPath = nil
+	e.defaultCursorValue = ""
+	e.defaultCursorActive = false
 	// The row the inline block starts on is unknown until the terminal reports its
 	// cursor, which Run asks for before the first frame.
 	e.blockTop = -1
@@ -589,6 +625,55 @@ func (e *Engine) animating(hooks Hooks) bool {
 	return e.clock != nil && e.clock.Active()
 }
 
+// applyFocusedInput calls the focus hook when the focused input changed since
+// the last frame and records the focused input for the next frame.
+func (e *Engine) applyFocusedInput(hooks Hooks) bool {
+	field, path, ok := focusedInputPath(e.root, nil)
+	if !ok {
+		path = nil
+	}
+	if e.focusKnown && e.focusActive == ok && slices.Equal(e.focusPath, path) {
+		return false
+	}
+	changed := false
+	if hooks.FocusedInput != nil {
+		if e.focusKnown && e.focusActive {
+			hooks.FocusedInput(e.focusInput, false)
+			changed = true
+		}
+		if ok {
+			hooks.FocusedInput(field, true)
+			changed = true
+		}
+	}
+	e.focusKnown = true
+	e.focusActive = ok
+	e.focusPath = path
+	if ok {
+		e.focusInput = field
+		e.defaultCursor = inputEndCursor(field.Value)
+		e.defaultCursorPath = slices.Clone(path)
+		e.defaultCursorValue = field.Value
+		e.defaultCursorActive = true
+	} else {
+		e.focusInput = element.Input{}
+		e.defaultCursor = element.InputCursor{}
+		e.defaultCursorPath = nil
+		e.defaultCursorValue = ""
+		e.defaultCursorActive = false
+	}
+	return changed
+}
+
+// resolveDefaultInputCursor reports the engine-owned caret for the focused input
+// at path, or false when path or value does not own one.
+func (e *Engine) resolveDefaultInputCursor(path []int, value string) (element.InputCursor, bool) {
+	if !e.defaultCursorActive || e.defaultCursorValue != value || !slices.Equal(e.defaultCursorPath, path) {
+		return element.InputCursor{}, false
+	}
+	return e.defaultCursor, true
+}
+
 // draw paints one frame and sends the cells that changed since the last frame. The
 // geometry of every painted element is kept as the frame tree.
 func (e *Engine) draw(root func(Frame) element.Element) error {
@@ -613,6 +698,7 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	// paints, and the terminal shows a window into them, so content above the window is
 	// still ours and still on the terminal.
 	frameEnv := element.WithAnimationClock(element.WithLayoutCache(element.Env{Terminal: viewport, Graphics: e.graphics.graphics()}, e.layout), e.clock)
+	frameEnv = element.WithInputCursor(frameEnv, e.resolveDefaultInputCursor)
 	measured := tree.Measure(element.Constraints{
 		MaxWidth: viewport.Width,
 		Env:      frameEnv,

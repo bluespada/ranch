@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -578,18 +579,50 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 // key. A focused input takes printable keys before the application key handlers,
 // so typing q enters q instead of quitting.
 func (e *Engine) inputKey(key pkginput.Key) bool {
-	field, ok := focusedInput(e.root)
+	field, path, ok := focusedInputPath(e.root, nil)
 	if !ok {
 		return false
 	}
-	value, handled, changed := editInput(field, key)
-	if !handled {
+	cursor := e.inputCursor(field, path)
+	result := editInput(field, cursor, key)
+	if !result.handled {
 		return false
 	}
-	if changed && field.OnChange != nil {
-		field.OnChange(value)
+	if result.cursorChanged {
+		if field.Cursor != nil {
+			*field.Cursor = result.cursor
+		} else {
+			e.defaultCursor = result.cursor
+		}
+	}
+	if result.valueChanged && field.Cursor == nil {
+		e.defaultCursorValue = result.value
+	}
+	if result.valueChanged && field.OnChange != nil {
+		field.OnChange(result.value)
+	}
+	if result.cursorChanged && field.OnCursorChange != nil {
+		field.OnCursorChange(result.cursor)
 	}
 	return true
+}
+
+// inputCursor reports the caret to use for field at path. A controlled Cursor
+// is clamped to Value. A nil Cursor uses the engine-owned default, initialized
+// at the end of Value when the focused path or its Value changed.
+func (e *Engine) inputCursor(field element.Input, path []int) element.InputCursor {
+	if field.Cursor != nil {
+		e.defaultCursorActive = false
+		return clampInputCursor(field.Value, *field.Cursor)
+	}
+	if !e.defaultCursorActive || e.defaultCursorValue != field.Value || !slices.Equal(e.defaultCursorPath, path) {
+		e.defaultCursor = inputEndCursor(field.Value)
+		e.defaultCursorPath = slices.Clone(path)
+		e.defaultCursorValue = field.Value
+		e.defaultCursorActive = true
+	}
+	e.defaultCursor = clampInputCursor(field.Value, e.defaultCursor)
+	return e.defaultCursor
 }
 
 // focusedInput reports the first focused input in the painted tree. A blocking
@@ -638,24 +671,266 @@ func ownFocusedInput(node element.Node) (element.Input, bool) {
 	return element.Input{}, false
 }
 
-// editInput applies one key to input and reports the new value, whether the key
-// was handled, and whether the value changed.
-func editInput(field element.Input, key pkginput.Key) (string, bool, bool) {
-	if key.Code == pkginput.KeyBackspace || key.Code == 0x08 {
-		runes := []rune(field.Value)
-		if len(runes) == 0 {
-			return field.Value, true, false
-		}
-		return string(runes[:len(runes)-1]), true, true
+// focusedInputPath walks the tree in the same order as focusedInput and also
+// reports the child-index path to the focused input.
+func focusedInputPath(node element.Node, path []int) (element.Input, []int, bool) {
+	if field, ok := ownFocusedInput(node); ok {
+		return field, path, true
 	}
+	blocker := -1
+	for i := len(node.Children) - 1; i >= 0; i-- {
+		if node.Children[i].BlocksInput() {
+			blocker = i
+			break
+		}
+	}
+	if blocker < 0 {
+		for i, child := range node.Children {
+			if field, childPath, ok := focusedInputPath(child, append(path, i)); ok {
+				return field, childPath, true
+			}
+		}
+		return element.Input{}, nil, false
+	}
+	for i := blocker + 1; i < len(node.Children); i++ {
+		if field, childPath, ok := focusedInputPath(node.Children[i], append(path, i)); ok {
+			return field, childPath, true
+		}
+	}
+	return focusedInputPath(node.Children[blocker], append(path, blocker))
+}
+
+// inputEdit is the outcome of applying one key to an input.
+type inputEdit struct {
+	value         string
+	cursor        element.InputCursor
+	handled       bool
+	valueChanged  bool
+	cursorChanged bool
+}
+
+// editInput applies one key to input at cursor and reports the new value, the
+// caret, and whether the key was handled or changed the value or caret.
+func editInput(field element.Input, cursor element.InputCursor, key pkginput.Key) inputEdit {
+	result := inputEdit{value: field.Value, cursor: cursor}
+
+	if field.Cursor != nil && field.Style.CurPosHandler != nil {
+		x, y, err := field.Style.CurPosHandler(key, cursor.X, cursor.Y)
+		if err == nil {
+			next := clampInputCursor(field.Value, element.InputCursor{X: x, Y: y})
+			result.handled = true
+			result.cursor = next
+			result.cursorChanged = next != cursor
+			return result
+		}
+	}
+
+	if inputNavigationKey(key) {
+		switch key.Code {
+		case pkginput.KeyLeft:
+			offset := inputOffset(field.Value, cursor)
+			if offset > 0 {
+				result.cursor = inputCursorAt(field.Value, offset-1)
+			}
+			result.handled = true
+		case pkginput.KeyRight:
+			offset := inputOffset(field.Value, cursor)
+			if offset < len([]rune(field.Value)) {
+				result.cursor = inputCursorAt(field.Value, offset+1)
+			}
+			result.handled = true
+		case pkginput.KeyHome:
+			if key.Mods.Contains(pkginput.ModCtrl) {
+				result.cursor = element.InputCursor{}
+			} else {
+				result.cursor = inputCursorAt(field.Value, inputOffset(field.Value, cursor)-cursor.X)
+			}
+			result.handled = true
+		case pkginput.KeyEnd:
+			if key.Mods.Contains(pkginput.ModCtrl) {
+				result.cursor = inputEndCursor(field.Value)
+			} else {
+				lineEnd := inputOffset(field.Value, cursor) - cursor.X + len([]rune(inputLine(field.Value, cursor.Y)))
+				result.cursor = inputCursorAt(field.Value, lineEnd)
+			}
+			result.handled = true
+		case pkginput.KeyUp:
+			if field.Style.InputType == element.InputTypeMultiLine {
+				if cursor.Y > 0 {
+					result.cursor = clampInputCursor(field.Value, element.InputCursor{X: cursor.X, Y: cursor.Y - 1})
+				}
+				result.handled = true
+			}
+		case pkginput.KeyDown:
+			if field.Style.InputType == element.InputTypeMultiLine {
+				if cursor.Y < len(inputLines(field.Value))-1 {
+					result.cursor = clampInputCursor(field.Value, element.InputCursor{X: cursor.X, Y: cursor.Y + 1})
+				}
+				result.handled = true
+			}
+		}
+		if result.handled {
+			result.cursorChanged = result.cursor != cursor
+			return result
+		}
+	}
+
+	switch key.Code {
+	case pkginput.KeyBackspace, 0x08:
+		offset := inputOffset(field.Value, cursor)
+		result.handled = true
+		if offset > 0 {
+			result.value = inputDeleteBefore(field.Value, offset)
+			result.valueChanged = true
+			result.cursor = inputCursorAt(result.value, offset-1)
+			result.cursorChanged = result.cursor != cursor
+		}
+		return result
+	case pkginput.KeyDelete:
+		offset := inputOffset(field.Value, cursor)
+		result.handled = true
+		if offset < len([]rune(field.Value)) {
+			result.value = inputDeleteAt(field.Value, offset)
+			result.valueChanged = true
+			result.cursor = inputCursorAt(result.value, offset)
+			result.cursorChanged = result.cursor != cursor
+		}
+		return result
+	case pkginput.KeyEnter:
+		if field.Style.InputType == element.InputTypeMultiLine && editKeyModsClear(key) {
+			result.handled = true
+			if field.NumberInput {
+				return result
+			}
+			offset := inputOffset(field.Value, cursor)
+			result.value = inputInsertText(field.Value, offset, "\n")
+			result.valueChanged = true
+			result.cursor = inputCursorAt(result.value, offset+1)
+			result.cursorChanged = result.cursor != cursor
+			return result
+		}
+	}
+
 	text, ok := printableKey(key)
 	if !ok {
-		return field.Value, false, false
+		return result
 	}
+	result.handled = true
 	if field.NumberInput && !digitsOnly(text) {
-		return field.Value, true, false
+		return result
 	}
-	return field.Value + text, true, true
+	offset := inputOffset(field.Value, cursor)
+	result.value = inputInsertText(field.Value, offset, text)
+	result.valueChanged = result.value != field.Value
+	result.cursor = inputCursorAt(result.value, offset+len([]rune(text)))
+	result.cursorChanged = result.cursor != cursor
+	return result
+}
+
+// inputNavigationKey reports whether the key is one the cursor handles. Alt and
+// Super combinations stay with the application, and Ctrl is only reserved for
+// Home and End.
+func inputNavigationKey(key pkginput.Key) bool {
+	if key.Mods&(pkginput.ModAlt|pkginput.ModSuper) != 0 {
+		return false
+	}
+	if key.Mods.Contains(pkginput.ModCtrl) {
+		return key.Code == pkginput.KeyHome || key.Code == pkginput.KeyEnd
+	}
+	return true
+}
+
+// editKeyModsClear reports whether key carries no command modifier.
+func editKeyModsClear(key pkginput.Key) bool {
+	return key.Mods&(pkginput.ModCtrl|pkginput.ModAlt|pkginput.ModSuper) == 0
+}
+
+func inputLines(value string) []string {
+	return strings.Split(value, "\n")
+}
+
+func inputLine(value string, y int) string {
+	lines := inputLines(value)
+	if y < 0 || y >= len(lines) {
+		return ""
+	}
+	return lines[y]
+}
+
+func inputEndCursor(value string) element.InputCursor {
+	lines := inputLines(value)
+	y := len(lines) - 1
+	return element.InputCursor{X: len([]rune(lines[y])), Y: y}
+}
+
+func clampInputCursor(value string, c element.InputCursor) element.InputCursor {
+	lines := inputLines(value)
+	if c.Y < 0 {
+		c = element.InputCursor{}
+	}
+	if c.Y >= len(lines) {
+		c.Y = len(lines) - 1
+		c.X = len([]rune(lines[c.Y]))
+	}
+	c.X = max(c.X, 0)
+	if n := len([]rune(lines[c.Y])); c.X > n {
+		c.X = n
+	}
+	return c
+}
+
+func inputOffset(value string, c element.InputCursor) int {
+	lines := inputLines(value)
+	c = clampInputCursor(value, c)
+	offset := 0
+	for y := 0; y < c.Y; y++ {
+		offset += len([]rune(lines[y])) + 1
+	}
+	return offset + c.X
+}
+
+func inputCursorAt(value string, offset int) element.InputCursor {
+	runes := []rune(value)
+	offset = min(max(offset, 0), len(runes))
+	x, y := 0, 0
+	for idx := 0; idx < offset; idx++ {
+		if runes[idx] == '\n' {
+			y++
+			x = 0
+			continue
+		}
+		x++
+	}
+	return element.InputCursor{X: x, Y: y}
+}
+
+func inputInsertText(value string, offset int, text string) string {
+	runes := []rune(value)
+	offset = min(max(offset, 0), len(runes))
+	inserted := []rune(text)
+	out := make([]rune, 0, len(runes)+len(inserted))
+	out = append(out, runes[:offset]...)
+	out = append(out, inserted...)
+	out = append(out, runes[offset:]...)
+	return string(out)
+}
+
+func inputDeleteBefore(value string, offset int) string {
+	runes := []rune(value)
+	offset = min(max(offset, 0), len(runes))
+	if offset == 0 {
+		return value
+	}
+	return string(runes[:offset-1]) + string(runes[offset:])
+}
+
+func inputDeleteAt(value string, offset int) string {
+	runes := []rune(value)
+	offset = min(max(offset, 0), len(runes))
+	if offset >= len(runes) {
+		return value
+	}
+	return string(runes[:offset]) + string(runes[offset+1:])
 }
 
 // printableKey reports the text a key inserts, and whether it is a text key at

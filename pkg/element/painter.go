@@ -30,6 +30,10 @@ type Painter struct {
 	// arena hands out child painters for one frame without allocating each one.
 	// Blocks are never reused within or between frames.
 	arena *painterArena
+	// parent and childIndex locate this painter in the painted node tree, so an
+	// Input can resolve its engine-owned caret by path.
+	parent     *Painter
+	childIndex int
 }
 
 const painterBlockSize = 8
@@ -92,6 +96,23 @@ func (p *Painter) Nodes() []Node {
 	return p.children
 }
 
+// inputPath reports the painted node path from the root painter to p.
+func (p *Painter) inputPath() []int {
+	depth := 0
+	for q := p; q != nil && q.parent != nil; q = q.parent {
+		depth++
+	}
+	if depth == 0 {
+		return nil
+	}
+	path := make([]int, depth)
+	for q, i := p, depth-1; i >= 0; i-- {
+		path[i] = q.childIndex
+		q = q.parent
+	}
+	return path
+}
+
 // Ink reports the box of the cells written through this painter, in frame
 // coordinates. A painter that wrote nothing reports the zero rect, and a click is
 // only reported inside ink, so an element answers where it drew.
@@ -143,14 +164,17 @@ func (p *Painter) Child(child Element, rect Rect) {
 		return
 	}
 	env := Env{
-		Terminal: p.env.Terminal,
-		Element:  absolute.Size(),
-		Parent:   p.rect.Size(),
-		Graphics: p.env.Graphics,
-		layout:   p.env.layout,
-		clock:    p.env.clock,
+		Terminal:    p.env.Terminal,
+		Element:     absolute.Size(),
+		Parent:      p.rect.Size(),
+		Graphics:    p.env.Graphics,
+		layout:      p.env.layout,
+		clock:       p.env.clock,
+		inputCursor: p.env.inputCursor,
 	}
 	sub := p.newChild(absolute, clip, env)
+	sub.parent = p
+	sub.childIndex = len(p.children)
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,
@@ -212,14 +236,17 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		return
 	}
 	env := Env{
-		Terminal: p.env.Terminal,
-		Element:  absolute.Size(),
-		Parent:   p.rect.Size(),
-		Graphics: p.env.Graphics,
-		layout:   p.env.layout,
-		clock:    p.env.clock,
+		Terminal:    p.env.Terminal,
+		Element:     absolute.Size(),
+		Parent:      p.rect.Size(),
+		Graphics:    p.env.Graphics,
+		layout:      p.env.layout,
+		clock:       p.env.clock,
+		inputCursor: p.env.inputCursor,
 	}
 	sub := p.newChild(absolute, clipAbsolute, env)
+	sub.parent = p
+	sub.childIndex = len(p.children)
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,

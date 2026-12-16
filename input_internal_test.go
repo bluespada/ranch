@@ -3,6 +3,7 @@ package ranch
 import (
 	"testing"
 
+	"github.com/bluespada/ranch/pkg/element"
 	pkginput "github.com/bluespada/ranch/pkg/input"
 )
 
@@ -22,6 +23,52 @@ func (a *keyApp) OnKeyPress(key pkginput.Key) {
 
 func (a *keyApp) Keybinds() []Keybind {
 	return []Keybind{{Mods: ModCtrl, Key: KeyT, Handler: func() { a.bindRuns++ }}}
+}
+
+// focusApp records the focus callbacks a component receives.
+type focusApp struct {
+	focused string
+	blurred string
+}
+
+func (a *focusApp) Render() Element {
+	return Text{Child: "app"}
+}
+
+func (a *focusApp) OnInputFocus(input Input) {
+	a.focused = input.Value
+}
+
+func (a *focusApp) OnInputBlur(input Input) {
+	a.blurred = input.Value
+}
+
+func TestInputFocuserHook(t *testing.T) {
+	t.Run("should_wire_focus_callbacks_to_the_engine_hook", func(t *testing.T) {
+		app := &focusApp{}
+		hooks := hooksOf(app)
+
+		if hooks.FocusedInput == nil {
+			t.Fatalf("hooks.FocusedInput = nil, want an input focus hook")
+		}
+		hooks.FocusedInput(element.Input{Value: "draft"}, true)
+		hooks.FocusedInput(element.Input{Value: "draft"}, false)
+
+		if app.focused != "draft" {
+			t.Fatalf("OnInputFocus value = %q, want draft", app.focused)
+		}
+		if app.blurred != "draft" {
+			t.Fatalf("OnInputBlur value = %q, want draft", app.blurred)
+		}
+	})
+
+	t.Run("should_leave_the_hook_unset_when_the_component_does_not_implement_it", func(t *testing.T) {
+		hooks := hooksOf(&keyApp{})
+
+		if hooks.FocusedInput != nil {
+			t.Fatalf("hooks.FocusedInput = set, want nil")
+		}
+	})
 }
 
 func TestKeyPressHandler(t *testing.T) {

@@ -6,7 +6,7 @@ Components handle keyboard input through interfaces and pointer input through ha
 
 No key stops the loop by default: `q`, `Q`, `Esc`, and `Ctrl+C` all reach the application. `Options.CtrlCExit` opts in to `Ctrl+C` as a quit key. A key press goes through this order:
 
-1. A focused `Input` receives printable keys and `Backspace` first. A key it handles does not reach the application or the engine.
+1. A focused `Input` runs `Style.CurPosHandler` when `Cursor` is set and the handler is present, then handles printable keys, `Backspace`, and, in multi-line mode, `Enter`. It also handles `Left`, `Right`, `Home`, `End`, `Ctrl+Home`, `Ctrl+End`, `Delete`, and, in multi-line mode, `Up` and `Down`. A key it handles does not reach the application or the engine.
 2. `KeyBinder.Keybinds()` is checked in order. The first bind whose modifiers and key code match runs its handler and consumes the key. A matched bind stops the engine from applying its own quit keys or page keys.
 3. `KeyPresser.OnKeyPress` runs. It returns nothing, so it cannot consume the key. Page keys and quit keys still run after it.
 4. On the alternate screen, `PgUp` and `PgDn` scroll the viewport.
@@ -84,6 +84,22 @@ func (app *App) OnKeyRelease(key ranch.Key) {
 	// Runs only on terminals that report releases.
 }
 ```
+
+Implement `InputFocuser` on the component passed to `Runtime.Render` to observe
+which `Input` is focused:
+
+```go
+func (app *App) OnInputFocus(input ranch.Input) {}
+func (app *App) OnInputBlur(input ranch.Input)  {}
+```
+
+The engine records the focused input's painted node path after each frame. It
+calls `OnInputFocus` once when a focused input first appears and `OnInputBlur`
+when that input loses focus or leaves the tree. Switching between two inputs
+calls blur for the old input, then focus for the new one. Replacing an input at
+the same path while it stays focused does not fire again. When several inputs
+set `Focused`, the first in painted order owns keys and focus; lookup stops at
+an `InputBlocker`.
 
 ## Pointer events
 

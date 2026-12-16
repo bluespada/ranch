@@ -340,6 +340,15 @@ func (r *Runtime) animating() bool {
 // hooksOf reports the lifecycle and input callbacks a component implements.
 func hooksOf(component Component) engine.Hooks {
 	hooks := engine.Hooks{KeyPress: keyPressHandler(component)}
+	if focuser, ok := component.(InputFocuser); ok {
+		hooks.FocusedInput = func(input element.Input, focused bool) {
+			if focused {
+				focuser.OnInputFocus(input)
+				return
+			}
+			focuser.OnInputBlur(input)
+		}
+	}
 	if mounted, ok := component.(Mounted); ok {
 		hooks.Mount = mounted.OnMount
 	}

@@ -56,6 +56,8 @@ type Env struct {
 	layout *LayoutCache
 	// clock is the runtime frame clock for elements that animate.
 	clock *AnimationClock
+	// inputCursor supplies the engine-owned caret for Inputs without a Cursor.
+	inputCursor InputCursorSource
 }
 
 // Element is one node of the interface tree.

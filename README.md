@@ -75,7 +75,7 @@ func main() {
 - [Components](docs/components/README.md) covers Box, Text, Input, Image, Table, ScrollView, and the styles and colors they share.
 - [State and stores](docs/state.md) covers component state, keyed stores, mutation queues, and wake scheduling.
 - [Routing](docs/routing.md) covers page and modal stacks, route results, payloads, and the `Page` builder.
-- [Input](docs/input.md) covers keys, keybinds, pointer events, selection, and resizing.
+- [Input](docs/input.md) covers key routing, keybinds, focus hooks, pointer events, selection, and resizing.
 - [Custom elements](docs/custom-elements.md) covers Element, Painter, geometry, and hit testing.
 
 ## Examples

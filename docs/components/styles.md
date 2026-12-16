@@ -42,8 +42,8 @@ vertical bits combine with `|`:
 `BoxStyle`, `TextStyle`, `InputStyle`, and `ImageStyle` all have an `Alignment`
 field. `BoxStyle` uses the bits for the axis across its `Flex` direction and
 falls back to `Align` when no relevant bit is set. `Text` aligns each wrapped line
-inside its rect, `Input` aligns the value and cursor inside the row, and `Image`
-places the picture inside its box.
+inside its rect, `Input` aligns each visible line and the cursor inside the row,
+and `Image` places the picture inside its box.
 
 ## TextStyle
 
@@ -71,7 +71,8 @@ padding and border included. `Margin`, `Padding`, `Border`, `Width`, `Height`,
 ## InputStyle
 
 Used by `Input`. See [input.md](input.md). The fields are `Color`,
-`Background`, `Placeholder`, `Cursor`, `Attrs`, and `Alignment`.
+`Background`, `Placeholder`, `Cursor`, `Attrs`, `Alignment`, `InputType`,
+`MaxLine`, and `CurPosHandler`.
 
 ## ImageStyle
 

@@ -1,6 +1,7 @@
 package element_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/bluespada/ranch/pkg/element"
@@ -121,19 +122,103 @@ func TestInputPaint(t *testing.T) {
 		}
 	})
 
-	t.Run("should_keep_the_last_rune_under_the_cursor_when_the_value_is_clipped", func(t *testing.T) {
-		frame := newFrameRecorder(4, 1)
-		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 4, Height: 1})
+	t.Run("should_keep_the_last_rune_under_the_cursor_when_the_value_fits", func(t *testing.T) {
+		frame := newFrameRecorder(7, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 7, Height: 1})
 		input := element.Input{Value: "hello", Focused: true}
 
 		input.Paint(painter)
 
-		got := frame.cells[point{3, 0}]
-		if got.rune != 'l' {
-			t.Fatalf("cursor rune = %q, want %q", got.rune, 'l')
+		got := frame.cells[point{5, 0}]
+		if got.rune != ' ' {
+			t.Fatalf("cursor rune = %q, want a space", got.rune)
 		}
 		if got.style.Attrs&style.Reverse == 0 {
 			t.Fatalf("cursor attrs = %v, want reverse", got.style.Attrs)
+		}
+		if row := frame.row(0); row != "hello  " {
+			t.Fatalf("row 0 = %q, want %q", row, "hello  ")
+		}
+	})
+
+	t.Run("should_show_a_trailing_ellipsis_when_the_cursor_is_at_the_left", func(t *testing.T) {
+		frame := newFrameRecorder(8, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 8, Height: 1})
+		cursor := element.InputCursor{X: 0, Y: 0}
+		input := element.Input{Value: "abcdefghij", Focused: true, Cursor: &cursor}
+
+		input.Paint(painter)
+
+		if got := frame.row(0); got != "abcde..." {
+			t.Fatalf("row 0 = %q, want %q", got, "abcde...")
+		}
+		got := frame.cells[point{0, 0}]
+		if got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor at cell 0 attrs = %v, want reverse", got.style.Attrs)
+		}
+	})
+
+	t.Run("should_show_a_leading_ellipsis_when_the_cursor_is_at_the_right", func(t *testing.T) {
+		frame := newFrameRecorder(8, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 8, Height: 1})
+		cursor := element.InputCursor{X: 10, Y: 0}
+		input := element.Input{Value: "abcdefghij", Focused: true, Cursor: &cursor}
+
+		input.Paint(painter)
+
+		if got := frame.row(0); got != "...ghij " {
+			t.Fatalf("row 0 = %q, want %q", got, "...ghij ")
+		}
+		got := frame.cells[point{7, 0}]
+		if got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor at cell 7 attrs = %v, want reverse", got.style.Attrs)
+		}
+	})
+
+	t.Run("should_show_ellipses_on_both_sides_when_the_cursor_is_in_the_middle", func(t *testing.T) {
+		frame := newFrameRecorder(9, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 9, Height: 1})
+		cursor := element.InputCursor{X: 10, Y: 0}
+		input := element.Input{Value: "abcdefghijklmnopqrst", Focused: true, Cursor: &cursor}
+
+		input.Paint(painter)
+
+		got := frame.row(0)
+		if !strings.HasPrefix(got, "...") || !strings.HasSuffix(got, "...") {
+			t.Fatalf("row 0 = %q, want ellipses on both sides", got)
+		}
+	})
+
+	t.Run("should_draw_the_cursor_on_the_cursor_rune_in_the_middle_of_a_clipped_line", func(t *testing.T) {
+		frame := newFrameRecorder(9, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 9, Height: 1})
+		cursor := element.InputCursor{X: 10, Y: 0}
+		input := element.Input{Value: "abcdefghijklmnopqrst", Focused: true, Cursor: &cursor}
+
+		input.Paint(painter)
+
+		if got := frame.row(0); got != "...jkl..." {
+			t.Fatalf("row 0 = %q, want %q", got, "...jkl...")
+		}
+		got := frame.cells[point{4, 0}]
+		if got.rune != 'k' {
+			t.Fatalf("cursor rune = %q, want %q", got.rune, 'k')
+		}
+		if got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor attrs = %v, want reverse", got.style.Attrs)
+		}
+	})
+
+	t.Run("should_scroll_horizontally_with_the_cursor_when_unfocused", func(t *testing.T) {
+		frame := newFrameRecorder(8, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 8, Height: 1})
+		cursor := element.InputCursor{X: 10, Y: 0}
+		input := element.Input{Value: "abcdefghij", Focused: false, Cursor: &cursor}
+
+		input.Paint(painter)
+
+		if got := frame.row(0); got != "...fghij" {
+			t.Fatalf("row 0 = %q, want %q", got, "...fghij")
 		}
 	})
 
@@ -180,6 +265,185 @@ func TestInputPaint(t *testing.T) {
 		got := frame.cells[point{2, 0}]
 		if got.style.Bg != style.Red {
 			t.Fatalf("cursor background = %v, want %v", got.style.Bg, style.Red)
+		}
+	})
+}
+
+func TestInputMeasureMultiLine(t *testing.T) {
+	t.Run("should_report_the_visible_line_count_as_height", func(t *testing.T) {
+		input := element.Input{
+			Value: "one\ntwo\nthree",
+			Style: element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		got := input.Measure(element.Constraints{MaxWidth: 20})
+
+		want := element.Size{Width: 6, Height: 3}
+		if got != want {
+			t.Fatalf("Measure() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("should_bound_height_by_max_line", func(t *testing.T) {
+		input := element.Input{
+			Value: "one\ntwo\nthree",
+			Style: element.InputStyle{InputType: element.InputTypeMultiLine, MaxLine: 2},
+		}
+
+		got := input.Measure(element.Constraints{MaxWidth: 20})
+
+		want := element.Size{Width: 6, Height: 2}
+		if got != want {
+			t.Fatalf("Measure() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("should_clip_height_to_the_parent_max_height", func(t *testing.T) {
+		input := element.Input{
+			Value: "one\ntwo\nthree",
+			Style: element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		got := input.Measure(element.Constraints{MaxWidth: 20, MaxHeight: 2})
+
+		want := element.Size{Width: 6, Height: 2}
+		if got != want {
+			t.Fatalf("Measure() = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestInputPaintMultiLine(t *testing.T) {
+	t.Run("should_draw_each_line", func(t *testing.T) {
+		frame := newFrameRecorder(6, 3)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 6, Height: 3})
+		input := element.Input{
+			Value: "one\ntwo\nthree",
+			Style: element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		input.Paint(painter)
+
+		if got := frame.row(0); got != "one   " {
+			t.Fatalf("row 0 = %q, want %q", got, "one   ")
+		}
+		if got := frame.row(1); got != "two   " {
+			t.Fatalf("row 1 = %q, want %q", got, "two   ")
+		}
+		if got := frame.row(2); got != "three " {
+			t.Fatalf("row 2 = %q, want %q", got, "three ")
+		}
+	})
+
+	t.Run("should_scroll_to_keep_the_cursor_line_visible", func(t *testing.T) {
+		frame := newFrameRecorder(6, 2)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 6, Height: 2})
+		cursor := element.InputCursor{X: 0, Y: 2}
+		input := element.Input{
+			Value:   "one\ntwo\nthree",
+			Focused: true,
+			Cursor:  &cursor,
+			Style:   element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		input.Paint(painter)
+
+		if got := frame.row(0); got != "two   " {
+			t.Fatalf("row 0 = %q, want %q", got, "two   ")
+		}
+		if got := frame.row(1); got != "three " {
+			t.Fatalf("row 1 = %q, want %q", got, "three ")
+		}
+		got := frame.cells[point{0, 1}]
+		if got.rune != 't' || got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor cell = %q attrs %v, want reversed t", got.rune, got.style.Attrs)
+		}
+	})
+
+	t.Run("should_draw_the_cursor_on_an_empty_line", func(t *testing.T) {
+		frame := newFrameRecorder(4, 3)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 4, Height: 3})
+		cursor := element.InputCursor{X: 0, Y: 1}
+		input := element.Input{
+			Value:   "a\n\nb",
+			Focused: true,
+			Cursor:  &cursor,
+			Style:   element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		input.Paint(painter)
+
+		got := frame.cells[point{0, 1}]
+		if got.rune != ' ' || got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor cell = %q attrs %v, want a reversed space", got.rune, got.style.Attrs)
+		}
+	})
+
+	t.Run("should_preserve_newlines_in_obscured_text", func(t *testing.T) {
+		frame := newFrameRecorder(5, 2)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 5, Height: 2})
+		input := element.Input{
+			Value:        "ab\ncd",
+			ObscureText:  true,
+			ObscureLabel: "#",
+			Style:        element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		input.Paint(painter)
+
+		if got := frame.row(0); got != "##   " {
+			t.Fatalf("row 0 = %q, want %q", got, "##   ")
+		}
+		if got := frame.row(1); got != "##   " {
+			t.Fatalf("row 1 = %q, want %q", got, "##   ")
+		}
+	})
+}
+
+func TestInputDefaultCursorSource(t *testing.T) {
+	t.Run("should_use_the_environment_cursor_for_a_focused_input", func(t *testing.T) {
+		frame := newFrameRecorder(4, 1)
+		env := element.WithInputCursor(
+			element.Env{Terminal: element.Size{Width: 4, Height: 1}},
+			func(path []int, value string) (element.InputCursor, bool) {
+				if len(path) == 0 && value == "abc" {
+					return element.InputCursor{X: 0, Y: 0}, true
+				}
+				return element.InputCursor{}, false
+			},
+		)
+		painter := element.NewPainterIn(frame, element.Rect{X: 0, Y: 0, Width: 4, Height: 1}, env)
+		input := element.Input{Value: "abc", Focused: true}
+
+		input.Paint(painter)
+
+		got := frame.cells[point{0, 0}]
+		if got.rune != 'a' || got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor cell = %q attrs %v, want reversed a", got.rune, got.style.Attrs)
+		}
+	})
+
+	t.Run("should_pass_the_painted_path_to_the_cursor_source", func(t *testing.T) {
+		frame := newFrameRecorder(6, 1)
+		var paths [][]int
+		env := element.WithInputCursor(
+			element.Env{Terminal: element.Size{Width: 6, Height: 1}},
+			func(path []int, value string) (element.InputCursor, bool) {
+				paths = append(paths, append([]int(nil), path...))
+				return element.InputCursor{X: 1, Y: 0}, true
+			},
+		)
+		painter := element.NewPainterIn(frame, element.Rect{X: 0, Y: 0, Width: 6, Height: 1}, env)
+		box := element.Box{Children: []element.Element{element.Input{Value: "abc", Focused: true}}}
+
+		box.Paint(painter)
+
+		if len(paths) != 1 || len(paths[0]) != 1 || paths[0][0] != 0 {
+			t.Fatalf("cursor source paths = %v, want [[0]]", paths)
+		}
+		got := frame.cells[point{1, 0}]
+		if got.rune != 'b' || got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor cell = %q attrs %v, want reversed b", got.rune, got.style.Attrs)
 		}
 	})
 }
