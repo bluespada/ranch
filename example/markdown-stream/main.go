@@ -303,7 +303,7 @@ func main() {
 		ScreenMode: mode,
 		MaxFPS:     30,
 		CtrlCExit:  true,
-		Mouse:      true,
+		Mouse:      *alt,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "markdown-stream:", err)
