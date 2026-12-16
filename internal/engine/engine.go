@@ -679,10 +679,10 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	e.back.Prepare(e.front, viewport.Width, treeHeight)
 	painter := element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
 	tree.Paint(painter)
+	e.back.FinishFrame(e.front)
 	if e.selection != nil {
 		e.selection.Highlight(e.back)
 	}
-	e.back.FinishFrame(e.front)
 	e.frame = element.Rect{Width: viewport.Width, Height: treeHeight}
 	e.nodes = painter.Nodes()
 	e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
