@@ -198,6 +198,13 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 		w.resetStyleIfNeeded()
 		w.frame = append(w.frame, eraseLine...)
 	}
+	if w.inline {
+		if rows > 1 {
+			w.frame = appendCSI(w.frame, rows-1, 'A')
+		}
+		w.frame = append(w.frame, '\r')
+		w.row = 0
+	}
 	return w.endFrame()
 }
 
