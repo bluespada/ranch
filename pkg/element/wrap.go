@@ -102,6 +102,11 @@ func appendParagraph(lines []string, paragraph string, width int) []string {
 			j += size
 			w := runeWidth(r)
 			if w == 0 {
+				// Keep combining marks and other zero-width runes attached to the
+				// base rune they follow; drop ASCII control characters.
+				if r >= utf8.RuneSelf {
+					line = utf8.AppendRune(line, r)
+				}
 				continue
 			}
 			if lineWidth+w > width {

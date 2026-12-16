@@ -98,4 +98,34 @@ func TestTextPaint(t *testing.T) {
 			t.Fatalf("painted %d cells, want 0", got)
 		}
 	})
+
+	t.Run("should_keep_combining_marks_attached_to_their_base_rune", func(t *testing.T) {
+		frame := newFrameRecorder(2, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 2, Height: 1})
+		text := element.Text{Child: "e\u0301x"}
+
+		text.Paint(painter)
+
+		if got := frame.row(0); got != "e\u0301x" {
+			t.Fatalf("row 0 = %q, want %q", got, "e\u0301x")
+		}
+		if got := text.Measure(element.Constraints{MaxWidth: 4}); got.Width != 2 {
+			t.Fatalf("Measure().Width = %d, want 2", got.Width)
+		}
+	})
+
+	t.Run("should_keep_combining_marks_when_wrapping", func(t *testing.T) {
+		frame := newFrameRecorder(1, 2)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 1, Height: 2})
+		text := element.Text{Child: "e\u0301x"}
+
+		text.Paint(painter)
+
+		if got := frame.row(0); got != "e\u0301" {
+			t.Fatalf("row 0 = %q, want %q", got, "e\u0301")
+		}
+		if got := frame.row(1); got != "x" {
+			t.Fatalf("row 1 = %q, want %q", got, "x")
+		}
+	})
 }

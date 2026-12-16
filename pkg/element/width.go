@@ -22,6 +22,14 @@ func RuneWidth(r rune) int {
 		}
 		return 1
 	}
+	if isWide(r) {
+		// These six combining marks share a wide block but take no cells.
+		switch r {
+		case 0x302A, 0x302B, 0x302C, 0x302D, 0x3099, 0x309A:
+			return 0
+		}
+		return 2
+	}
 	// Symbols and punctuation in these blocks are one cell wide. The gaps hold
 	// combining marks and format controls.
 	if r >= 0x2010 && r <= 0x2029 ||
@@ -32,14 +40,6 @@ func RuneWidth(r rune) int {
 		r >= 0x2D80 && r <= 0x2DDF ||
 		r >= 0x2E00 && r <= 0x2E7F {
 		return 1
-	}
-	if isWide(r) {
-		// These six combining marks share a wide block but take no cells.
-		switch r {
-		case 0x302A, 0x302B, 0x302C, 0x302D, 0x3099, 0x309A:
-			return 0
-		}
-		return 2
 	}
 	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
 		return 0
@@ -78,10 +78,46 @@ func StringWidth(s string) int {
 }
 
 // wideRanges lists the code point ranges terminals draw in two cells. It covers
-// the East Asian Wide and Fullwidth blocks plus the emoji blocks in common use;
-// a rune outside it is assumed to be one cell wide.
+// the East Asian Wide and Fullwidth blocks plus the emoji characters with a wide
+// default presentation; a rune outside it is assumed to be one cell wide.
+// Variation selectors and emoji modifiers are zero-width marks attached to their
+// base rune instead of ranges here.
 var wideRanges = [...][2]rune{
 	{0x1100, 0x115F},   // Hangul Jamo
+	{0x231A, 0x231B},   // watch, hourglass
+	{0x2329, 0x232A},   // angle brackets, East Asian wide
+	{0x23E9, 0x23EC},   // media control emoji
+	{0x23F0, 0x23F0},   // alarm clock
+	{0x23F3, 0x23F3},   // hourglass flowing
+	{0x25FD, 0x25FE},   // medium small squares
+	{0x2614, 0x2615},   // umbrella with rain, hot beverage
+	{0x2648, 0x2653},   // zodiac signs
+	{0x267F, 0x267F},   // wheelchair
+	{0x2693, 0x2693},   // anchor
+	{0x26A1, 0x26A1},   // high voltage
+	{0x26AA, 0x26AB},   // circles
+	{0x26BD, 0x26BE},   // soccer, baseball
+	{0x26C4, 0x26C5},   // snowman, sun behind cloud
+	{0x26CE, 0x26CE},   // ophiuchus
+	{0x26D4, 0x26D4},   // no entry
+	{0x26EA, 0x26EA},   // church
+	{0x26F2, 0x26F3},   // fountain, golf
+	{0x26F5, 0x26F5},   // sailboat
+	{0x26FA, 0x26FA},   // tent
+	{0x26FD, 0x26FD},   // fuel pump
+	{0x2705, 0x2705},   // check mark button
+	{0x270A, 0x270B},   // raised fist, hand
+	{0x2728, 0x2728},   // sparkles
+	{0x274C, 0x274C},   // cross mark
+	{0x274E, 0x274E},   // cross mark button
+	{0x2753, 0x2755},   // question and exclamation marks
+	{0x2757, 0x2757},   // exclamation mark
+	{0x2795, 0x2797},   // plus, minus, divide
+	{0x27B0, 0x27B0},   // curly loop
+	{0x27BF, 0x27BF},   // double curly loop
+	{0x2B1B, 0x2B1C},   // large squares
+	{0x2B50, 0x2B50},   // star
+	{0x2B55, 0x2B55},   // heavy large circle
 	{0x2E80, 0x303E},   // CJK radicals, Kangxi, CJK symbols and punctuation
 	{0x3041, 0x33FF},   // Hiragana through CJK compatibility
 	{0x3400, 0x4DBF},   // CJK unified ideographs extension A
@@ -94,8 +130,17 @@ var wideRanges = [...][2]rune{
 	{0xFE30, 0xFE6F},   // CJK compatibility forms
 	{0xFF00, 0xFF60},   // fullwidth forms
 	{0xFFE0, 0xFFE6},   // fullwidth signs
-	{0x1F300, 0x1F64F}, // emoji pictographs
+	{0x1F004, 0x1F004}, // mahjong tile red dragon
+	{0x1F0CF, 0x1F0CF}, // playing card black joker
+	{0x1F18E, 0x1F18E}, // negative squared AB
+	{0x1F191, 0x1F19A}, // squared CL through VS
+	{0x1F200, 0x1F251}, // enclosed ideographic supplement and squared CJK
+	{0x1F300, 0x1F64F}, // pictographs, emoticons, enclosed symbols
+	{0x1F680, 0x1F6FF}, // transport and map symbols
+	{0x1F7E0, 0x1F7EB}, // colored circles and squares
+	{0x1F7F0, 0x1F7F0}, // heavy equals sign
 	{0x1F900, 0x1F9FF}, // supplemental symbols and pictographs
+	{0x1FA70, 0x1FAFF}, // symbols and pictographs extended-A
 	{0x20000, 0x3FFFD}, // CJK unified ideographs extension B and beyond
 }
 

@@ -288,10 +288,24 @@ func (p *Painter) setCluster(x, y int, r rune, marks string, width int, st style
 }
 
 // Text writes s starting at x, y and advances by the display width of each rune.
-// A wide rune that does not fit before the right edge is dropped whole.
+// Zero-width marks that follow a base rune stay attached to its cell. A wide
+// rune that does not fit before the right edge is dropped whole.
 func (p *Painter) Text(x, y int, s string, st style.Style) {
 	if y < 0 || y >= p.rect.Height || x >= p.rect.Width {
 		return
+	}
+	baseX, baseWidth := 0, 0
+	var base rune
+	marks := ""
+	hasBase := false
+	flush := func() {
+		if !hasBase {
+			return
+		}
+		if baseX >= 0 && baseX+baseWidth <= p.rect.Width {
+			p.setCluster(baseX, y, base, marks, baseWidth, st)
+		}
+		baseX, baseWidth, base, marks, hasBase = 0, 0, 0, "", false
 	}
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -300,8 +314,9 @@ func (p *Painter) Text(x, y int, s string, st style.Style) {
 			if c < 0x20 || c == 0x7F {
 				continue
 			}
+			flush()
 			if x >= 0 && x+1 <= p.rect.Width {
-				p.setWidth(x, y, rune(c), 1, st)
+				baseX, baseWidth, base, marks, hasBase = x, 1, rune(c), "", true
 			}
 			x++
 			continue
@@ -310,13 +325,18 @@ func (p *Painter) Text(x, y int, s string, st style.Style) {
 		i += size
 		width := runeWidth(r)
 		if width == 0 {
+			if hasBase {
+				marks += string(r)
+			}
 			continue
 		}
+		flush()
 		if x >= 0 && x+width <= p.rect.Width {
-			p.setWidth(x, y, r, width, st)
+			baseX, baseWidth, base, marks, hasBase = x, width, r, "", true
 		}
 		x += width
 	}
+	flush()
 }
 
 // Fill writes ch into every cell of r, in this painter's coordinates.
