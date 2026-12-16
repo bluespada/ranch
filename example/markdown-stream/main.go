@@ -11,8 +11,9 @@
 //
 // Drag on the transcript to select text and copy it to the clipboard. Touch
 // wl-copy, xclip, or xsel copies on Linux, pbcopy copies on macOS, and copying
-// does nothing on Windows. Press r to restart, j/k or the arrow keys to scroll
-// in -alt, PgUp/PgDn to page, and q, Q, or Esc to quit.
+// does nothing on Windows. Press s to multiply the stream speed by 10 on every
+// press with no upper bound, r to restart, j/k or the arrow keys to scroll in
+// -alt, PgUp/PgDn to page, and q, Q, or Esc to quit.
 package main
 
 import (
@@ -44,6 +45,9 @@ type AppState struct {
 	Follow   bool
 	Notice   string
 	BarTicks int
+	// SpeedLevel is the base-10 exponent of the stream speed: 0 is 1x, 1 is
+	// 10x, 2 is 100x, with no upper bound.
+	SpeedLevel int
 }
 
 // App is the application component.
@@ -77,8 +81,9 @@ func (app *App) OnMount() {
 			case <-ticker.C:
 				app.State.Update(func() {
 					advanced := false
-					if app.State.Progress < len(sampleRunes) {
-						app.State.Progress = min(app.State.Progress+streamChunk, len(sampleRunes))
+					if remaining := len(sampleRunes) - app.State.Progress; remaining > 0 {
+						step := streamStep(app.State.SpeedLevel, remaining)
+						app.State.Progress = min(app.State.Progress+step, len(sampleRunes))
 						app.State.Done = app.State.Progress >= len(sampleRunes)
 						advanced = true
 					}
@@ -105,6 +110,48 @@ func (app *App) OnUnmount() {
 	}
 }
 
+// boostSpeed multiplies the stream speed by 10 with no upper bound.
+func (app *App) boostSpeed() {
+	app.State.Update(func() {
+		app.State.SpeedLevel++
+	})
+}
+
+// streamStep reports how many runes one tick advances at speedLevel, capped at
+// the remaining source so a large exponent never overflows the step or runs
+// past the end.
+func streamStep(speedLevel, remaining int) int {
+	if remaining <= 0 {
+		return 0
+	}
+	step := min(streamChunk, remaining)
+	for range max(speedLevel, 0) {
+		if step >= remaining {
+			return remaining
+		}
+		if step > remaining/10 {
+			return remaining
+		}
+		step *= 10
+	}
+	return min(step, remaining)
+}
+
+// speedLabel formats a speed level as 1x, 10x, 100x, or 10^N x for large N.
+func speedLabel(speedLevel int) string {
+	if speedLevel <= 0 {
+		return "1x"
+	}
+	if speedLevel <= 6 {
+		factor := 1
+		for range speedLevel {
+			factor *= 10
+		}
+		return fmt.Sprintf("%dx", factor)
+	}
+	return fmt.Sprintf("10^%dx", speedLevel)
+}
+
 // restart clears the stream and starts it over.
 func (app *App) restart() {
 	app.State.Update(func() {
@@ -114,6 +161,7 @@ func (app *App) restart() {
 		app.State.Follow = true
 		app.State.Notice = ""
 		app.State.BarTicks = barHideTicks
+		app.State.SpeedLevel = 0
 	})
 }
 
@@ -158,7 +206,10 @@ func (app *App) copySelection(text string) {
 
 // Keybinds implements ranch.KeyBinder.
 func (app *App) Keybinds() []ranch.Keybind {
-	binds := []ranch.Keybind{{Key: ranch.KeyR, Handler: app.restart}}
+	binds := []ranch.Keybind{
+		{Key: ranch.KeyS, Handler: app.boostSpeed},
+		{Key: ranch.KeyR, Handler: app.restart},
+	}
 	if app.alt {
 		binds = append(binds,
 			ranch.Keybind{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.scroll(1) }},
@@ -171,14 +222,26 @@ func (app *App) Keybinds() []ranch.Keybind {
 }
 
 // easeTransition returns the tween used for streaming and scrolling, or an
-// instant jump when the stream is at the start after a restart.
-func easeTransition(progress int) ranch.Transition {
+// instant jump when the stream is at the start after a restart. Each speed
+// level shortens the tween tenfold so the reveal keeps up with the faster
+// target, down to a one millisecond floor.
+func easeTransition(progress, speedLevel int) ranch.Transition {
 	if progress == 0 {
 		return ranch.Transition{Type: ranch.TransitionInstant}
 	}
+	duration := 120 * time.Millisecond
+	for range max(speedLevel, 0) {
+		if duration <= time.Millisecond {
+			break
+		}
+		duration /= 10
+	}
+	if duration < time.Millisecond {
+		duration = time.Millisecond
+	}
 	return ranch.Transition{
 		Type:     ranch.TransitionTween,
-		Duration: 120 * time.Millisecond,
+		Duration: duration,
 		Ease:     ranch.EaseOut,
 	}
 }
@@ -188,9 +251,14 @@ func (app *App) Render() ranch.Element {
 	progress := ranch.UseState(&app.State.Progress)
 	done := ranch.UseState(&app.State.Done)
 	notice := ranch.UseState(&app.State.Notice)
+	speedLevel := ranch.UseState(&app.State.SpeedLevel)
+	if speedLevel < 0 {
+		speedLevel = 0
+	}
+	speed := speedLabel(speedLevel)
 	window := ranch.TerminalSize()
 
-	transition := easeTransition(progress)
+	transition := easeTransition(progress, speedLevel)
 	reveal := ranch.UseMotion(&app.reveal, float64(progress), transition)
 	shown := min(max(int(math.Round(reveal)), 0), len(sampleRunes))
 	source := string(sampleRunes[:shown])
@@ -202,9 +270,9 @@ func (app *App) Render() ranch.Element {
 	if len(sampleRunes) > 0 {
 		percent = progress * 100 / len(sampleRunes)
 	}
-	status := fmt.Sprintf("streaming %d%%", percent)
+	status := fmt.Sprintf("streaming %d%% · %s", percent, speed)
 	if done {
-		status = fmt.Sprintf("done · %d blocks", len(blocks))
+		status = fmt.Sprintf("done · %d blocks · %s", len(blocks), speed)
 	}
 	if notice != "" {
 		status = notice + " · " + status
@@ -236,7 +304,7 @@ func (app *App) Render() ranch.Element {
 				transcript,
 				ranch.Text{
 					Style: ranch.TextStyle{Dim: true},
-					Child: "drag to copy · r restart · q quits",
+					Child: "drag to copy · s speed up 10x · r restart · q quits",
 				},
 			},
 		}
@@ -260,7 +328,7 @@ func (app *App) Render() ranch.Element {
 		targetOffset = maxOffset
 	}
 	targetOffset = min(max(targetOffset, 0), maxOffset)
-	scroll := ranch.UseMotion(&app.scrollMotion, float64(targetOffset), transition)
+	scroll := ranch.UseMotion(&app.scrollMotion, float64(targetOffset), easeTransition(progress, 0))
 	paintOffset := min(max(int(math.Round(scroll)), 0), maxOffset)
 
 	return ranch.Box{
@@ -286,7 +354,7 @@ func (app *App) Render() ranch.Element {
 			},
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true},
-				Child: "drag to copy · r restart · j/k scroll · PgUp/PgDn page · q quits",
+				Child: "drag to copy · s speed up 10x · r restart · j/k scroll · PgUp/PgDn page · q quits",
 			},
 		},
 	}
