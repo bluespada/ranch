@@ -9,7 +9,7 @@ Frames are drawn by the sheep render engine, the internal cell-differ renderer. 
 - `ScreenMode` selects where frames are drawn. The zero value requests both modes. `ranch.InlineRenderer` draws in the normal screen buffer below the prompt. `ranch.AltRenderer` draws in the alternate screen buffer. When both are requested and the output is a terminal, the alternate screen wins because it leaves the scrollback untouched. Other outputs draw inline.
 - `MaxFPS` caps scheduled frame draws per second. The default is 30, and values above 240 are clamped to 240. Input and resize events draw immediately instead of waiting for the next tick.
 - `CtrlCExit` makes `Ctrl+C` stop the loop. It is off by default, and no key quits unless the option is set or the application binds a quit key with `ranch.Quit`.
-- `ClearOnExit` erases the visible inline block when the loop ends, so the shell prompt returns to that row. Rows that already scrolled into the terminal scrollback stay there. The alternate screen is restored by the terminal on its own.
+- `ClearOnExit` erases the visible inline block and deletes the images the run transmitted when the loop ends, so the shell prompt returns to that row and the terminal reclaims picture memory. Rows that already scrolled into the terminal scrollback stay there. Without it, the inline block stays on screen and transmitted pictures stay in the terminal so placeholder cells in the frame or scrollback keep drawing. The alternate screen is restored by the terminal on its own; `ClearOnExit` still releases transmitted images on that path.
 - `Mouse` asks the terminal to report pointer events so `OnClick`, `OnSelect`, and `OnResize` run. It defaults to false. With it off, ranch writes no mouse reporting sequences and terminal native selection keeps working.
 - `Hover` reports pointer motion without a button, which lets the pointer shape change over resizable edges. It requires `Mouse` and defaults to false because terminals send more motion input in this mode.
 - `WheelLines` sets a fixed row count per wheel event when positive. Zero selects the wheel accelerator described under [Scrolling](#scrolling).
@@ -89,7 +89,7 @@ Some changes always draw a frame regardless of recorded dependencies: the first 
 - `AltRenderer` draws in the alternate screen buffer. The frame owns the whole viewport, and the terminal restores the normal buffer on exit. The engine owns scrolling on this screen.
 - Zero or `InlineRenderer | AltRenderer` requests both. A terminal gets the alternate screen; other outputs get inline drawing.
 
-An inline frame stays on screen after exit with the cursor below it unless `ClearOnExit` is set. Rows already in the terminal scrollback remain there.
+An inline frame stays on screen after exit with the cursor below it unless `ClearOnExit` is set. Rows already in the terminal scrollback remain there. Transmitted images follow the same option: they stay in the terminal by default and are deleted when `ClearOnExit` is set.
 
 A terminal resize runs layout again at the new size. An inline width change clears the screen and the terminal scrollback, which removes shell history above the frame, and prints the full frame again at the new width. The old rows may have wrapped for the previous width and terminal reflow makes them unreliable to reuse. An inline height-only change clears the visible screen and redraws from its top row while leaving scrollback intact. The alternate screen clears and redraws on any size change.
 

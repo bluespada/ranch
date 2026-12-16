@@ -109,9 +109,10 @@ type Config struct {
 	// CtrlCExit makes Control-C stop the loop. When it is off, no key stops the
 	// loop unless the application binds it and calls Runtime.Quit.
 	CtrlCExit bool
-	// ClearOnExit erases the inline block when the loop ends, so the shell prompt
-	// takes the place of the last frame. It does nothing on the alternate screen,
-	// which the terminal restores on its own.
+	// ClearOnExit erases the inline block when the loop ends and deletes the images
+	// the run transmitted. Without it, the block stays on screen and transmitted
+	// images stay in the terminal so placeholder cells keep drawing from the
+	// visible frame or scrollback.
 	ClearOnExit bool
 	// Mouse asks the terminal to report pointer events, which is what makes OnClick
 	// run. It is off by default because reporting takes the mouse away from the
@@ -610,8 +611,10 @@ func (e *Engine) stop() {
 		_ = e.disableMouse()
 		e.term.Writer().WriteString(disableKeyEvents)
 	}
-	if sequences := e.graphics.Release(); len(sequences) > 0 {
-		_, _ = e.term.Writer().WriteString(strings.Join(sequences, ""))
+	if e.config.ClearOnExit {
+		if sequences := e.graphics.Release(); len(sequences) > 0 {
+			_, _ = e.term.Writer().WriteString(strings.Join(sequences, ""))
+		}
 	}
 	_ = e.term.Close()
 }

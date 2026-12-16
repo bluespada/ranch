@@ -49,9 +49,12 @@ type Options struct {
 	// CtrlCExit makes Control-C stop the loop. It is off by default, and no
 	// other key stops the loop unless the application binds it and calls Quit.
 	CtrlCExit bool
-	// ClearOnExit erases the last inline frame when the loop ends, so the shell
-	// prompt takes its place instead of appearing below it. The alternate screen is
-	// restored by the terminal, so the option only applies to inline drawing.
+	// ClearOnExit erases the last inline frame and deletes the images the run
+	// transmitted when the loop ends. Without it, the last inline frame stays on
+	// screen and transmitted images stay in the terminal so placeholder cells in
+	// the visible frame or scrollback keep drawing. The alternate screen itself is
+	// restored by the terminal, but transmitted images are still deleted when
+	// ClearOnExit is set.
 	ClearOnExit bool
 	// Mouse asks the terminal to report pointer events so OnClick runs. It is off by
 	// default because reporting takes the mouse from the terminal: while it is on,

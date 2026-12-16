@@ -146,8 +146,10 @@ inherit the column from the left neighbor. The transmission is written before th
 frame cells that reference it.
 
 The half-block path sends no terminal state, so it needs no cleanup. The Kitty
-path deletes pictures the tree stops drawing. A normal exit deletes every picture
-the run transmitted. A killed process cannot send that delete.
+path deletes pictures the tree stops drawing. On exit, pictures stay in the
+terminal by default so placeholder cells left on screen or in scrollback keep
+drawing. Set `Options.ClearOnExit` to delete every picture the run transmitted
+when the loop ends. A killed process cannot send that delete.
 
 With automatic detection, WezTerm and Warp speak the Kitty graphics protocol but
 do not resolve placeholder cells, so they draw half-block cells. If Kitty is

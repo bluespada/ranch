@@ -33,6 +33,7 @@ func TestEngineImageProtocol(t *testing.T) {
 			In:            strings.NewReader(""),
 			Out:           &out,
 			ImageProtocol: element.ImageProtocolKitty,
+			ClearOnExit:   true,
 		})
 		if err != nil {
 			t.Fatalf("New() error = %v", err)
@@ -61,6 +62,34 @@ func TestEngineImageProtocol(t *testing.T) {
 		}
 		if !strings.Contains(painted, "a=d,d=I,i=") {
 			t.Fatal("stop did not delete the resident picture")
+		}
+	})
+
+	t.Run("should_keep_the_picture_on_exit_when_clear_on_exit_is_unset", func(t *testing.T) {
+		var out bytes.Buffer
+		engine, err := New(Config{
+			In:            strings.NewReader(""),
+			Out:           &out,
+			ImageProtocol: element.ImageProtocolKitty,
+		})
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		if err := engine.start(); err != nil {
+			t.Fatalf("start() error = %v", err)
+		}
+		picture := element.Image{Source: element.ImageBinary(encodedTestImage(t)), Width: 2, Height: 1}
+		if err := engine.draw(func(Frame) element.Element { return picture }); err != nil {
+			t.Fatalf("draw() error = %v", err)
+		}
+		engine.stop()
+
+		painted := out.String()
+		if !strings.Contains(painted, "\x1b_Ga=T") {
+			t.Fatalf("output has no transmission: %q", painted)
+		}
+		if strings.Contains(painted, "a=d,d=I,i=") {
+			t.Fatalf("stop deleted the picture without ClearOnExit: %q", painted)
 		}
 	})
 
