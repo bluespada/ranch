@@ -317,6 +317,29 @@ func drawBorder(p *Painter, area Rect, border BorderStyle, st style.Style) {
 	glyphs := border.glyphs()
 	firstX, firstY := area.X, area.Y
 	lastX, lastY := firstX+area.Width-1, firstY+area.Height-1
+	label, labelGap, labelPosition := border.label()
+	labelTop, labelBottom := labelSide(labelPosition)
+	labelFromRight := labelNearRight(labelPosition)
+	labelWidth, labelX := 0, 0
+	var labelY int
+	if label != "" && ((labelTop && top) || (labelBottom && bottom)) {
+		labelWidth = StringWidth(label)
+		gap := max(labelGap, 0)
+		span := labelWidth + gap*2 + 2
+		if span <= area.Width {
+			if labelFromRight {
+				labelX = lastX - gap - labelWidth - 1
+			} else {
+				labelX = firstX + gap + 2
+			}
+			labelY = lastY
+			if labelTop {
+				labelY = firstY
+			}
+		} else {
+			labelWidth = 0
+		}
+	}
 	if top {
 		for x := firstX; x <= lastX; x++ {
 			cell := glyphs.horizontal
@@ -356,5 +379,9 @@ func drawBorder(p *Painter, area Rect, border BorderStyle, st style.Style) {
 			}
 			p.Set(lastX, y, glyphs.vertical, st)
 		}
+	}
+	if labelWidth > 0 {
+		p.Fill(Rect{X: labelX, Y: labelY, Width: labelWidth, Height: 1}, ' ', st)
+		p.Text(labelX, labelY, label, st)
 	}
 }

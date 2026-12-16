@@ -125,8 +125,33 @@ type borderGlyphs struct {
 	topLeft, topRight, bottomLeft, bottomRight, horizontal, vertical rune
 }
 
-// lightBorderGlyphs is the default single line frame.
-var lightBorderGlyphs = borderGlyphs{'┌', '┐', '└', '┘', '─', '│'}
+// BorderVariant selects the glyph set of an outline border. BorderVariantSquare
+// is the zero value and uses light single-line corners. BorderVariantRounded
+// uses rounded corners with the same light lines.
+type BorderVariant uint8
+
+// Border variants.
+const (
+	// BorderVariantSquare draws light single-line corners.
+	BorderVariantSquare BorderVariant = iota
+	// BorderVariantRounded draws rounded corners.
+	BorderVariantRounded
+)
+
+// borderVariants maps each variant to the six cells its frame is drawn with.
+var borderVariants = [...]borderGlyphs{
+	BorderVariantSquare:  {'┌', '┐', '└', '┘', '─', '│'},
+	BorderVariantRounded: {'╭', '╮', '╰', '╯', '─', '│'},
+}
+
+// borderGlyphSet reports the glyphs for variant. Unknown variants use the square
+// set so a bad value still draws a frame.
+func borderGlyphSet(variant BorderVariant) borderGlyphs {
+	if int(variant) >= len(borderVariants) {
+		return borderVariants[BorderVariantSquare]
+	}
+	return borderVariants[variant]
+}
 
 // BorderStyle is the frame a Box draws around its children. The implementations
 // are BorderOutline, BorderNone, and BorderStyleCustom; a nil BorderStyle draws
@@ -136,6 +161,9 @@ type BorderStyle interface {
 	sides() (top, bottom, left, right bool)
 	// glyphs reports the cells the border draws with.
 	glyphs() borderGlyphs
+	// label reports the caption and its position, or an empty string when the
+	// border has no label.
+	label() (text string, gap int, position Alignment)
 	// border keeps the set of implementations closed to this package.
 	border()
 }
@@ -148,6 +176,8 @@ func (BorderNone) sides() (top, bottom, left, right bool) {
 }
 
 func (BorderNone) glyphs() borderGlyphs { return borderGlyphs{} }
+
+func (BorderNone) label() (string, int, Alignment) { return "", 0, 0 }
 
 func (BorderNone) border() {}
 
@@ -164,6 +194,38 @@ type BorderOutline struct {
 	Left bool
 	// Right draws the right side.
 	Right bool
+	// Variant selects the border glyph set. The zero value is
+	// BorderVariantSquare.
+	Variant BorderVariant
+	// BorderLabel is a caption drawn inside a gap in the selected border side.
+	// An empty string draws no label.
+	BorderLabel string
+	// BorderLabelGap is the number of empty cells left on each side of the label
+	// within the border gap. Zero uses one cell on each side.
+	BorderLabelGap int
+	// Position selects the side and corner of BorderLabel with the existing
+	// alignment bits. AlignmentTop|AlignmentLeft,
+	// AlignmentTop|AlignmentRight, AlignmentBottom|AlignmentLeft, and
+	// AlignmentBottom|AlignmentRight label the four corners of a full outline.
+	// A vertical bit selects a horizontal side and a horizontal bit selects
+	// where the label sits on that side. Zero labels the top side at the left.
+	// A label uses only one side, even when other sides are drawn.
+	Position Alignment
+}
+
+// labelSide reports the border side carrying the label. Vertical bits select a
+// horizontal side; a horizontal bit chooses the start corner on that side.
+func labelSide(position Alignment) (top, bottom bool) {
+	if position&AlignmentBottom != 0 {
+		return false, true
+	}
+	return true, false
+}
+
+// labelNearRight reports whether the label sits near the right corner of its
+// horizontal side instead of the left corner.
+func labelNearRight(position Alignment) bool {
+	return position&(AlignmentLeft|AlignmentRight) == AlignmentRight
 }
 
 func (b BorderOutline) sides() (top, bottom, left, right bool) {
@@ -173,7 +235,11 @@ func (b BorderOutline) sides() (top, bottom, left, right bool) {
 	return b.Top, b.Bottom, b.Left, b.Right
 }
 
-func (BorderOutline) glyphs() borderGlyphs { return lightBorderGlyphs }
+func (b BorderOutline) glyphs() borderGlyphs { return borderGlyphSet(b.Variant) }
+
+func (b BorderOutline) label() (string, int, Alignment) {
+	return b.BorderLabel, b.BorderLabelGap, b.Position
+}
 
 func (BorderOutline) border() {}
 
@@ -210,15 +276,18 @@ func (b BorderStyleCustom) glyphs() borderGlyphs {
 		}
 		return r
 	}
+	fallback := borderGlyphSet(BorderVariantSquare)
 	return borderGlyphs{
-		topLeft:     pick(b.TopLeft, lightBorderGlyphs.topLeft),
-		topRight:    pick(b.TopRight, lightBorderGlyphs.topRight),
-		bottomLeft:  pick(b.BottomLeft, lightBorderGlyphs.bottomLeft),
-		bottomRight: pick(b.BottomRight, lightBorderGlyphs.bottomRight),
-		horizontal:  pick(b.Horizontal, lightBorderGlyphs.horizontal),
-		vertical:    pick(b.Vertical, lightBorderGlyphs.vertical),
+		topLeft:     pick(b.TopLeft, fallback.topLeft),
+		topRight:    pick(b.TopRight, fallback.topRight),
+		bottomLeft:  pick(b.BottomLeft, fallback.bottomLeft),
+		bottomRight: pick(b.BottomRight, fallback.bottomRight),
+		horizontal:  pick(b.Horizontal, fallback.horizontal),
+		vertical:    pick(b.Vertical, fallback.vertical),
 	}
 }
+
+func (BorderStyleCustom) label() (string, int, Alignment) { return "", 0, 0 }
 
 func (BorderStyleCustom) border() {}
 
@@ -319,6 +388,18 @@ func (s BoxStyle) fillAppearance() style.Style {
 	return style.Style{Bg: s.Background}
 }
 
+// InputType selects how an Input lays out its value.
+type InputType uint8
+
+// Input layout modes.
+const (
+	// InputTypeSingleLine keeps the value on one row and scrolls horizontally,
+	// marking each hidden side with "...".
+	InputTypeSingleLine InputType = iota
+	// InputTypeMultiLine splits the value on newlines and scrolls vertically.
+	InputTypeMultiLine
+)
+
 // InputStyle is the appearance of an Input.
 type InputStyle struct {
 	// Color is the value foreground.
@@ -337,6 +418,16 @@ type InputStyle struct {
 	// Alignment places the value horizontally inside the row. The zero value
 	// starts at the left edge.
 	Alignment Alignment
+	// InputType selects single-line or multi-line layout. The zero value is
+	// InputTypeSingleLine.
+	InputType InputType
+	// MaxLine bounds the visible rows of a multi-line input when positive.
+	// Extra lines scroll out of view without a scrollbar. Zero shows every line.
+	MaxLine int
+	// CurPosHandler overrides cursor movement for custom keybinds such as
+	// h/j/k/l. Set Cursor to enable it. Nil uses the built-in arrows, Home and
+	// End.
+	CurPosHandler InputCursorHandler
 }
 
 // TextOverflow selects how a line wider than its rect or past MaxLine is

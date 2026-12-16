@@ -198,6 +198,23 @@ func TestBoxPaint(t *testing.T) {
 		}
 	})
 
+	t.Run("should_draw_rounded_corners_when_variant_is_rounded", func(t *testing.T) {
+		frame := newFrameRecorder(4, 3)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 4, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{Variant: element.BorderVariantRounded},
+		}}
+
+		box.Paint(painter)
+
+		if got := frame.row(0); got != "╭──╮" {
+			t.Fatalf("row 0 = %q, want %q", got, "╭──╮")
+		}
+		if got := frame.row(2); got != "╰──╯" {
+			t.Fatalf("row 2 = %q, want %q", got, "╰──╯")
+		}
+	})
+
 	t.Run("should_offset_children_when_box_has_padding_and_border", func(t *testing.T) {
 		frame := newFrameRecorder(6, 4)
 		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 6, Height: 4})
@@ -506,6 +523,108 @@ func TestBorderStyleCustom(t *testing.T) {
 		}
 		if got := frame.cells[point{3, 0}].rune; got != '═' {
 			t.Fatalf("bottom cell past the right side = %q, want ═", got)
+		}
+	})
+}
+
+func TestBorderOutlineLabel(t *testing.T) {
+	t.Run("should_draw_the_label_on_the_top_side_with_a_default_gap", func(t *testing.T) {
+		frame := newFrameRecorder(17, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{BorderLabel: "label"},
+		}}
+
+		box.Paint(painter)
+
+		if got := frame.row(0); got != "┌─label─────────┐" {
+			t.Fatalf("row 0 = %q, want %q", got, "┌─label─────────┐")
+		}
+		if got := frame.row(2); got != "└───────────────┘" {
+			t.Fatalf("row 2 = %q, want %q", got, "└───────────────┘")
+		}
+	})
+
+	t.Run("should_use_the_requested_gap", func(t *testing.T) {
+		frame := newFrameRecorder(17, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{BorderLabel: "label", BorderLabelGap: 4},
+		}}
+
+		box.Paint(painter)
+
+		want := "┌─────label─────┐"
+		if got := frame.row(0); got != want {
+			t.Fatalf("row 0 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_draw_the_label_with_rounded_corners", func(t *testing.T) {
+		frame := newFrameRecorder(10, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 10, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{
+				Variant:     element.BorderVariantRounded,
+				BorderLabel: "label",
+			},
+		}}
+
+		box.Paint(painter)
+
+		want := "╭─label──╮"
+		if got := frame.row(0); got != want {
+			t.Fatalf("row 0 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_draw_the_label_at_the_bottom_right_position", func(t *testing.T) {
+		frame := newFrameRecorder(17, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{
+				BorderLabel: "label",
+				Position:    element.AlignmentBottom | element.AlignmentRight,
+			},
+		}}
+
+		box.Paint(painter)
+
+		want := "└─────────label─┘"
+		if got := frame.row(2); got != want {
+			t.Fatalf("row 2 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_draw_no_label_when_it_does_not_fit", func(t *testing.T) {
+		frame := newFrameRecorder(8, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 8, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{BorderLabel: "long label"},
+		}}
+
+		box.Paint(painter)
+
+		if got := frame.row(0); got != "┌──────┐" {
+			t.Fatalf("row 0 = %q, want %q", got, "┌──────┐")
+		}
+	})
+
+	t.Run("should_draw_no_label_on_an_unselected_side", func(t *testing.T) {
+		frame := newFrameRecorder(17, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{
+				Top:         true,
+				BorderLabel: "label",
+				Position:    element.AlignmentBottom | element.AlignmentLeft,
+			},
+		}}
+
+		box.Paint(painter)
+
+		if got := frame.row(2); got != "                 " {
+			t.Fatalf("bottom row = %q, want blank", got)
 		}
 	})
 }

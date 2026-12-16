@@ -37,6 +37,12 @@ type (
 	Input = element.Input
 	// InputStyle is the appearance of an Input.
 	InputStyle = element.InputStyle
+	// InputCursor is a caret position in an Input value.
+	InputCursor = element.InputCursor
+	// InputCursorHandler overrides built-in cursor movement.
+	InputCursorHandler = element.InputCursorHandler
+	// InputType selects single-line or multi-line layout.
+	InputType = element.InputType
 	// Image draws a picture with half-block cells.
 	Image = element.Image
 	// ImageStyle is the appearance of an Image.
@@ -79,10 +85,15 @@ type (
 	Flex = element.Flex
 	// StylePadding is the space between a border and its children.
 	StylePadding = element.StylePadding
-	// BorderStyle is the frame a box draws: BorderOutline or BorderNone.
+	// BorderStyle is the frame a box draws: BorderOutline, BorderNone, or
+	// BorderStyleCustom.
 	BorderStyle = element.BorderStyle
+	// BorderVariant selects the glyph set of an outline border.
+	BorderVariant = element.BorderVariant
 	// BorderOutline draws a single line frame around the sides it selects. A
-	// BorderOutline with no side set draws every side.
+	// BorderOutline with no side set draws every side. Variant selects square
+	// or rounded corners. It can carry a label on one horizontal side with
+	// BorderLabel, BorderLabelGap, and Position.
 	BorderOutline = element.BorderOutline
 	// BorderNone draws no frame.
 	BorderNone = element.BorderNone
@@ -127,6 +138,19 @@ const (
 	// StyleFlexRow places children from left to right.
 	StyleFlexRow = element.StyleFlexRow
 )
+
+// Input layout modes.
+const (
+	// InputTypeSingleLine keeps the value on one row.
+	InputTypeSingleLine = element.InputTypeSingleLine
+	// InputTypeMultiLine splits the value on newlines.
+	InputTypeMultiLine = element.InputTypeMultiLine
+)
+
+// InputCursorEnd reports the caret position at the end of value.
+func InputCursorEnd(value string) InputCursor {
+	return element.InputCursorEnd(value)
+}
 
 // Text overflow modes.
 const (
@@ -229,6 +253,14 @@ func ImageNetwork(url string) ImageSource {
 func ImageBinary(data string) ImageSource {
 	return element.ImageBinary(data)
 }
+
+// Border variants.
+const (
+	// BorderVariantSquare draws light single-line corners.
+	BorderVariantSquare = element.BorderVariantSquare
+	// BorderVariantRounded draws rounded corners.
+	BorderVariantRounded = element.BorderVariantRounded
+)
 
 // Box cross-axis alignment values.
 const (

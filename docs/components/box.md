@@ -75,6 +75,14 @@ selects only the sides that are true, so `ranch.BorderOutline{Bottom: true}`
 draws one line under the box. `BorderNone{}` draws no frame, and a nil `Border`
 does the same.
 
+`Variant` selects the outline glyph set. `ranch.BorderVariantSquare` is the zero
+value and draws `┌ ┐ └ ┘`. `ranch.BorderVariantRounded` draws `╭ ╮ ╰ ╯` with the
+same light lines:
+
+```go
+ranch.BorderOutline{Variant: ranch.BorderVariantRounded}
+```
+
 `ranch.BorderStyleCustom` draws with caller-chosen glyphs:
 
 ```go
@@ -84,10 +92,31 @@ ranch.BorderStyleCustom{
 }
 ```
 
-A zero rune falls back to the light line glyph, so only the fields that differ
-need setting. It takes the same `Top`, `Bottom`, `Left`, `Right` side flags as
-`BorderOutline`, and no side set means all four. `BorderOutline`, `BorderNone`,
-and `BorderStyleCustom` are the `BorderStyle` values.
+A zero rune falls back to the square light-line glyph, so only the fields that
+differ need setting. It takes the same `Top`, `Bottom`, `Left`, `Right` side flags
+as `BorderOutline`, and no side set means all four. `BorderOutline`,
+`BorderNone`, and `BorderStyleCustom` are the `BorderStyle` values.
+
+`BorderOutline` can carry a label on one horizontal border side:
+
+```go
+ranch.BorderOutline{
+	BorderLabel:    "This is border label",
+	BorderLabelGap: 2,
+	Position:       ranch.AlignmentTop | ranch.AlignmentLeft,
+}
+```
+
+`Position` uses the existing `ranch.Alignment` bits. The vertical bit selects the
+side: `AlignmentTop` for the top border and `AlignmentBottom` for the bottom. The
+horizontal bit selects where the label sits: `AlignmentLeft` or no horizontal
+bit starts near the left corner, and `AlignmentRight` starts near the right. The
+gap is the number of border cells between the corner and the label, and also
+between the label and the continuation of the border. With gap 2 the top side
+starts with `┌──This is border label──`; with gap 4 it starts with
+`┌────This is border label────`. The label is omitted when it is empty, when the
+selected side is not drawn, or when it does not fit. A label never changes the
+measured size of the box.
 
 ## Sizing and alignment
 

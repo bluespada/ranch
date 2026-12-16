@@ -228,8 +228,12 @@ func (app *App) copySelection(text string) {
 	fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\a", base64.StdEncoding.EncodeToString([]byte(text)))
 }
 
-// Keybinds implements ranch.KeyBinder.
+// Keybinds implements ranch.KeyBinder. List navigation is ignored while the
+// input owns focus, so key presses only edit the draft.
 func (app *App) Keybinds() []ranch.Keybind {
+	if app.State.Editing {
+		return nil
+	}
 	return []ranch.Keybind{
 		{Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}, Handler: func() { app.move(-1) }},
 		{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.move(1) }},
@@ -240,6 +244,20 @@ func (app *App) Keybinds() []ranch.Keybind {
 		{Key: ranch.KeyEsc, Handler: app.leaveEditing},
 		{Keys: []ranch.KeyCode{ranch.KeyD, ranch.KeyDelete}, Handler: app.deleteCurrent},
 		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q'}, Handler: ranch.Quit},
+	}
+}
+
+// OnKeyPress handles enter, tab, and esc while the input owns focus. Other
+// keys the input does not consume, such as up and down, do nothing.
+func (app *App) OnKeyPress(key ranch.Key) {
+	if !app.State.Editing {
+		return
+	}
+	switch key.Code {
+	case ranch.KeyEnter:
+		app.enter()
+	case ranch.KeyTab, ranch.KeyEsc:
+		app.leaveEditing()
 	}
 }
 
@@ -254,12 +272,13 @@ func (app *App) Render() ranch.Element {
 	scroll := ranch.UseState(&app.State.Scroll)
 	window := ranch.TerminalSize()
 
-	// The frame has 4 rows of chrome (border and padding), header and input rows,
-	// one gap between each pair of children, and the hint when it is shown.
-	hintShown := window.Height >= 9
-	chrome := 8
+	// The frame has 4 rows of chrome (border and padding), header, a bordered
+	// input (3 rows), one gap between each pair of children, and the hint when
+	// it is shown.
+	hintShown := window.Height >= 13
+	chrome := 10
 	if hintShown {
-		chrome = 10
+		chrome = 12
 	}
 	visible := max(window.Height-chrome, 1)
 	app.visible = visible
@@ -313,18 +332,26 @@ func (app *App) Render() ranch.Element {
 			Style:    ranch.BoxStyle{Flex: ranch.StyleFlexRow, Gap: 2},
 			Children: header,
 		},
-		ranch.Input{
-			Style: ranch.InputStyle{
-				Color:       ranch.ColorWhite,
-				Background:  ranch.ColorHex("#1E232C"),
-				Placeholder: ranch.ColorBrightBlack,
-				Cursor:      ranch.ColorBrightCyan,
+		ranch.Box{
+			Style: ranch.BoxStyle{
+				Border:  ranch.BorderOutline{Variant: ranch.BorderVariantRounded},
+				Color:   ranch.ColorBrightBlack,
+				Padding: ranch.StylePadding{Left: 1, Right: 1},
 			},
-			Value:       draft,
-			Placeholder: "new task",
-			Focused:     editing,
-			OnChange:    app.draftChanged,
-			OnClick:     app.focusDraft,
+			Children: []ranch.Element{
+				ranch.Input{
+					Style: ranch.InputStyle{
+						Color:       ranch.ColorWhite,
+						Placeholder: ranch.ColorBrightBlack,
+						Cursor:      ranch.ColorBrightCyan,
+					},
+					Value:       draft,
+					Placeholder: "new task",
+					Focused:     editing,
+					OnChange:    app.draftChanged,
+					OnClick:     app.focusDraft,
+				},
+			},
 		},
 		ranch.ScrollView{
 			Style: ranch.ScrollStyle{
@@ -342,7 +369,7 @@ func (app *App) Render() ranch.Element {
 	if hintShown {
 		hint := "i inserts, j/k move, space toggles, d deletes, q quits"
 		if editing {
-			hint = "enter adds, tab or esc leaves insert mode"
+			hint = "enter adds, left/right move, tab or esc leaves insert mode"
 		} else if app.Mouse && window.Width >= 60 {
 			hint = "i inserts, j/k move, click a row, drag copies, d deletes, q quits"
 		} else if app.Mouse {
