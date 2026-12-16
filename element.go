@@ -15,6 +15,10 @@ type (
 	Frame = element.Frame
 	// Painter draws into a frame, clipped to the rect of one element.
 	Painter = element.Painter
+	// InputBlocker is implemented by elements that absorb input over their rect
+	// so elements painted before them do not receive clicks, selections,
+	// scrolls, resizes, or focus.
+	InputBlocker = element.InputBlocker
 	// Box groups children and draws a border and a background around them.
 	Box = element.Box
 	// BoxStyle is the layout and appearance of a Box.

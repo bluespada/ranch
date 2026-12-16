@@ -592,8 +592,39 @@ func (e *Engine) inputKey(key pkginput.Key) bool {
 	return true
 }
 
-// focusedInput reports the first focused input in the painted tree.
+// focusedInput reports the first focused input in the painted tree. A blocking
+// child, such as a modal layer, owns focus when it is painted above earlier
+// siblings: its subtree is searched, and when it has no focused input the
+// elements painted below it do not receive keys either.
 func focusedInput(node element.Node) (element.Input, bool) {
+	if field, ok := ownFocusedInput(node); ok {
+		return field, true
+	}
+	blocker := -1
+	for i := len(node.Children) - 1; i >= 0; i-- {
+		if node.Children[i].BlocksInput() {
+			blocker = i
+			break
+		}
+	}
+	if blocker < 0 {
+		for _, child := range node.Children {
+			if field, ok := focusedInput(child); ok {
+				return field, true
+			}
+		}
+		return element.Input{}, false
+	}
+	for _, child := range node.Children[blocker+1:] {
+		if field, ok := focusedInput(child); ok {
+			return field, true
+		}
+	}
+	return focusedInput(node.Children[blocker])
+}
+
+// ownFocusedInput reports the focused input an element itself carries.
+func ownFocusedInput(node element.Node) (element.Input, bool) {
 	switch field := node.Element.(type) {
 	case element.Input:
 		if field.Focused {
@@ -602,11 +633,6 @@ func focusedInput(node element.Node) (element.Input, bool) {
 	case *element.Input:
 		if field != nil && field.Focused {
 			return *field, true
-		}
-	}
-	for _, child := range node.Children {
-		if field, ok := focusedInput(child); ok {
-			return field, true
 		}
 	}
 	return element.Input{}, false

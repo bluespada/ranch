@@ -139,6 +139,11 @@ func (e *Engine) scrollWheel(mouse pkginput.Mouse) bool {
 			handler(-direction * rows)
 			return true
 		}
+		// A blocking layer such as a modal owns the wheel even when it contains
+		// no scrollable of its own, so the page behind does not move.
+		if e.root.InputBlockedAt(point) {
+			return true
+		}
 	}
 	e.ScrollBy(direction * rows)
 	return true

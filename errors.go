@@ -28,6 +28,22 @@ var (
 	// ErrApplicationType reports a value Render cannot turn into a component.
 	ErrApplicationType = errors.New("ranch: Render does not accept")
 
+	// ErrNoNavigator reports a navigation call made while no Runtime.Render
+	// loop is running.
+	ErrNoNavigator = errors.New("ranch: no active navigator")
+	// ErrNavigatorClosed reports a navigation call whose render loop ended
+	// before the route opened or closed.
+	ErrNavigatorClosed = errors.New("ranch: navigator closed")
+	// ErrNilRoute reports NavPush, NavPop, or NavPushAndRemove called without
+	// route content.
+	ErrNilRoute = errors.New("ranch: nil route")
+	// ErrRouteType reports route content that is not a Component, an Element, or
+	// a func() Element.
+	ErrRouteType = errors.New("ranch: route does not accept")
+	// ErrRouteRemoved reports a route that was removed from the stack by
+	// NavPushAndRemove before it closed on its own.
+	ErrRouteRemoved = errors.New("ranch: route removed from the stack")
+
 	// Image errors.
 	ErrImageEmptyBox             = element.ErrImageEmptyBox
 	ErrImageBoxTooLarge          = element.ErrImageBoxTooLarge

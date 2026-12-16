@@ -88,6 +88,9 @@ type Component interface {
 type Runtime struct {
 	engine  *engine.Engine
 	motions *motionSet
+	// nav is the route stack of the running loop. The root component's tree is
+	// the base page the stack paints over.
+	nav *navigator
 	// last is the hook session of the last rendered frame. Prepare compares its
 	// recorded reads against the current values to skip a frame that cannot change.
 	last *session
@@ -116,6 +119,7 @@ func New(opts Options) (*Runtime, error) {
 	}
 	runtime := &Runtime{engine: prepared}
 	runtime.motions = newMotionSet(prepared.Wake)
+	runtime.nav = newNavigator(runtime)
 	return runtime, nil
 }
 
@@ -135,9 +139,12 @@ func (r *Runtime) Render(application any) error {
 	hooks.Animating = r.animating
 	hooks.Prepare = r.prepareFrame(applyStateUpdates(component), appliers)
 	r.last = nil
+	r.nav.begin()
 	activeRuntime.Store(r)
 	defer activeRuntime.CompareAndSwap(r, nil)
-	return r.engine.Run(r.frameOf(component), hooks)
+	err = r.engine.Run(r.frameOf(component), hooks)
+	r.nav.shutdown(ErrNavigatorClosed)
+	return err
 }
 
 // Quit asks the running loop to stop after the current frame, the same way
@@ -181,6 +188,7 @@ func (r *Runtime) prepareFrame(apply func(), appliers []func()) func(engine.Fram
 			applier()
 		}
 		apply()
+		r.nav.prepare()
 		if animating || (r.motions != nil && r.motions.active()) {
 			return true
 		}
@@ -206,6 +214,23 @@ func (r *Runtime) bindUsedStates(component Component) []func() {
 		if applier, ok := state.(interface{ Apply() }); ok {
 			appliers = append(appliers, applier.Apply)
 		}
+	}
+	return appliers
+}
+
+// bindRouteComponent binds the states a pushed route component registered and
+// returns the apply steps run before each frame.
+func (r *Runtime) bindRouteComponent(component Component) (appliers []func()) {
+	if user, ok := component.(StateUser); ok {
+		for _, state := range user.UsedStates() {
+			r.BindState(state)
+			if applier, ok := state.(interface{ Apply() }); ok {
+				appliers = append(appliers, applier.Apply)
+			}
+		}
+	}
+	if stateful, ok := component.(Stateful); ok {
+		appliers = append(appliers, stateful.ApplyStateUpdates)
 	}
 	return appliers
 }
@@ -301,6 +326,7 @@ func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Elemen
 		session.motions = r.motions
 		defer endFrame()
 		tree := component.Render()
+		tree = r.nav.view(tree)
 		r.last = session
 		return tree
 	}

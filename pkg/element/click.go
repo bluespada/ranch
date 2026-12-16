@@ -69,11 +69,15 @@ func (n Node) ClickableAt(p Point) bool {
 func (n Node) clickAt(p Point, dispatch bool) (bool, bool) {
 	hit := n.Ink.Contains(p)
 	for i := len(n.Children) - 1; i >= 0; i-- {
-		handled, childHit := n.Children[i].clickAt(p, dispatch)
+		child := n.Children[i]
+		handled, childHit := child.clickAt(p, dispatch)
 		if handled {
 			return true, true
 		}
 		hit = hit || childHit
+		if child.BlocksInput() && child.Rect.Contains(p) {
+			return false, true
+		}
 	}
 	if !hit {
 		return false, false

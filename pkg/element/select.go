@@ -72,11 +72,15 @@ type selectMatch struct {
 func (n Node) selectMatchAt(p Point) (selectMatch, bool, bool) {
 	hit := n.Ink.Contains(p)
 	for i := len(n.Children) - 1; i >= 0; i-- {
-		match, found, childHit := n.Children[i].selectMatchAt(p)
+		child := n.Children[i]
+		match, found, childHit := child.selectMatchAt(p)
 		if found {
 			return match, true, true
 		}
 		hit = hit || childHit
+		if child.BlocksInput() && child.Rect.Contains(p) {
+			return selectMatch{}, false, true
+		}
 	}
 	if !hit {
 		return selectMatch{}, false, false

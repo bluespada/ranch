@@ -73,6 +73,8 @@ type session struct {
 	motions     *motionSet
 	stateReads  []stateRead
 	motionReads []motionRead
+	// payload is the payload of the route Page.Build is running for.
+	payload any
 }
 
 // frameSession is the session of the frame being rendered. Only the render

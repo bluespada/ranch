@@ -82,8 +82,11 @@ Node helpers walk the tree:
 - `Node.SelectAt(p, text)` dispatches a finished selection at `p` and bubbles to parents. `Node.SelectableAt(p)` reports whether a selection at `p` would reach a handler on the node or a parent. `Node.SelectRectAt(p)` reports the rect of the node that owns that handler, which bounds the selection. `SelectHandler(n)` reports the selection handler of a node.
 - `Node.ScrollBarAt(p)` reports the scrollbar drag of a scrollbar covering `p`.
 - `Node.ResizeAt(p)` reports the resize handler, the edges it moves, and whether a resizable edge covers `p`.
+- `Node.BlocksInput()` reports whether the element is an input blocker, and `Node.InputBlockedAt(p)` reports whether a blocking element painted above `p` absorbs input there.
 
 `Clickable` and `Selectable` are closed to the `element` package. `Resizable` is open: a custom element implements `ResizeHandle() (func(ranch.Size), ranch.ResizeEdges)` and paints the cells it wants draggable, since a drag only starts on its ink. `Box` and `Table` already implement it.
+
+`InputBlocker` is open: a custom element implements `BlocksInput() bool` and returns true to shield elements painted before it across its layout rect. Click, selection, resize, scrollbar, scroll, and keyboard focus hit testing stop at the blocker. The navigator's modal layer uses it so a modal blocks the page behind it. See [Routing](routing.md#modal-input-blocking).
 
 ## Text and style helpers
 

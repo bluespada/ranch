@@ -26,8 +26,12 @@ func ScrollHandler(n Node) (func(int), bool) {
 // when no scrollable node is under p.
 func (n Node) ScrollAt(p Point) (func(int), bool) {
 	for i := len(n.Children) - 1; i >= 0; i-- {
-		if handler, ok := n.Children[i].ScrollAt(p); ok {
+		child := n.Children[i]
+		if handler, ok := child.ScrollAt(p); ok {
 			return handler, true
+		}
+		if child.BlocksInput() && child.Rect.Contains(p) {
+			return nil, false
 		}
 	}
 	if !n.Rect.Contains(p) {
@@ -53,8 +57,12 @@ type scrollBarDraggable interface {
 // when p is not on a scrollbar that has an OnScrollTo handler.
 func (n Node) ScrollBarAt(p Point) (func(Point), bool) {
 	for i := len(n.Children) - 1; i >= 0; i-- {
-		if drag, ok := n.Children[i].ScrollBarAt(p); ok {
+		child := n.Children[i]
+		if drag, ok := child.ScrollBarAt(p); ok {
 			return drag, true
+		}
+		if child.BlocksInput() && child.Rect.Contains(p) {
+			return nil, false
 		}
 	}
 	if !n.Ink.Contains(p) {

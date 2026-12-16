@@ -74,6 +74,7 @@ func main() {
 - [Runtime and options](docs/runtime.md) covers screen modes, the frame loop, lifecycle, scrolling, and runtime methods.
 - [Components](docs/components/README.md) covers Box, Text, Input, Image, Table, ScrollView, and the styles and colors they share.
 - [State and stores](docs/state.md) covers component state, keyed stores, mutation queues, and wake scheduling.
+- [Routing](docs/routing.md) covers page and modal stacks, route results, payloads, and the `Page` builder.
 - [Input](docs/input.md) covers keys, keybinds, pointer events, selection, and resizing.
 - [Custom elements](docs/custom-elements.md) covers Element, Painter, geometry, and hit testing.
 

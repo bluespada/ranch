@@ -53,8 +53,12 @@ func (t Table[T]) ResizeHandle() (func(Size), ResizeEdges) {
 // border or background marks the edge the pointer can grab.
 func (n Node) ResizeAt(p Point) (func(Size), ResizeEdges, bool) {
 	for i := len(n.Children) - 1; i >= 0; i-- {
-		if handler, edges, ok := n.Children[i].ResizeAt(p); ok {
+		child := n.Children[i]
+		if handler, edges, ok := child.ResizeAt(p); ok {
 			return handler, edges, true
+		}
+		if child.BlocksInput() && child.Rect.Contains(p) {
+			return nil, 0, false
 		}
 	}
 	if !n.Ink.Contains(p) {
