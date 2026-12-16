@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 
@@ -175,6 +176,42 @@ func TestImageSession(t *testing.T) {
 		}
 		if got := session.Release(); len(got) != 0 {
 			t.Fatalf("second Release() = %v, want none", got)
+		}
+	})
+
+	t.Run("should_delete_unused_pictures_in_ascending_id_order", func(t *testing.T) {
+		session := newImageSession(element.ImageCapability{
+			Protocol:     element.ImageProtocolKitty,
+			Placeholders: true,
+		})
+		for _, id := range []uint32{9, 3, 7} {
+			session.UseImage(id, "")
+		}
+		_ = session.Frame()
+
+		deleted := session.Frame()
+
+		want := []string{deletePicture(3), deletePicture(7), deletePicture(9)}
+		if !slices.Equal(deleted, want) {
+			t.Fatalf("Frame() = %q, want %q", deleted, want)
+		}
+	})
+
+	t.Run("should_release_resident_pictures_in_ascending_id_order", func(t *testing.T) {
+		session := newImageSession(element.ImageCapability{
+			Protocol:     element.ImageProtocolKitty,
+			Placeholders: true,
+		})
+		for _, id := range []uint32{8, 2, 5} {
+			session.UseImage(id, "")
+		}
+		_ = session.Frame()
+
+		released := session.Release()
+
+		want := []string{deletePicture(2), deletePicture(5), deletePicture(8)}
+		if !slices.Equal(released, want) {
+			t.Fatalf("Release() = %q, want %q", released, want)
 		}
 	})
 

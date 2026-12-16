@@ -54,6 +54,28 @@ func TestMotionValue(t *testing.T) {
 	})
 }
 
+func TestMotionSetOrder(t *testing.T) {
+	set := newMotionSet(nil)
+	first := NewMotionValue(0)
+	second := NewMotionValue(0)
+	third := NewMotionValue(0)
+
+	set.register(first)
+	set.register(second)
+	set.register(first)
+	set.register(third)
+
+	want := []*MotionValue{first, second, third}
+	if len(set.order) != len(want) {
+		t.Fatalf("order length = %d, want %d", len(set.order), len(want))
+	}
+	for i := range want {
+		if set.order[i] != want[i] {
+			t.Fatalf("order[%d] = %p, want %p", i, set.order[i], want[i])
+		}
+	}
+}
+
 func TestUseMotion(t *testing.T) {
 	t.Run("should_animate_the_field_toward_the_target_across_frames", func(t *testing.T) {
 		set := newMotionSet(nil)

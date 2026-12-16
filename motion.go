@@ -170,10 +170,13 @@ func UseMotion(field *float64, target float64, transition Transition) float64 {
 }
 
 // motionSet is the set of motion values the loop steps and checks for activity.
+// order keeps registration order so stepping is deterministic even though the
+// map answers membership in constant time.
 type motionSet struct {
 	wake   func()
 	values map[*MotionValue]struct{}
 	fields map[*float64]*MotionValue
+	order  []*MotionValue
 }
 
 func newMotionSet(wake func()) *motionSet {
@@ -184,22 +187,26 @@ func newMotionSet(wake func()) *motionSet {
 	}
 }
 
-// register adds m to the set and binds the loop wake function.
+// register adds m to the set and binds the loop wake function. The map rules
+// out duplicates while order fixes the sequence step and active walk.
 func (s *motionSet) register(m *MotionValue) {
-	s.values[m] = struct{}{}
+	if _, ok := s.values[m]; !ok {
+		s.values[m] = struct{}{}
+		s.order = append(s.order, m)
+	}
 	m.bindWake(s.wake)
 }
 
 // step advances every registered value by dt.
 func (s *motionSet) step(dt time.Duration) {
-	for value := range s.values {
+	for _, value := range s.order {
 		value.step(dt)
 	}
 }
 
 // active reports whether any registered value is still moving.
 func (s *motionSet) active() bool {
-	for value := range s.values {
+	for _, value := range s.order {
 		if value.Active() {
 			return true
 		}

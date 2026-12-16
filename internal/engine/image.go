@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/bluespada/ranch/pkg/element"
@@ -74,17 +75,29 @@ func (s *imageSession) UseImage(id uint32, sequence string) {
 
 // Frame drains the sequences the painted frame owes the terminal and deletes
 // every picture the frame did not use. Deletes come first so an id can be
-// replaced in the same frame.
+// replaced in the same frame. They are emitted in ascending id order, so the
+// bytes of a frame never depend on Go's map iteration order.
 func (s *imageSession) Frame() []string {
 	if s == nil || s.resident == nil {
 		return nil
 	}
-	var out []string
+	var unused []uint32
 	for id := range s.resident {
 		if _, ok := s.seen[id]; !ok {
-			out = append(out, deletePicture(id))
-			delete(s.resident, id)
+			unused = append(unused, id)
 		}
+	}
+	if len(unused) == 0 {
+		out := append([]string(nil), s.pending...)
+		s.pending = nil
+		clear(s.seen)
+		return out
+	}
+	slices.Sort(unused)
+	out := make([]string, 0, len(unused)+len(s.pending))
+	for _, id := range unused {
+		out = append(out, deletePicture(id))
+		delete(s.resident, id)
 	}
 	out = append(out, s.pending...)
 	s.pending = nil
@@ -92,13 +105,19 @@ func (s *imageSession) Frame() []string {
 	return out
 }
 
-// Release deletes every picture the terminal holds, for the end of the run.
+// Release deletes every picture the terminal holds, for the end of the run, in
+// ascending id order so the teardown bytes are deterministic too.
 func (s *imageSession) Release() []string {
 	if s == nil || s.resident == nil {
 		return nil
 	}
-	out := make([]string, 0, len(s.resident))
+	ids := make([]uint32, 0, len(s.resident))
 	for id := range s.resident {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
 		out = append(out, deletePicture(id))
 	}
 	s.resident = make(map[uint32]struct{})
