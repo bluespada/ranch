@@ -2,52 +2,43 @@ package main
 
 import "github.com/bluespada/ranch/pkg/element"
 
-// terminalView is a custom element that renders one pty screen and keeps the
-// child's window size in step with the rect it is painted into.
+// terminalView is the scrollable content of one pane. It sizes the pty screen
+// to the viewport and paints the visible window from the pane's scrollback and
+// active grid. top is the content row shown at the top of the viewport, in the
+// layout the Screen knows: one pad row, the history rows, then the active grid.
 type terminalView struct {
 	screen  *Screen
 	session *ptySession
+	top     int
 }
 
-// Measure implements element.Element.
+// Measure implements element.Element. The content is the viewport height plus
+// the scrollback rows and one reserved pad row, which keeps the scrollbar
+// column reserved so the terminal width does not change when history appears.
 func (t terminalView) Measure(c element.Constraints) element.Size {
 	width := c.MaxWidth
 	if width <= 0 {
-		width = 80
+		width = 1
 	}
-	height := c.MaxHeight
-	if height <= 0 {
-		height = 24
+	viewport := c.Env.Element.Height
+	if viewport <= 0 {
+		viewport = t.screen.Rows()
 	}
-	return element.Size{Width: width, Height: height}
+	return element.Size{
+		Width:  width,
+		Height: max(viewport, 1) + t.screen.ScrollbackLen() + 1,
+	}
 }
 
 // Paint implements element.Element.
 func (t terminalView) Paint(p *element.Painter) {
 	size := p.Size()
-	if size.Width <= 0 || size.Height <= 0 || t.screen == nil {
+	rows := p.Env().Parent.Height
+	if size.Width <= 0 || rows <= 0 || t.screen == nil {
 		return
 	}
-	if t.screen.Resize(size.Width, size.Height) && t.session != nil {
-		_ = t.session.Resize(size.Height, size.Width)
+	if t.screen.Resize(size.Width, rows) && t.session != nil {
+		_ = t.session.Resize(rows, size.Width)
 	}
-	t.screen.Blit(p)
-}
-
-// pane is one pty session with its screen.
-type pane struct {
-	title   string
-	screen  *Screen
-	session *ptySession
-}
-
-func newPane(title string, shell string) *pane {
-	p := &pane{title: title, screen: newScreen(80, 24)}
-	session, err := startPTY(shell, nil, 24, 80)
-	if err != nil {
-		p.screen.Feed([]byte("cannot start shell: " + err.Error() + "\r\n"))
-		return p
-	}
-	p.session = session
-	return p
+	t.screen.Blit(p, t.top, rows)
 }

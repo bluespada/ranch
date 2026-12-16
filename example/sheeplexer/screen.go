@@ -27,6 +27,9 @@ type grid struct {
 	scrollBottom   int
 	pendingWrap    bool
 	cursorVisible  bool
+	// evict receives each row scrolled off the top by scrollUp. Only the main
+	// screen's grid sets it, so alternate-screen scrolling keeps no history.
+	evict func(row []cell)
 }
 
 type parseState uint8
@@ -37,28 +40,43 @@ const (
 	stateCSI
 	stateOSC
 	stateOSCEsc
+	stateDCS
+	stateDCSEsc
 	stateCharset
 )
 
+// historyLimit bounds the scrollback rows kept above the main screen.
+const historyLimit = 5000
+
 // Screen is a small terminal emulator: output bytes become a cell grid the
-// terminalView element paints.
+// terminalView element paints. It also keeps the main screen's scrollback and
+// the replies terminal queries expect.
 type Screen struct {
 	mu      sync.Mutex
 	w, h    int
 	main    grid
 	alt     grid
 	active  *grid
+	history [][]cell
 	state   parseState
 	csi     []byte
+	osc     []byte
+	replies []byte
 	utf8buf []byte
 	lastR   rune
 }
 
 func newScreen(w, h int) *Screen {
-	s := &Screen{}
-	s.resizeLocked(w, h)
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	s := &Screen{w: w, h: h}
 	s.main = *newGrid(w, h)
 	s.alt = *newGrid(w, h)
+	s.main.evict = s.pushHistory
 	s.active = &s.main
 	return s
 }
@@ -140,6 +158,13 @@ func (g *grid) scrollUp(n int) {
 		return
 	}
 	n = min(max(n, 1), bottom-top+1)
+	if g.evict != nil && top == 0 && bottom == g.h-1 {
+		for y := 0; y < n; y++ {
+			row := make([]cell, g.w)
+			copy(row, g.cells[y*g.w:(y+1)*g.w])
+			g.evict(row)
+		}
+	}
 	for y := top; y <= bottom-n; y++ {
 		copy(g.cells[y*g.w:(y+1)*g.w], g.cells[(y+n)*g.w:(y+n+1)*g.w])
 	}
@@ -197,40 +222,173 @@ func (g *grid) writeRune(r rune, width int) {
 	}
 }
 
-// Resize changes the screen and both grids, clearing them when the size changes.
+// Resize changes the screen size while keeping the rendered cells of both
+// grids and the scrollback rows. It preserves which screen buffer is active,
+// so resizing while an alternate-screen application runs keeps it on screen.
 func (s *Screen) Resize(w, h int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if w < 1 || h < 1 || (w == s.w && h == s.h) {
-		return false
-	}
-	s.resizeLocked(w, h)
-	return true
-}
-
-func (s *Screen) resizeLocked(w, h int) {
 	if w < 1 {
 		w = 1
 	}
 	if h < 1 {
 		h = 1
 	}
+	if w == s.w && h == s.h {
+		return false
+	}
+	alt := s.active == &s.alt
+	s.main.resize(w, h)
+	s.alt.resize(w, h)
+	s.resizeHistory(w)
 	s.w, s.h = w, h
-	s.main = *newGrid(w, h)
-	s.alt = *newGrid(w, h)
-	s.active = &s.main
-	s.csi = s.csi[:0]
-	s.utf8buf = s.utf8buf[:0]
-	s.state = stateGround
+	if alt {
+		s.active = &s.alt
+	} else {
+		s.active = &s.main
+	}
+	return true
 }
 
-// Feed parses pty output bytes into the screen.
-func (s *Screen) Feed(data []byte) {
+// resize changes a grid to w by h cells, keeping the rendered cells. When the
+// grid shrinks and the cursor would fall off the bottom, it drops top rows so
+// the cursor stays visible. The scroll region resets to the whole grid.
+func (g *grid) resize(w, h int) {
+	if g.w == w && g.h == h {
+		return
+	}
+	old := *g
+	if old.w < 1 || old.h < 1 {
+		g.w, g.h = w, h
+		g.cells = make([]cell, w*h)
+		for i := range g.cells {
+			g.cells[i] = cell{r: ' '}
+		}
+		g.scrollBottom = h - 1
+		g.cursorVisible = true
+		return
+	}
+	drop := 0
+	if old.h > h && old.cy >= h {
+		drop = min(old.cy-h+1, old.h-h)
+	}
+	cells := make([]cell, w*h)
+	for i := range cells {
+		cells[i] = cell{r: ' '}
+	}
+	cols := min(old.w, w)
+	rows := min(old.h-drop, h)
+	for y := 0; y < rows; y++ {
+		src := (y + drop) * old.w
+		dst := y * w
+		copy(cells[dst:dst+cols], old.cells[src:src+cols])
+	}
+	for y := 0; y < h; y++ {
+		fixWide(cells[y*w : (y+1)*w])
+	}
+	g.w, g.h = w, h
+	g.cells = cells
+	g.cx = min(max(old.cx, 0), w-1)
+	g.cy = min(max(old.cy-drop, 0), h-1)
+	g.savedX = min(max(old.savedX, 0), w-1)
+	g.savedY = min(max(old.savedY-drop, 0), h-1)
+	g.pen = old.pen
+	g.scrollTop = 0
+	g.scrollBottom = h - 1
+	g.pendingWrap = false
+	g.cursorVisible = old.cursorVisible
+	g.evict = old.evict
+}
+
+// fixWide clears half of a double-width rune whose pair cell was cropped away.
+func fixWide(row []cell) {
+	for x := range row {
+		c := &row[x]
+		if c.cont {
+			if x == 0 || !wideBase(&row[x-1]) {
+				*c = cell{r: ' '}
+			}
+			continue
+		}
+		if c.r != 0 && element.RuneWidth(c.r) == 2 {
+			if x+1 >= len(row) || !row[x+1].cont {
+				*c = cell{r: ' '}
+			}
+		}
+	}
+}
+
+func wideBase(c *cell) bool {
+	return !c.cont && c.r != 0 && element.RuneWidth(c.r) == 2
+}
+
+func (s *Screen) resizeHistory(w int) {
+	for i, row := range s.history {
+		s.history[i] = resizeRow(row, w)
+	}
+}
+
+func resizeRow(row []cell, w int) []cell {
+	if len(row) == w {
+		return row
+	}
+	out := make([]cell, w)
+	for i := range out {
+		out[i] = cell{r: ' '}
+	}
+	copy(out, row)
+	fixWide(out)
+	return out
+}
+
+// pushHistory appends one row scrolled off the main screen and trims the oldest
+// rows in batches when the scrollback grows past its limit.
+func (s *Screen) pushHistory(row []cell) {
+	s.history = append(s.history, row)
+	if len(s.history) > historyLimit+512 {
+		drop := len(s.history) - historyLimit
+		copy(s.history, s.history[drop:])
+		clear(s.history[len(s.history)-drop:])
+		s.history = s.history[:len(s.history)-drop]
+	}
+}
+
+// ScrollbackLen reports how many main-screen rows are in the scrollback.
+func (s *Screen) ScrollbackLen() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return len(s.history)
+}
+
+// AltActive reports whether the alternate screen buffer is active.
+func (s *Screen) AltActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active == &s.alt
+}
+
+// Rows reports the screen height in cells.
+func (s *Screen) Rows() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.h
+}
+
+// Feed parses pty output bytes into the screen and returns any terminal query
+// replies the child is waiting for.
+func (s *Screen) Feed(data []byte) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.replies = s.replies[:0]
 	for _, b := range data {
 		s.feedByte(b)
 	}
+	if len(s.replies) == 0 {
+		return nil
+	}
+	out := make([]byte, len(s.replies))
+	copy(out, s.replies)
+	return out
 }
 
 func (s *Screen) feedByte(b byte) {
@@ -243,15 +401,29 @@ func (s *Screen) feedByte(b byte) {
 		s.feedCSI(b)
 	case stateOSC:
 		if b == 0x07 {
+			s.finishOSC()
 			s.state = stateGround
 		} else if b == 0x1b {
 			s.state = stateOSCEsc
+		} else if len(s.osc) < 64 {
+			s.osc = append(s.osc, b)
 		}
 	case stateOSCEsc:
 		if b == '\\' {
+			s.finishOSC()
 			s.state = stateGround
 		} else {
 			s.state = stateOSC
+		}
+	case stateDCS:
+		if b == 0x1b {
+			s.state = stateDCSEsc
+		}
+	case stateDCSEsc:
+		if b == '\\' {
+			s.state = stateGround
+		} else {
+			s.state = stateDCS
 		}
 	case stateCharset:
 		s.state = stateGround
@@ -315,7 +487,10 @@ func (s *Screen) feedEsc(b byte) {
 		s.csi = s.csi[:0]
 		s.state = stateCSI
 	case ']':
+		s.osc = s.osc[:0]
 		s.state = stateOSC
+	case 'P', '_', '^', 'X':
+		s.state = stateDCS
 	case '(', ')', '*', '+':
 		s.state = stateCharset
 	case '7':
@@ -338,11 +513,33 @@ func (s *Screen) feedEsc(b byte) {
 	case 'c':
 		s.alt = *newGrid(s.w, s.h)
 		s.main = *newGrid(s.w, s.h)
+		s.main.evict = s.pushHistory
+		s.history = nil
 		s.active = &s.main
 		s.state = stateGround
 	default:
 		s.state = stateGround
 	}
+}
+
+// finishOSC replies to the color queries a full-screen application sends to
+// learn the terminal's colors, such as the background query nvim waits on.
+func (s *Screen) finishOSC() {
+	payload := string(s.osc)
+	s.osc = s.osc[:0]
+	switch payload {
+	case "10;?":
+		s.reply("\x1b]10;rgb:ffff/ffff/ffff\x1b\\")
+	case "11;?":
+		s.reply("\x1b]11;rgb:1e1e/2222/2828\x1b\\")
+	case "12;?":
+		s.reply("\x1b]12;rgb:ffff/ffff/ffff\x1b\\")
+	}
+}
+
+// reply appends bytes the child reads as the answer to a terminal query.
+func (s *Screen) reply(format string, args ...any) {
+	s.replies = append(s.replies, fmt.Sprintf(format, args...)...)
 }
 
 func (s *Screen) feedCSI(b byte) {
@@ -390,6 +587,37 @@ func (s *Screen) finalCSI(final byte) {
 	params := parseParams(body)
 	g := s.active
 	switch final {
+	case 'c':
+		switch {
+		case strings.HasPrefix(raw, ">"):
+			s.reply("\x1b[>0;10;1c")
+		case raw == "" || raw == "0":
+			s.reply("\x1b[?62;1;2;6;7;8;9c")
+		}
+	case 'n':
+		if private {
+			return
+		}
+		switch paramAt(params, 0, 0) {
+		case 5:
+			s.reply("\x1b[0n")
+		case 6:
+			s.reply("\x1b[%d;%dR", g.cy+1, g.cx+1)
+		}
+	case 'p':
+		if strings.HasSuffix(raw, "$") {
+			modeText := strings.TrimPrefix(strings.TrimSuffix(raw, "$"), "?")
+			if mode, err := strconv.Atoi(modeText); err == nil {
+				status := 0
+				if private && mode == 25 {
+					status = 2
+					if g.cursorVisible {
+						status = 1
+					}
+				}
+				s.reply("\x1b[?%d;%d$y", mode, status)
+			}
+		}
 	case 'm':
 		s.sgr(params)
 	case 'H', 'f':
@@ -590,31 +818,59 @@ func (s *Screen) sgr(params []int) {
 	}
 }
 
-// Blit paints the screen into p.
-func (s *Screen) Blit(p *element.Painter) {
+// Blit paints rows rows of the screen starting at content row top into p. The
+// content is one reserved pad row, the scrollback history, then the active
+// grid, so offset 1+history shows the live tail and offset 1 shows the oldest
+// scrollback row.
+func (s *Screen) Blit(p *element.Painter, top, rows int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := s.active
 	if g == nil {
 		return
 	}
-	size := p.Size()
-	for y := 0; y < min(g.h, size.Height); y++ {
-		for x := 0; x < min(g.w, size.Width); x++ {
-			c := g.cells[y*g.w+x]
-			if c.cont {
+	width := min(p.Size().Width, s.w)
+	histLen := len(s.history)
+	for v := 0; v < rows; v++ {
+		idx := top + v
+		y := idx
+		switch {
+		case idx <= 0:
+			p.Fill(element.Rect{Width: width, Height: 1, Y: y}, ' ', style.Style{})
+		case idx <= histLen:
+			row := s.history[idx-1]
+			drawRow(p, y, row, min(width, len(row)), -1)
+		default:
+			gridRow := idx - 1 - histLen
+			if gridRow < 0 || gridRow >= g.h {
 				continue
 			}
-			ch := c.r
-			if ch == 0 {
-				ch = ' '
+			row := g.cells[gridRow*g.w : (gridRow+1)*g.w]
+			cursorX := -1
+			if g.cursorVisible && gridRow == g.cy {
+				cursorX = g.cx
 			}
-			st := c.st
-			if g.cursorVisible && x == g.cx && y == g.cy {
-				st.Attrs |= style.Reverse
-			}
-			p.Set(x, y, ch, st)
+			drawRow(p, y, row, min(width, len(row)), cursorX)
 		}
+	}
+}
+
+// drawRow paints one row of cells, reversing cursorX when it is not negative.
+func drawRow(p *element.Painter, y int, row []cell, width, cursorX int) {
+	for x := 0; x < width; x++ {
+		c := row[x]
+		if c.cont {
+			continue
+		}
+		ch := c.r
+		if ch == 0 {
+			ch = ' '
+		}
+		st := c.st
+		if cursorX >= 0 && x == cursorX {
+			st.Attrs |= style.Reverse
+		}
+		p.Set(x, y, ch, st)
 	}
 }
 
