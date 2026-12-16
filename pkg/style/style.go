@@ -212,3 +212,87 @@ func (s Style) SGR() string {
 	b.WriteByte('m')
 	return b.String()
 }
+
+// attributeToggles lists each independent attribute with the SGR codes that
+// turn it on and off, ascending by the on code. Bold and Dim share the off code
+// 22, so SGRFrom handles the two-intensity group separately.
+var attributeToggles = [...]struct {
+	attr Attrs
+	on   string
+	off  string
+}{
+	{Italic, "3", "23"},
+	{Underline, "4", "24"},
+	{Blink, "5", "25"},
+	{Reverse, "7", "27"},
+	{Hidden, "8", "28"},
+	{Strike, "9", "29"},
+	{Overline, "53", "55"},
+}
+
+// SGRFrom returns the shortest SGR sequence that turns previous into s without
+// touching attributes the two styles share. An equal pair returns "". A caller
+// that starts from a reset terminal state can write s with SGRFrom(Style{}) and
+// change it later with SGRFrom(previous), so only the changed attributes cross
+// the wire.
+//
+// Link is not part of SGR: the renderer emits its OSC 8 sequence separately.
+func (s Style) SGRFrom(previous Style) string {
+	if s.Fg == previous.Fg && s.Bg == previous.Bg && s.Attrs == previous.Attrs {
+		return ""
+	}
+	var params [16]string
+	list := params[:0]
+	add := func(param string) {
+		if param != "" {
+			list = append(list, param)
+		}
+	}
+	previousIntensity := previous.Attrs & (Bold | Dim)
+	nextIntensity := s.Attrs & (Bold | Dim)
+	removedIntensity := previousIntensity &^ nextIntensity
+	addedIntensity := nextIntensity &^ previousIntensity
+	if removedIntensity != 0 {
+		add("22")
+		if nextIntensity&Bold != 0 {
+			add("1")
+		}
+		if nextIntensity&Dim != 0 {
+			add("2")
+		}
+	} else if addedIntensity != 0 {
+		if addedIntensity&Bold != 0 {
+			add("1")
+		}
+		if addedIntensity&Dim != 0 {
+			add("2")
+		}
+	}
+	for _, entry := range attributeToggles {
+		was := previous.Attrs&entry.attr != 0
+		is := s.Attrs&entry.attr != 0
+		if was && !is {
+			add(entry.off)
+		} else if !was && is {
+			add(entry.on)
+		}
+	}
+	if s.Fg != previous.Fg {
+		if s.Fg == Default {
+			add("39")
+		} else {
+			add(s.Fg.params(true))
+		}
+	}
+	if s.Bg != previous.Bg {
+		if s.Bg == Default {
+			add("49")
+		} else {
+			add(s.Bg.params(false))
+		}
+	}
+	if len(list) == 0 {
+		return ""
+	}
+	return "\x1b[" + strings.Join(list, ";") + "m"
+}

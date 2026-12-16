@@ -84,6 +84,52 @@ func TestStyleSGR(t *testing.T) {
 	})
 }
 
+func TestStyleSGRFrom(t *testing.T) {
+	t.Run("should_encode_only_the_attributes_that_change", func(t *testing.T) {
+		previous := style.Style{Fg: style.Red, Attrs: style.Bold}
+		next := style.Style{Fg: style.Blue, Attrs: style.Bold | style.Italic}
+
+		got := next.SGRFrom(previous)
+
+		const want = "\x1b[3;34m"
+		if got != want {
+			t.Fatalf("SGRFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_encode_a_removed_intensity_before_the_new_one", func(t *testing.T) {
+		previous := style.Style{Attrs: style.Bold}
+		next := style.Style{Attrs: style.Dim}
+
+		got := next.SGRFrom(previous)
+
+		const want = "\x1b[22;2m"
+		if got != want {
+			t.Fatalf("SGRFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_turn_off_removed_attributes_and_restore_the_default_color", func(t *testing.T) {
+		previous := style.Style{Fg: style.Red, Bg: style.Blue, Attrs: style.Underline | style.Strike}
+		next := style.Style{Attrs: style.Underline}
+
+		got := next.SGRFrom(previous)
+
+		const want = "\x1b[29;39;49m"
+		if got != want {
+			t.Fatalf("SGRFrom() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_return_empty_when_the_visual_style_is_unchanged", func(t *testing.T) {
+		same := style.Style{Fg: style.Green, Attrs: style.Reverse}
+
+		if got := same.SGRFrom(same); got != "" {
+			t.Fatalf("SGRFrom() = %q, want empty", got)
+		}
+	})
+}
+
 func TestStyleIsDefault(t *testing.T) {
 	t.Run("should_report_default_when_no_color_or_attribute_is_set", func(t *testing.T) {
 		var s style.Style

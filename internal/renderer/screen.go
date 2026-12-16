@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/style"
 )
 
@@ -26,8 +27,15 @@ type Writer struct {
 	style  style.Style
 	link   string
 	row    int
+	col    int
 	frame  []byte
-	sgr    map[style.Style]string
+	sgr    map[sgrKey]string
+}
+
+// sgrKey identifies a style transition cached by the writer.
+type sgrKey struct {
+	from style.Style
+	to   style.Style
 }
 
 // NewWriter returns a writer that draws into out.
@@ -36,7 +44,7 @@ type Writer struct {
 // leaves it there, because those rows are lines of the normal screen buffer. In
 // absolute mode it moves the cursor to every run it writes.
 func NewWriter(out io.Writer, inline bool) *Writer {
-	return &Writer{out: out, inline: inline, row: -1, frame: make([]byte, 0, 4096)}
+	return &Writer{out: out, inline: inline, row: -1, col: -1, frame: make([]byte, 0, 4096)}
 }
 
 // Write paints the cells that differ between previous and next.
@@ -156,10 +164,14 @@ func rowDiffBounds(previous, next *Buffer, y int) (int, int) {
 // first. park is the screen row the cursor is left on, the first row of the block.
 func (w *Writer) WriteAll(next *Buffer, park int) error {
 	w.startFrame()
+	w.row = 0
+	w.col = 0
 	size := next.Size()
 	for y := 0; y < size.Height; y++ {
 		if y > 0 {
 			w.frame = append(w.frame, '\r', '\n')
+			w.row = y
+			w.col = 0
 		}
 		for x, extent := 0, next.RowExtent(y); x < extent; x++ {
 			cell := next.Cell(x, y)
@@ -174,6 +186,8 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 	w.resetLinkIfNeeded()
 	w.resetStyleIfNeeded()
 	w.frame = appendPosition(w.frame, max(park, 0))
+	w.row = max(park, 0)
+	w.col = 0
 	return w.flush()
 }
 
@@ -185,6 +199,8 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 	w.startFrame()
 	for i := 0; i < rows; i++ {
 		w.frame = appendPosition(w.frame, i)
+		w.row = i
+		w.col = 0
 		for x, extent := 0, next.RowExtent(from+i); x < extent; x++ {
 			cell := next.Cell(x, from+i)
 			if cell.Wide {
@@ -204,6 +220,7 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 		}
 		w.frame = append(w.frame, '\r')
 		w.row = 0
+		w.col = 0
 	}
 	return w.endFrame()
 }
@@ -215,6 +232,7 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 	if err := w.move(span.Y-offset, span.X); err != nil {
 		return err
 	}
+	col := span.X
 	for i, cell := range cells {
 		if cell.Wide {
 			continue
@@ -222,7 +240,13 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 		if err := w.writeCell(cell, next.MarksAt(span.X+i, span.Y)); err != nil {
 			return err
 		}
+		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
+			col++
+		} else {
+			col += element.RuneWidth(cell.Rune)
+		}
 	}
+	w.col = col
 	if erase {
 		w.resetLinkIfNeeded()
 		w.resetStyleIfNeeded()
@@ -232,33 +256,95 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 }
 
 // move puts the cursor on the first cell of a span, at screen row and column.
+//
+// The writer tracks where its last byte left the cursor and emits the shorter
+// of a relative move and a cursor-position sequence. Inline writes keep the row
+// relative to the first row of the frame, so they never use an absolute row
+// address.
+//
+// The encoding stays inside the cursor controls every ANSI terminal implements:
+// CUP (H), CUU/CUD/CUF/CUB (A/B/C/D), carriage return, EL (K), and SGR. It does
+// not use VPA, CNL, CPL, CHA, or omitted default parameters.
 func (w *Writer) move(row, x int) error {
-	var buf [32]byte
-	sequence := buf[:0]
+	var bestBuf [48]byte
+	best := bestBuf[:0]
 	if !w.inline {
-		sequence = append(sequence, 0x1b, '[')
-		sequence = strconv.AppendInt(sequence, int64(row+1), 10)
-		sequence = append(sequence, ';')
-		sequence = strconv.AppendInt(sequence, int64(x+1), 10)
-		sequence = append(sequence, 'H')
-		w.frame = append(w.frame, sequence...)
-		return nil
+		var cup [32]byte
+		cupSequence := appendPositionColumn(cup[:0], row, x)
+		if w.row >= 0 && w.col >= 0 {
+			var candidate [48]byte
+			relative := w.appendRelativeMove(candidate[:0], row, x)
+			if len(relative) < len(cupSequence) {
+				best = append(best, relative...)
+			} else {
+				best = append(best, cupSequence...)
+			}
+		} else {
+			best = append(best, cupSequence...)
+		}
+	} else {
+		best = w.appendRelativeMove(best, row, x)
 	}
-	switch {
-	case w.row < 0 && row > 0:
-		sequence = appendCSI(sequence, row, 'B')
-	case w.row >= 0 && row > w.row:
-		sequence = appendCSI(sequence, row-w.row, 'B')
-	case w.row >= 0 && row < w.row:
-		sequence = appendCSI(sequence, w.row-row, 'A')
-	}
+	w.frame = append(w.frame, best...)
 	w.row = row
-	sequence = append(sequence, '\r')
-	if x > 0 {
-		sequence = appendCSI(sequence, x, 'C')
-	}
-	w.frame = append(w.frame, sequence...)
+	w.col = x
 	return nil
+}
+
+// appendRelativeMove writes a vertical or horizontal relative movement to the
+// target cell.
+func (w *Writer) appendRelativeMove(dst []byte, row, x int) []byte {
+	fromRow := w.row
+	if fromRow < 0 {
+		fromRow = 0
+	}
+	if delta := row - fromRow; delta != 0 {
+		dst = appendVertical(dst, delta)
+	}
+	return w.appendHorizontal(dst, x)
+}
+
+// appendHorizontal writes the shortest move from the tracked column to x.
+func (w *Writer) appendHorizontal(dst []byte, x int) []byte {
+	if w.col < 0 {
+		if x == 0 {
+			return append(dst, '\r')
+		}
+		dst = append(dst, '\r')
+		return appendHorizontalRelative(dst, x)
+	}
+	if w.col == x {
+		return dst
+	}
+	if x == 0 {
+		return append(dst, '\r')
+	}
+	var relative [16]byte
+	bestSequence := appendHorizontalRelative(relative[:0], x-w.col)
+	var viaHome [24]byte
+	homeSequence := append(viaHome[:0], '\r')
+	homeSequence = appendHorizontalRelative(homeSequence, x)
+	if len(homeSequence) < len(bestSequence) {
+		bestSequence = homeSequence
+	}
+	return append(dst, bestSequence...)
+}
+
+func appendVertical(dst []byte, delta int) []byte {
+	if delta > 0 {
+		return appendCSI(dst, delta, 'B')
+	}
+	return appendCSI(dst, -delta, 'A')
+}
+
+func appendHorizontalRelative(dst []byte, delta int) []byte {
+	if delta > 0 {
+		return appendCSI(dst, delta, 'C')
+	}
+	if delta < 0 {
+		return appendCSI(dst, -delta, 'D')
+	}
+	return dst
 }
 
 func appendCSI(dst []byte, n int, code byte) []byte {
@@ -268,9 +354,15 @@ func appendCSI(dst []byte, n int, code byte) []byte {
 }
 
 func appendPosition(dst []byte, row int) []byte {
+	return appendPositionColumn(dst, row, 0)
+}
+
+func appendPositionColumn(dst []byte, row, x int) []byte {
 	dst = append(dst, 0x1b, '[')
 	dst = strconv.AppendInt(dst, int64(row+1), 10)
-	return append(dst, ';', '1', 'H')
+	dst = append(dst, ';')
+	dst = strconv.AppendInt(dst, int64(x+1), 10)
+	return append(dst, 'H')
 }
 
 // writeCell appends one cell, emitting the style and hyperlink sequences it needs
@@ -282,8 +374,9 @@ func (w *Writer) writeCell(cell Cell, marks string) error {
 	st := cell.Style
 	st.Link = ""
 	if st != w.style {
+		sequence := w.sgrSequence(w.style, st)
 		w.style = st
-		w.frame = append(w.frame, w.sgrSequence(st)...)
+		w.frame = append(w.frame, sequence...)
 	}
 	if uint32(cell.Rune) < utf8.RuneSelf {
 		w.frame = append(w.frame, byte(cell.Rune))
@@ -321,23 +414,25 @@ func (w *Writer) resetLinkIfNeeded() {
 	w.setLink("")
 }
 
-// sgrSequence returns the escape sequence for st, reusing earlier sequences for
-// the same style.
-func (w *Writer) sgrSequence(st style.Style) string {
+// sgrSequence returns the escape sequence for the transition from previous to
+// st, reusing earlier sequences for the same pair. A default target resets the
+// terminal, which is shorter than turning off each attribute in turn.
+func (w *Writer) sgrSequence(previous, st style.Style) string {
 	if st.IsDefault() {
 		return resetStyle
 	}
 	if w.sgr == nil {
-		w.sgr = make(map[style.Style]string)
+		w.sgr = make(map[sgrKey]string)
 	}
-	if sequence, ok := w.sgr[st]; ok {
+	key := sgrKey{from: previous, to: st}
+	if sequence, ok := w.sgr[key]; ok {
 		return sequence
 	}
-	sequence := st.SGR()
+	sequence := st.SGRFrom(previous)
 	if sequence == "" {
 		sequence = resetStyle
 	}
-	w.sgr[st] = sequence
+	w.sgr[key] = sequence
 	return sequence
 }
 
@@ -352,12 +447,18 @@ func (w *Writer) returnToFirstRow() error {
 	sequence = append(sequence, '\r')
 	w.frame = append(w.frame, sequence...)
 	w.row = 0
+	w.col = 0
 	return nil
 }
 
-// startFrame resets the bytes of the frame that is about to be encoded.
+// startFrame resets the bytes and the terminal-state model of the frame that is
+// about to be encoded. The frame encoder is a function of its two buffers and
+// its mode: nothing the writer sent earlier can change the bytes of this frame.
 func (w *Writer) startFrame() {
 	w.row = -1
+	w.col = -1
+	w.style = style.Style{}
+	w.link = ""
 	w.frame = w.frame[:0]
 }
 

@@ -41,7 +41,7 @@ func TestWriterAbsolute(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Write() error = %v, want nil", err)
 		}
-		const want = "\x1b[1;1H\x1b[0;31mh\x1b[0m"
+		const want = "\x1b[1;1H\x1b[31mh\x1b[0m"
 		if out.String() != want {
 			t.Fatalf("output = %q, want %q", out.String(), want)
 		}
@@ -84,6 +84,57 @@ func TestWriterAbsolute(t *testing.T) {
 		const want = "\x1b[1;1H日"
 		if out.String() != want {
 			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_encode_only_the_style_delta_between_cells", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+		previous := renderer.NewBuffer(4, 1)
+		next := renderer.NewBuffer(4, 1)
+		bold := style.Style{Fg: style.Red, Attrs: style.Bold}
+		next.Set(0, 0, 'a', bold)
+		next.Set(1, 0, 'b', style.Style{Fg: style.Blue, Attrs: style.Bold})
+		next.Set(2, 0, 'c', style.Style{Fg: style.Blue, Attrs: style.Italic})
+		next.Set(3, 0, 'd', style.Style{})
+
+		if err := writer.Write(previous, next); err != nil {
+			t.Fatalf("Write() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;1H\x1b[1;31ma\x1b[34mb\x1b[22;3mc\x1b[0md"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_encode_the_same_frame_independently_of_writer_history", func(t *testing.T) {
+		previous := renderer.NewBuffer(4, 2)
+		next := renderer.NewBuffer(4, 2)
+		next.Set(1, 0, 'x', style.Style{Fg: style.Red, Attrs: style.Bold})
+		next.Set(2, 1, '日', style.Style{Bg: style.Blue})
+
+		var freshOut strings.Builder
+		fresh := renderer.NewWriter(&freshOut, false)
+		if err := fresh.Write(previous, next); err != nil {
+			t.Fatalf("fresh Write() error = %v, want nil", err)
+		}
+
+		var reusedOut strings.Builder
+		reused := renderer.NewWriter(&reusedOut, false)
+		noisePrevious := renderer.NewBuffer(3, 1)
+		noiseNext := renderer.NewBuffer(3, 1)
+		noiseNext.Set(0, 0, 'n', style.Style{Fg: style.Green})
+		if err := reused.Write(noisePrevious, noiseNext); err != nil {
+			t.Fatalf("noise Write() error = %v, want nil", err)
+		}
+		before := reusedOut.Len()
+		if err := reused.Write(previous, next); err != nil {
+			t.Fatalf("reused Write() error = %v, want nil", err)
+		}
+		delta := reusedOut.String()[before:]
+
+		if delta != freshOut.String() {
+			t.Fatalf("reused output = %q, want fresh output %q", delta, freshOut.String())
 		}
 	})
 
