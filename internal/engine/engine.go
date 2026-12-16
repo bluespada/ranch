@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -601,6 +602,13 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 		return ErrNoElement
 	}
 	viewport := frame.Viewport
+	// The alternate screen has no terminal-owned scrollback and the previous frame
+	// may have painted more rows than this one needs. Remember how many rows the
+	// screen showed so the rows left below a shorter frame can be erased.
+	previousWindowRows := 0
+	if e.state.Mode() == screen.Alt {
+		previousWindowRows = min(e.treeHeight, viewport.Height)
+	}
 	// The tree is measured without a height limit: the buffers hold everything the frame
 	// paints, and the terminal shows a window into them, so content above the window is
 	// still ours and still on the terminal.
@@ -724,6 +732,14 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	} else if err := e.writer.WriteWindow(e.front, e.back, e.windowTop); err != nil {
 		return err
 	}
+	if e.state.Mode() == screen.Alt && windowRows < previousWindowRows {
+		// A shorter frame leaves the rows it no longer covers holding the previous
+		// frame's cells. Inline drawing erases those rows through shrinkInline; the
+		// alternate screen has no scrollback and needs the same erase here.
+		if err := e.clearAltBelow(windowRows); err != nil {
+			return err
+		}
+	}
 	e.prevWindowTop = e.windowTop
 	e.closeSync()
 	if err := e.term.Flush(); err != nil {
@@ -733,6 +749,14 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	e.drawn = true
 	e.drawnViewRevision = e.viewRevision
 	return nil
+}
+
+// clearAltBelow erases the alternate-screen rows from rows to the bottom of the
+// screen. rows is the count of rows the new frame keeps, so the cursor moves to
+// the row just below them and clears the rest.
+func (e *Engine) clearAltBelow(rows int) error {
+	_, err := fmt.Fprintf(e.term.Writer(), "\x1b[%d;1H%s", max(rows, 0)+1, eraseBelow)
+	return err
 }
 
 // mustDraw reports whether the engine has a view change of its own that forces a
