@@ -49,6 +49,9 @@ type MotionValue struct {
 	mutex sync.Mutex
 	inner *motion.Value
 	wake  func()
+	// stamp is the frame epoch that last read this value, so the motion set can
+	// drop values a closed component no longer reads.
+	stamp uint64
 }
 
 // NewMotionValue returns a settled value at initial.
@@ -70,14 +73,19 @@ func (m *MotionValue) Set(target float64, transition Transition) {
 	}
 }
 
-// Jump sets the value and its target at once, ending any animation.
+// Jump sets the value and its target at once, ending any animation, and wakes
+// the frame loop so the new value is drawn.
 func (m *MotionValue) Jump(value float64) {
 	if m == nil {
 		return
 	}
 	m.mutex.Lock()
 	m.inner.Jump(value)
+	wake := m.wake
 	m.mutex.Unlock()
+	if wake != nil {
+		wake()
+	}
 }
 
 // Current reports the value for the frame being drawn. Calling it inside Render
@@ -177,6 +185,10 @@ type motionSet struct {
 	values map[*MotionValue]struct{}
 	fields map[*float64]*MotionValue
 	order  []*MotionValue
+	// epoch counts built frames. A value records the epoch it was last read in,
+	// and endFrame drops values the finished frame did not read so components
+	// that closed stop costing memory and frame time.
+	epoch uint64
 }
 
 func newMotionSet(wake func()) *motionSet {
@@ -187,14 +199,49 @@ func newMotionSet(wake func()) *motionSet {
 	}
 }
 
-// register adds m to the set and binds the loop wake function. The map rules
-// out duplicates while order fixes the sequence step and active walk.
+// register adds m to the set, marks it as read in the current frame, and binds
+// the loop wake function. The map rules out duplicates while order fixes the
+// sequence step and active walk.
 func (s *motionSet) register(m *MotionValue) {
+	m.stamp = s.epoch
 	if _, ok := s.values[m]; !ok {
 		s.values[m] = struct{}{}
 		s.order = append(s.order, m)
 	}
 	m.bindWake(s.wake)
+}
+
+// beginFrame starts a new frame epoch before the root and route trees read
+// their motion values.
+func (s *motionSet) beginFrame() {
+	s.epoch++
+}
+
+// endFrame drops every motion value and field the finished frame did not read.
+// Values still read by a live component were stamped in beginFrame's epoch and
+// stay in registration order.
+func (s *motionSet) endFrame() {
+	if len(s.values) == 0 && len(s.fields) == 0 {
+		return
+	}
+	old := s.order
+	kept := old[:0]
+	for _, value := range old {
+		if value.stamp == s.epoch {
+			kept = append(kept, value)
+			continue
+		}
+		delete(s.values, value)
+	}
+	for i := len(kept); i < len(old); i++ {
+		old[i] = nil
+	}
+	s.order = kept
+	for field, value := range s.fields {
+		if value.stamp != s.epoch {
+			delete(s.fields, field)
+		}
+	}
 }
 
 // step advances every registered value by dt.

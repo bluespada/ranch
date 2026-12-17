@@ -86,12 +86,38 @@ func terminalAcceleratesWheel() bool {
 // ScrollBy moves the viewport of the alternate screen, positive towards older rows and
 // negative back towards the tail. Inline drawing ignores it, because there the terminal owns
 // the scrollback and the rows above the window are already readable.
+//
+// It is safe to call from any goroutine. While the loop runs, the request is
+// queued and drained on the loop goroutine, which owns scrollOffset and the
+// view revision.
 func (e *Engine) ScrollBy(rows int) {
+	if rows == 0 {
+		return
+	}
+	if e.running.Load() {
+		e.pendingScroll.Add(int64(rows))
+		e.Wake()
+		return
+	}
+	e.scrollOnLoop(rows)
+}
+
+// scrollOnLoop applies a scroll on the goroutine that owns the engine fields.
+func (e *Engine) scrollOnLoop(rows int) {
 	if e.state == nil || e.state.Mode() != screen.Alt || rows == 0 {
 		return
 	}
 	e.scrollOffset += rows
 	e.viewRevision++
+}
+
+// applyPendingScroll drains ScrollBy requests queued by other goroutines. It
+// runs at the top of the loop, before a frame is prepared or drawn.
+func (e *Engine) applyPendingScroll() {
+	rows := int(e.pendingScroll.Swap(0))
+	if rows != 0 {
+		e.scrollOnLoop(rows)
+	}
 }
 
 // scrollKey moves the viewport for the page keys and reports whether it took the key.
@@ -101,10 +127,10 @@ func (e *Engine) scrollKey(key pkginput.Key) bool {
 	}
 	switch key.Code {
 	case pkginput.KeyPgUp:
-		e.ScrollBy(e.scrollPage())
+		e.scrollOnLoop(e.scrollPage())
 		return true
 	case pkginput.KeyPgDown:
-		e.ScrollBy(-e.scrollPage())
+		e.scrollOnLoop(-e.scrollPage())
 		return true
 	}
 	return false
@@ -145,6 +171,6 @@ func (e *Engine) scrollWheel(mouse pkginput.Mouse) bool {
 			return true
 		}
 	}
-	e.ScrollBy(direction * rows)
+	e.scrollOnLoop(direction * rows)
 	return true
 }

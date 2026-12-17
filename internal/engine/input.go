@@ -406,6 +406,7 @@ func (e *Engine) setSelection(selection *renderer.Selection) {
 	}
 	e.selection = selection
 	e.viewRevision++
+	e.cacheSelectedText()
 }
 
 // mouseEvent updates the text selection from a pointer event and dispatches a
@@ -525,6 +526,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		if e.selection.Focus != point {
 			e.selection.Focus = point
 			e.viewRevision++
+			e.cacheSelectedText()
 		}
 	case pkginput.MouseRelease:
 		if mouse.Button != pkginput.ButtonLeft {
@@ -974,8 +976,19 @@ func digitsOnly(text string) bool {
 // SelectedText reports the text the current selection covers, and the empty string
 // when nothing is selected.
 func (e *Engine) SelectedText() string {
-	if e.selection == nil || e.front == nil {
-		return ""
+	if text := e.selectionText.Load(); text != nil {
+		return *text
 	}
-	return e.selection.Text(e.front)
+	return ""
+}
+
+// cacheSelectedText refreshes the text SelectedText reports. The selection and
+// the frame buffer it reads are owned by the loop goroutine, so the result is
+// copied where they change and read atomically from other goroutines.
+func (e *Engine) cacheSelectedText() {
+	text := ""
+	if e.selection != nil && e.front != nil {
+		text = e.selection.Text(e.front)
+	}
+	e.selectionText.Store(&text)
 }

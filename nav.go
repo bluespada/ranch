@@ -342,6 +342,9 @@ func (n *navigator) closeTop(data any) {
 	}
 	last := len(n.routes) - 1
 	route := n.routes[last]
+	// Drop the reference in the backing array before shrinking the slice, so a
+	// closed route and its component do not stay reachable until the next push.
+	n.routes[last] = nil
 	n.routes = n.routes[:last]
 	if route.component != nil && route.mounted {
 		n.pendingUnmount = append(n.pendingUnmount, route.component)

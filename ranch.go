@@ -328,8 +328,14 @@ func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Elemen
 		session := beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, states)
 		session.motions = r.motions
 		defer endFrame()
+		if r.motions != nil {
+			r.motions.beginFrame()
+		}
 		tree := component.Render()
 		tree = r.nav.view(tree)
+		if r.motions != nil {
+			r.motions.endFrame()
+		}
 		r.last = session
 		return tree
 	}

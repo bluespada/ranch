@@ -244,6 +244,18 @@ type Engine struct {
 	stateWake chan struct{}
 	// forceDraw records that Wake asked for a frame regardless of its dependencies.
 	forceDraw atomic.Bool
+	// pendingScroll collects ScrollBy requests made from other goroutines. The
+	// loop drains it on its own goroutine, where scrollOffset is safe to change.
+	pendingScroll atomic.Int64
+	// running reports that the loop owns the engine fields, so ScrollBy queues
+	// for the loop instead of changing them directly.
+	running atomic.Bool
+	// selectionText caches the selected text so SelectedText can be called from
+	// another goroutine while the loop owns the selection and frame buffers.
+	selectionText atomic.Pointer[string]
+	// readerDone closes when the input reader goroutine exits, so stop can wait
+	// for it before closing the reader it is using.
+	readerDone chan struct{}
 	// wakeBound reports that the application bound its state, which lets an idle
 	// ticker skip drawing.
 	wakeBound atomic.Bool
@@ -346,6 +358,8 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 		return err
 	}
 	defer e.stop()
+	e.running.Store(true)
+	defer e.running.Store(false)
 	if hooks.Unmount != nil {
 		defer hooks.Unmount()
 	}
@@ -358,7 +372,12 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 	defer frames.Stop()
 	events := make(chan pkginput.Event, 64)
 	if e.reader != nil {
-		go readEventsWithColors(e.reader, events, e.reports, e.colors)
+		done := make(chan struct{})
+		e.readerDone = done
+		go func() {
+			defer close(done)
+			readEventsWithColors(e.reader, events, e.reports, e.colors)
+		}()
 	}
 	if e.state.Mode() == screen.Inline && e.output {
 		if err := e.placeInline(); err != nil {
@@ -391,6 +410,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 	dirty := true
 	immediate := false
 	for !e.state.Quitting() {
+		e.applyPendingScroll()
 		if dirty {
 			wait := time.Until(lastFrame.Add(interval))
 			if wait <= 0 || immediate {
@@ -559,6 +579,9 @@ func (e *Engine) start() error {
 	// The row the inline block starts on is unknown until the terminal reports its
 	// cursor, which Run asks for before the first frame.
 	e.blockTop = -1
+	e.readerDone = nil
+	e.pendingScroll.Store(0)
+	e.selectionText.Store(nil)
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
 	e.graphics = newImageSession(element.ResolveImageCapability(e.config.ImageProtocol, e.output))
 	e.printStart = mode == screen.Inline
@@ -600,9 +623,7 @@ func (e *Engine) stop() {
 		return
 	}
 	e.closeSync()
-	if e.reader != nil {
-		_ = e.reader.Close()
-	}
+	e.stopReader()
 	if e.state != nil && e.state.Mode() == screen.Inline && e.reserved > 0 {
 		e.closeInlineBlock()
 	}
@@ -617,6 +638,31 @@ func (e *Engine) stop() {
 		}
 	}
 	_ = e.term.Close()
+}
+
+// readerStopTimeout bounds how long stop waits for the input reader goroutine to
+// return after Cancel. A stream that cannot be canceled keeps its goroutine
+// (documented on Run), and closing its reader underneath it would race.
+const readerStopTimeout = 250 * time.Millisecond
+
+// stopReader cancels the input reader, waits for its goroutine to exit, and then
+// closes the reader. Closing without cancelling and joining raced the goroutine
+// inside cancelreader, which reads the cancel pipe while Close destroys it.
+func (e *Engine) stopReader() {
+	if e.reader == nil {
+		return
+	}
+	done := e.readerDone
+	if done == nil {
+		_ = e.reader.Close()
+		return
+	}
+	e.reader.Cancel()
+	select {
+	case <-done:
+		_ = e.reader.Close()
+	case <-time.After(readerStopTimeout):
+	}
 }
 
 // animating reports whether a motion value or an element animation still needs
@@ -835,6 +881,7 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 		return err
 	}
 	e.front, e.back = e.back, e.front
+	e.cacheSelectedText()
 	e.drawn = true
 	e.drawnViewRevision = e.viewRevision
 	return nil
@@ -907,6 +954,7 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.contentHeight = 0
 	e.treeHeight = 0
 	e.selection = nil
+	e.cacheSelectedText()
 	e.pressing = false
 	e.pressSelectable = false
 	e.selectBounds = element.Rect{}
