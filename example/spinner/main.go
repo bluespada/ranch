@@ -19,20 +19,32 @@ type spinnerStyle struct {
 	frames     string
 	durationMs int
 	color      ranch.Color
+	children   []ranch.Element
 }
 
-// The frame sets are runes, not bytes: every frame is one cell wide.
-var spinnerStyles = []spinnerStyle{
+// cardBackground is the card fill shared by every spinner.
+var cardBackground = ranch.ColorHex("#1E232C")
+
+// The frame sets are runes, not bytes: every frame is one cell wide. The frame
+// children are built once at startup rather than on every animated frame.
+var spinnerStyles = buildSpinnerStyles([]spinnerStyle{
 	{name: "braille", frames: "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", durationMs: 800, color: ranch.ColorBrightCyan},
 	{name: "claude", frames: "·✢✳✶✻✽✽✻✶✳✢·", durationMs: 1440, color: ranch.ColorHex("#D97757")},
 	{name: "codex", frames: "● ", durationMs: 2000, color: ranch.ColorGreen},
 	{name: "moon", frames: "◐◓◑◒", durationMs: 480, color: ranch.ColorYellow},
 	{name: "pulse", frames: "▁▃▄▅▆▇█▇▆▅▄▃", durationMs: 720, color: ranch.ColorMagenta},
 	{name: "ascii", frames: "|/-\\", durationMs: 400, color: ranch.ColorBlue},
+})
+
+func buildSpinnerStyles(styles []spinnerStyle) []spinnerStyle {
+	for i := range styles {
+		styles[i].children = frameElements(styles[i])
+	}
+	return styles
 }
 
-// frames returns the spinner frames as Text elements in the style color.
-func (s spinnerStyle) elements() []ranch.Element {
+// frameElements returns the spinner frames as Text elements in the style color.
+func frameElements(s spinnerStyle) []ranch.Element {
 	runes := []rune(s.frames)
 	children := make([]ranch.Element, len(runes))
 	for i, r := range runes {
@@ -60,7 +72,7 @@ func columns(width int) int {
 // it is on screen.
 type App struct{}
 
-// Keybinds implements ranch.KeyBinder. Control-C quits by default; this app
+// Keybinds implements ranch.KeyBinder. CtrlCExit is enabled in main; this app
 // also binds q, Q, and Esc so the documented keys quit.
 func (app App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
@@ -87,7 +99,7 @@ func (app App) Render() ranch.Element {
 					Width:      cardWidth,
 					Height:     3,
 					Padding:    ranch.StylePadding{Left: 1, Right: 1},
-					Background: ranch.ColorHex("#1E232C"),
+					Background: cardBackground,
 				},
 				Children: []ranch.Element{
 					ranch.Text{Style: ranch.TextStyle{Bold: true, Color: style.color}, Child: style.name},
@@ -95,7 +107,7 @@ func (app App) Render() ranch.Element {
 						Style: ranch.BoxStyle{Flex: ranch.StyleFlexRow, Gap: 1},
 						Children: []ranch.Element{
 							ranch.Animate{
-								Children:   style.elements(),
+								Children:   style.children,
 								DurationMs: style.durationMs,
 								Transition: ranch.TransitionTween,
 							},

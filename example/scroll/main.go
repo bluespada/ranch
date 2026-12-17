@@ -37,13 +37,16 @@ type App struct {
 	ranch.StateSet
 	State AppState
 	items []string
+	rows  []ranch.Element
 }
 
 // NewApp returns the application with a numbered row list.
 func NewApp() *App {
 	app := &App{items: make([]string, itemCount)}
+	app.rows = make([]ranch.Element, itemCount)
 	for i := range app.items {
 		app.items[i] = fmt.Sprintf("row %03d", i+1)
+		app.rows[i] = ranch.Text{Child: app.items[i]}
 	}
 	app.State.ScrollBar = ranch.ScrollBarThin
 	app.Use(&app.State)
@@ -114,11 +117,6 @@ func (app *App) Render() ranch.Element {
 	offset = min(max(offset, 0), app.maxOffset())
 	bar := ranch.UseState(&app.State.ScrollBar)
 
-	rows := make([]ranch.Element, 0, len(app.items))
-	for _, item := range app.items {
-		rows = append(rows, ranch.Text{Child: item})
-	}
-
 	last := min(offset+visibleRows, len(app.items))
 	header := ranch.Box{
 		Style: ranch.BoxStyle{Flex: ranch.StyleFlexRow, Justify: ranch.JustifySpaceBetween},
@@ -157,7 +155,7 @@ func (app *App) Render() ranch.Element {
 				},
 				Child: ranch.Box{
 					Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-					Children: rows,
+					Children: app.rows,
 				},
 			},
 			ranch.Text{

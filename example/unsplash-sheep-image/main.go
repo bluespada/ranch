@@ -62,12 +62,7 @@ func (app *App) OnMount() {
 	}()
 }
 
-// ApplyStateUpdates applies the mutations the state actor queued.
-func (app *App) ApplyStateUpdates() {
-	app.State.Apply()
-}
-
-// Keybinds implements ranch.KeyBinder. Control-C quits by default; this app
+// Keybinds implements ranch.KeyBinder. CtrlCExit is enabled in main; this app
 // also binds q, Q, and Esc so the documented keys quit.
 func (app *App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{

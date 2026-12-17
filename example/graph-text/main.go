@@ -168,6 +168,28 @@ func withWidth(sample string) string {
 	return fmt.Sprintf("%s   [%d cells]", sample, ranch.StringWidth(sample))
 }
 
+// gallerySections is the static sample gallery. It is measured once at startup
+// instead of rebuilding and re-measuring every row on each frame.
+var gallerySections = []ranch.Element{
+	section("ANSI box drawing and block elements",
+		withWidth("┌──────┬──────┐ ╔══════╦══════╗ ╭──────╮ ╰──────╯"),
+		withWidth("│ ANSI │ ICH  │ ║ DCH  ║ text ║ ░▒▓█ ▁▂▃▄▅▆▇█"),
+		withWidth("└──────┴──────┘ ╚══════╩══════╝ ◢◣◤◥ ◐◓◑◒ ◉◎○● ■□▪▫"),
+	),
+	section("Arrows and ANSI symbols",
+		withWidth("←↑→↓ ↔↕ ↖↗↘↙ ⇐⇒ ⇦⇧⇨⇩ ✓✔✗✘ ★☆ ♠♣♥♦ ♪♫ §¶©®™±×÷"),
+	),
+	section("CJK, Hangul, and fullwidth runes",
+		withWidth("日本語 漢字 한국어 カタカナ ひらがな ＡＢＣ １２３ ｱｲｳ"),
+	),
+	section("Emoji and flags",
+		withWidth("😀 😃 😄 🚀 🎉 🦙 🐑 🔥 💡 📦 🧪 🌍 👍 ⭐ ✅ ❌ ⬛ 🇺🇸 🇮🇩"),
+	),
+	section("Combining marks (zero-width marks stay on their base)",
+		withWidth("e\u0301 a\u0300 n\u0303 o\u0308 c\u0327 A\u030A x\u0301\u0302\u0303"),
+	),
+}
+
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
 	line := ranch.UseState(&app.State.Line)
@@ -180,6 +202,39 @@ func (app *App) Render() ranch.Element {
 	glyph := insertGlyphs[next%len(insertGlyphs)]
 	cursorRow := "cursor:  " + strings.Repeat(" ", cursorCell) + "^"
 
+	children := make([]ranch.Element, 0, len(gallerySections)+3)
+	children = append(children,
+		ranch.Text{
+			Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan},
+			Child: "ranch graph-text",
+		},
+		ranch.Text{
+			Style: ranch.TextStyle{Dim: true},
+			Child: "glyph widths in cells · arrows move cursor · i insert · space blank · d delete · r reset · q quits",
+		},
+	)
+	children = append(children, gallerySections...)
+	children = append(children, ranch.Box{
+		Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol},
+		Children: []ranch.Element{
+			ranch.Text{
+				Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan},
+				Child: "ICH / DCH shift check",
+			},
+			ranch.Text{
+				Style: ranch.TextStyle{Dim: true},
+				Child: "ICH = CSI n @ insert n blank cells at cursor · DCH = CSI n P delete n cells at cursor",
+			},
+			ranch.Text{Child: "line:   |" + text + "|", Overflow: ranch.TextOverflowClip},
+			ranch.Text{Child: cursorRow, Overflow: ranch.TextOverflowClip},
+			ranch.Text{
+				Child: fmt.Sprintf(
+					"cursor cell %d · line width %d cells · %d runes · next insert %s (%d cells)",
+					cursorCell, totalWidth, len(line), string(glyph), ranch.StringWidth(string(glyph)),
+				),
+			},
+		},
+	})
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
@@ -188,54 +243,7 @@ func (app *App) Render() ranch.Element {
 			Border:  ranch.BorderOutline{},
 			Color:   ranch.ColorBrightBlack,
 		},
-		Children: []ranch.Element{
-			ranch.Text{
-				Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan},
-				Child: "ranch graph-text",
-			},
-			ranch.Text{
-				Style: ranch.TextStyle{Dim: true},
-				Child: "glyph widths in cells · arrows move cursor · i insert · space blank · d delete · r reset · q quits",
-			},
-			section("ANSI box drawing and block elements",
-				withWidth("┌──────┬──────┐ ╔══════╦══════╗ ╭──────╮ ╰──────╯"),
-				withWidth("│ ANSI │ ICH  │ ║ DCH  ║ text ║ ░▒▓█ ▁▂▃▄▅▆▇█"),
-				withWidth("└──────┴──────┘ ╚══════╩══════╝ ◢◣◤◥ ◐◓◑◒ ◉◎○● ■□▪▫"),
-			),
-			section("Arrows and ANSI symbols",
-				withWidth("←↑→↓ ↔↕ ↖↗↘↙ ⇐⇒ ⇦⇧⇨⇩ ✓✔✗✘ ★☆ ♠♣♥♦ ♪♫ §¶©®™±×÷"),
-			),
-			section("CJK, Hangul, and fullwidth runes",
-				withWidth("日本語 漢字 한국어 カタカナ ひらがな ＡＢＣ １２３ ｱｲｳ"),
-			),
-			section("Emoji and flags",
-				withWidth("😀 😃 😄 🚀 🎉 🦙 🐑 🔥 💡 📦 🧪 🌍 👍 ⭐ ✅ ❌ ⬛ 🇺🇸 🇮🇩"),
-			),
-			section("Combining marks (zero-width marks stay on their base)",
-				withWidth("e\u0301 a\u0300 n\u0303 o\u0308 c\u0327 A\u030A x\u0301\u0302\u0303"),
-			),
-			ranch.Box{
-				Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-				Children: []ranch.Element{
-					ranch.Text{
-						Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan},
-						Child: "ICH / DCH shift check",
-					},
-					ranch.Text{
-						Style: ranch.TextStyle{Dim: true},
-						Child: "ICH = CSI n @ insert n blank cells at cursor · DCH = CSI n P delete n cells at cursor",
-					},
-					ranch.Text{Child: "line:   |" + text + "|", Overflow: ranch.TextOverflowClip},
-					ranch.Text{Child: cursorRow, Overflow: ranch.TextOverflowClip},
-					ranch.Text{
-						Child: fmt.Sprintf(
-							"cursor cell %d · line width %d cells · %d runes · next insert %s (%d cells)",
-							cursorCell, totalWidth, len(line), string(glyph), ranch.StringWidth(string(glyph)),
-						),
-					},
-				},
-			},
-		},
+		Children: children,
 	}
 }
 

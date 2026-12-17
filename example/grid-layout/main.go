@@ -29,9 +29,14 @@ var cards = []card{
 	{title: "Alignment", body: "Align places children across the other axis.", color: ranch.ColorRed},
 }
 
-// App is a stateless component. Resizing the terminal rebuilds the tree with a
-// new column count.
-type App struct{}
+// App holds the fixed title. Render reads it through UseState so the frame
+// records a dependency that stays unchanged while the terminal is idle.
+type App struct {
+	Title string
+}
+
+// cardBackground is the card fill shared by every grid card.
+var cardBackground = ranch.ColorHex("#1E232C")
 
 // columns reports how many cards fit on one row.
 func columns(width int) int {
@@ -45,7 +50,7 @@ func columns(width int) int {
 	}
 }
 
-// Keybinds implements ranch.KeyBinder. Control-C quits by default; this app
+// Keybinds implements ranch.KeyBinder. CtrlCExit is enabled in main; this app
 // also binds q, Q, and Esc so the documented keys quit.
 func (app App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
@@ -54,7 +59,8 @@ func (app App) Keybinds() []ranch.Keybind {
 }
 
 // Render implements ranch.Component.
-func (app App) Render() ranch.Element {
+func (app *App) Render() ranch.Element {
+	title := ranch.UseState(&app.Title)
 	window := ranch.TerminalSize()
 	count := columns(window.Width)
 
@@ -76,7 +82,7 @@ func (app App) Render() ranch.Element {
 					Width:      cardWidth,
 					Height:     cardHeight,
 					Padding:    ranch.StylePadding{Left: 1, Right: 1},
-					Background: ranch.ColorHex("#1E232C"),
+					Background: cardBackground,
 					Color:      item.color,
 				},
 				Children: []ranch.Element{
@@ -109,7 +115,7 @@ func (app App) Render() ranch.Element {
 				Children: []ranch.Element{
 					ranch.Text{
 						Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan},
-						Child: "ranch grid layout",
+						Child: title,
 					},
 					ranch.Text{
 						Style: ranch.TextStyle{Dim: true},
@@ -141,7 +147,7 @@ func main() {
 	}
 	defer render.Close()
 
-	if err := render.Render(App{}); err != nil {
+	if err := render.Render(&App{Title: "ranch grid layout"}); err != nil {
 		fmt.Fprintln(os.Stderr, "grid-layout:", err)
 		os.Exit(1)
 	}

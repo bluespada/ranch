@@ -149,6 +149,8 @@ type App struct {
 	ranch.StateSet
 	Store  *ranch.Store[DockerState]
 	client *dockerClient
+	ctx    context.Context
+	cancel context.CancelFunc
 	done   chan struct{}
 	// Mouse reports whether clicking rows is enabled.
 	Mouse bool
@@ -171,9 +173,12 @@ type App struct {
 
 // NewApp returns the dashboard and registers its shared store.
 func NewApp(store *ranch.Store[DockerState], client *dockerClient) *App {
+	ctx, cancel := context.WithCancel(context.Background())
 	app := &App{
 		Store:  store,
 		client: client,
+		ctx:    ctx,
+		cancel: cancel,
 		done:   make(chan struct{}),
 	}
 	app.Use(store)
@@ -197,13 +202,20 @@ func (app *App) OnMount() {
 	}()
 }
 
-// OnUnmount stops the poller.
+// OnUnmount stops the poller and cancels any in-flight request.
 func (app *App) OnUnmount() {
+	if app.cancel != nil {
+		app.cancel()
+	}
 	close(app.done)
 }
 
 func (app *App) refresh() {
-	containers, err := app.client.list(context.Background())
+	ctx := app.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	containers, err := app.client.list(ctx)
 	app.Store.Update(func(state *DockerState) {
 		if err != nil {
 			state.Err = err.Error()
@@ -277,8 +289,12 @@ func (app *App) act(action string) {
 	if id == "" {
 		return
 	}
+	ctx := app.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	go func() {
-		err := app.client.action(context.Background(), id, action)
+		err := app.client.action(ctx, id, action)
 		app.Store.Update(func(state *DockerState) {
 			if err != nil {
 				state.Err = err.Error()

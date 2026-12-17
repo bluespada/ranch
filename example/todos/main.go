@@ -1,4 +1,4 @@
-// Command demo is the ranch example. It draws a small task list: a background
+// Command todos is a small task-list example. It draws a task list: a background
 // ticker updates a session clock, i enters insert mode for the input, tab or esc
 // leaves it, keys move and toggle tasks, and with --mouse a click toggles a row
 // while a drag copies the selection through OnSelect.
@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -45,7 +46,10 @@ type App struct {
 	// Mouse reports whether the example asked for pointer events, which changes
 	// the hint and enables clicks and selection.
 	Mouse bool
-	done  chan struct{}
+	// Out receives raw terminal sequences such as the OSC 52 clipboard write. It
+	// matches Options.Out so a redirected output stream carries them too.
+	Out  io.Writer
+	done chan struct{}
 	// visible is the number of task rows that fit on screen, refreshed during
 	// Render so a key or wheel handler can clamp the scroll offset.
 	visible int
@@ -225,7 +229,11 @@ func (app *App) copySelection(text string) {
 	if text == "" {
 		return
 	}
-	fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\a", base64.StdEncoding.EncodeToString([]byte(text)))
+	out := app.Out
+	if out == nil {
+		out = os.Stdout
+	}
+	fmt.Fprintf(out, "\x1b]52;c;%s\a", base64.StdEncoding.EncodeToString([]byte(text)))
 }
 
 // Keybinds implements ranch.KeyBinder. List navigation is ignored while the
@@ -401,22 +409,25 @@ func main() {
 	if *alt {
 		mode = ranch.AltRenderer
 	}
+	out := io.Writer(os.Stdout)
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: mode,
 		MaxFPS:     60,
 		CtrlCExit:  true,
 		Mouse:      *mouse,
+		Out:        out,
 	})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "demo:", err)
+		fmt.Fprintln(os.Stderr, "todos:", err)
 		os.Exit(1)
 	}
 	defer render.Close()
 
 	app := NewApp()
 	app.Mouse = *mouse
+	app.Out = out
 	if err := render.Render(app); err != nil {
-		fmt.Fprintln(os.Stderr, "demo:", err)
+		fmt.Fprintln(os.Stderr, "todos:", err)
 		os.Exit(1)
 	}
 }

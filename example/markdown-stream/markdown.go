@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -750,19 +751,53 @@ func tableRow(cells []string, widths []int, header bool) mdLine {
 	return mdLine{spans: spans}
 }
 
-// markdownView is a custom element that draws parsed Markdown blocks.
+// markdownContent is one parsed snapshot of the revealed source plus the
+// layouts prepared for the widths the current terminal can ask for.
+type markdownContent struct {
+	blocks  []block
+	mu      sync.RWMutex
+	layouts map[int][]mdLine
+}
+
+// lines returns the layout for width, reusing the precomputed layout when the
+// worker prepared it and computing a fallback only for an unseen width.
+func (c *markdownContent) lines(width int) []mdLine {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	lines, ok := c.layouts[width]
+	c.mu.RUnlock()
+	if ok {
+		return lines
+	}
+	lines = layoutMarkdown(c.blocks, width)
+	c.mu.Lock()
+	if existing, ok := c.layouts[width]; ok {
+		lines = existing
+	} else {
+		if c.layouts == nil {
+			c.layouts = make(map[int][]mdLine)
+		}
+		c.layouts[width] = lines
+	}
+	c.mu.Unlock()
+	return lines
+}
+
+// markdownView is a custom element that draws prepared Markdown lines.
 type markdownView struct {
-	blocks []block
+	content *markdownContent
 }
 
 // height reports the number of rows the blocks occupy at width.
 func (m markdownView) height(width int) int {
-	return len(layoutMarkdown(m.blocks, width))
+	return len(m.content.lines(width))
 }
 
 // Measure implements ranch.Element.
 func (m markdownView) Measure(c ranch.Constraints) ranch.Size {
-	lines := layoutMarkdown(m.blocks, c.MaxWidth)
+	lines := m.content.lines(c.MaxWidth)
 	used := 0
 	for _, line := range lines {
 		used = max(used, spansWidth(line.spans))
@@ -780,7 +815,7 @@ func (m markdownView) Measure(c ranch.Constraints) ranch.Size {
 // Paint implements ranch.Element.
 func (m markdownView) Paint(p *ranch.Painter) {
 	size := p.Size()
-	lines := layoutMarkdown(m.blocks, size.Width)
+	lines := m.content.lines(size.Width)
 	for y := 0; y < len(lines) && y < size.Height; y++ {
 		line := lines[y]
 		if line.bg != style.Default {

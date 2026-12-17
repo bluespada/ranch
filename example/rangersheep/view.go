@@ -21,9 +21,7 @@ func (app *App) Keybinds() []ranch.Keybind {
 
 // move changes the selected row and queues its preview.
 func (app *App) move(delta int) {
-	app.mu.Lock()
-	count := len(app.entries)
-	app.mu.Unlock()
+	count := len(app.entriesSnapshot().entries)
 	if count == 0 {
 		return
 	}
@@ -37,9 +35,7 @@ func (app *App) move(delta int) {
 
 // jump moves to the first or last entry.
 func (app *App) jump(destination int) {
-	app.mu.Lock()
-	count := len(app.entries)
-	app.mu.Unlock()
+	count := len(app.entriesSnapshot().entries)
 	if count == 0 {
 		return
 	}
@@ -55,28 +51,23 @@ func (app *App) jump(destination int) {
 
 // open enters the selected directory.
 func (app *App) open() {
-	app.mu.Lock()
+	entries := app.entriesSnapshot().entries
 	index := app.State.Selected
-	if index < 0 || index >= len(app.entries) || !app.entries[index].dir {
-		app.mu.Unlock()
+	if index < 0 || index >= len(entries) || !entries[index].dir {
 		return
 	}
-	path := app.entries[index].path
-	app.mu.Unlock()
-	app.reload(path, 0)
+	app.reload(entries[index].path, 0)
 }
 
 // parentDir goes up one directory, keeping the row that was entered selected.
 func (app *App) parentDir() {
-	app.mu.Lock()
 	path := app.State.Path
 	name := filepath.Base(path)
 	parent := filepath.Dir(path)
-	index := indexByName(app.parent, name)
-	app.mu.Unlock()
 	if parent == path {
 		return
 	}
+	index := indexByName(app.entriesSnapshot().parent, name)
 	app.reload(parent, index)
 }
 
@@ -93,10 +84,9 @@ func indexByName(items []entry, name string) int {
 // selectIndex selects a row from a click. Clicking an already selected row
 // opens it when it is a directory.
 func (app *App) selectIndex(index int) {
-	app.mu.Lock()
+	entries := app.entriesSnapshot().entries
 	selected := app.State.Selected
-	isDir := index >= 0 && index < len(app.entries) && app.entries[index].dir
-	app.mu.Unlock()
+	isDir := index >= 0 && index < len(entries) && entries[index].dir
 
 	if index == selected && isDir {
 		app.open()
@@ -118,10 +108,8 @@ func (app *App) Render() ranch.Element {
 	window := ranch.TerminalSize()
 	height := max(window.Height-4, 8)
 
-	app.mu.Lock()
-	entries := append([]entry(nil), app.entries...)
-	parent := append([]entry(nil), app.parent...)
-	app.mu.Unlock()
+	snapshot := app.entriesSnapshot()
+	entries, parent := snapshot.entries, snapshot.parent
 
 	// Keep the selected row in view by re-slicing the list around the cursor.
 	visible := max(height-4, 1)
@@ -129,10 +117,15 @@ func (app *App) Render() ranch.Element {
 	if selected >= visible {
 		first = min(selected-visible+1, max(len(entries)-visible, 0))
 	}
-
+	// The pane's inner rows fit height-2 after its border; children beyond that
+	// are clipped by the box anyway, so only build the visible slice.
+	paneRows := max(height-2, 1)
 	parentName := filepath.Base(path)
-	parentRows := make([]ranch.Element, 0, len(parent))
-	for _, item := range parent {
+	parentRows := make([]ranch.Element, 0, min(len(parent), paneRows))
+	for i, item := range parent {
+		if i >= paneRows {
+			break
+		}
 		style := ranch.TextStyle{
 			Dim:  true,
 			Wrap: ranch.WrapStyle{Overflow: ranch.TextOverflowEllipsis},
@@ -146,8 +139,9 @@ func (app *App) Render() ranch.Element {
 		parentRows = append(parentRows, ranch.Text{Style: style, Child: item.name})
 	}
 
-	rows := make([]ranch.Element, 0, max(len(entries)-first, 0))
-	for i := first; i < len(entries); i++ {
+	limit := min(len(entries), first+paneRows)
+	rows := make([]ranch.Element, 0, max(limit-first, 0))
+	for i := first; i < limit; i++ {
 		index := i
 		name := entries[index].name
 		isDir := entries[index].dir

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/bluespada/ranch"
 )
@@ -80,31 +81,77 @@ type App struct {
 	runtime *ranch.Runtime
 	tabs    []*tab
 	shell   string
+	// spawnMu guards closed and pending panes while shell creation runs off the
+	// render goroutine.
+	spawnMu sync.Mutex
+	closed  bool
+	pending map[*pane]struct{}
 }
 
-// NewApp starts with one shell pane.
+// NewApp prepares the app; OnMount starts the first shell pane.
 func NewApp(render *ranch.Runtime, shell string) *App {
 	app := &App{runtime: render, shell: shell}
 	app.Use(&app.State)
-	first := app.makePane("1")
-	app.tabs = []*tab{{root: &tile{pane: first}, panes: []*pane{first}}}
-	app.watch(first)
 	return app
 }
 
-// makePane creates a pane and binds its own state to the loop wake, so panes
-// created after Render starts still wake the loop when their pty output arrives.
-func (app *App) makePane(title string) *pane {
-	p := newPane(title, app.shell)
-	if app.runtime != nil {
-		app.runtime.BindState(&p.State)
-	}
-	return p
+// OnMount starts the first shell pane off the render goroutine.
+func (app *App) OnMount() {
+	app.spawnPane("1", func(p *pane) bool {
+		app.tabs = []*tab{{root: &tile{pane: p}, panes: []*pane{p}}}
+		app.State.Tab = 0
+		app.State.Focus = 0
+		app.State.Prefix = false
+		return true
+	})
+}
+
+// spawnPane starts a shell on a worker goroutine and attaches the ready pane
+// through a state mutation on the render goroutine.
+func (app *App) spawnPane(title string, attach func(*pane) bool) {
+	go func() {
+		p := newPane(title, app.shell)
+		if app.runtime != nil {
+			app.runtime.BindState(&p.State)
+		}
+		app.spawnMu.Lock()
+		if app.closed {
+			app.spawnMu.Unlock()
+			p.close()
+			return
+		}
+		if app.pending == nil {
+			app.pending = make(map[*pane]struct{})
+		}
+		app.pending[p] = struct{}{}
+		app.spawnMu.Unlock()
+		app.State.Update(func() {
+			app.spawnMu.Lock()
+			if app.closed {
+				delete(app.pending, p)
+				app.spawnMu.Unlock()
+				p.close()
+				return
+			}
+			if _, ok := app.pending[p]; !ok {
+				app.spawnMu.Unlock()
+				return
+			}
+			delete(app.pending, p)
+			app.spawnMu.Unlock()
+			if !attach(p) {
+				p.close()
+				return
+			}
+			app.watch(p)
+			app.State.Draw++
+		})
+	}()
 }
 
 func (app *App) currentTab() *tab {
 	if len(app.tabs) == 0 {
-		app.tabs = []*tab{{}}
+		return &tab{}
 	}
 	index := clamp(app.State.Tab, 0, len(app.tabs)-1)
 	return app.tabs[index]
@@ -147,9 +194,9 @@ func (app *App) watch(p *pane) {
 	}()
 }
 
-// ApplyStateUpdates applies queued mutations for the app and every pane.
+// ApplyStateUpdates applies queued mutations for every pane. The root App state
+// is registered through StateSet, so the runtime applies it before this runs.
 func (app *App) ApplyStateUpdates() {
-	app.State.Apply()
 	for _, t := range app.tabs {
 		for _, p := range t.panes {
 			p.State.Apply()
@@ -157,8 +204,20 @@ func (app *App) ApplyStateUpdates() {
 	}
 }
 
-// OnUnmount closes every pty session.
+// OnUnmount marks the app closed, drops pending spawns, and closes every pty
+// session.
 func (app *App) OnUnmount() {
+	app.spawnMu.Lock()
+	app.closed = true
+	pending := make([]*pane, 0, len(app.pending))
+	for p := range app.pending {
+		pending = append(pending, p)
+	}
+	app.pending = nil
+	app.spawnMu.Unlock()
+	for _, p := range pending {
+		p.close()
+	}
 	for _, t := range app.tabs {
 		for _, p := range t.panes {
 			p.close()
@@ -189,34 +248,45 @@ func (app *App) split(vertical bool) {
 	if target == nil {
 		return
 	}
-	leaf := findTile(t.root, target)
-	if leaf == nil {
-		return
-	}
-	p := app.makePane(fmt.Sprintf("%d", len(t.panes)+1))
-	old := &tile{pane: target, w: leaf.w, h: leaf.h}
-	leaf.pane = nil
-	leaf.first = old
-	leaf.second = &tile{pane: p}
-	leaf.vertical = vertical
-	leaf.split = 0
-	t.panes = append(t.panes, p)
-	app.watch(p)
-	app.State.Update(func() {
+	app.spawnPane("", func(p *pane) bool {
+		if !containsTab(app.tabs, t) || len(t.panes) >= 4 {
+			return false
+		}
+		leaf := findTile(t.root, target)
+		if leaf == nil || leaf.pane != target {
+			return false
+		}
+		old := &tile{pane: target, w: leaf.w, h: leaf.h}
+		leaf.pane = nil
+		leaf.first = old
+		leaf.second = &tile{pane: p}
+		leaf.vertical = vertical
+		leaf.split = 0
+		t.panes = append(t.panes, p)
+		p.title = fmt.Sprintf("%d", len(t.panes))
 		app.State.Focus = len(t.panes) - 1
 		app.State.Prefix = false
+		return true
 	})
+}
+
+func containsTab(tabs []*tab, target *tab) bool {
+	for _, t := range tabs {
+		if t == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (app *App) newTab() {
 	app.saveActive()
-	p := app.makePane("1")
-	app.tabs = append(app.tabs, &tab{root: &tile{pane: p}, panes: []*pane{p}})
-	app.watch(p)
-	app.State.Update(func() {
+	app.spawnPane("1", func(p *pane) bool {
+		app.tabs = append(app.tabs, &tab{root: &tile{pane: p}, panes: []*pane{p}})
 		app.State.Tab = len(app.tabs) - 1
 		app.State.Focus = 0
 		app.State.Prefix = false
+		return true
 	})
 }
 
@@ -299,15 +369,22 @@ func (app *App) removePane(p *pane) bool {
 // tab, so the app keeps a live pane when its last shell exits.
 func (app *App) respawnPane(p *pane) {
 	for _, t := range app.tabs {
-		for i, pane := range t.panes {
-			if pane != p {
+		for i, existing := range t.panes {
+			if existing != p {
 				continue
 			}
-			p.close()
-			next := app.makePane("1")
-			t.panes[i] = next
-			replaceTile(t.root, p, next)
-			app.watch(next)
+			tab := t
+			index := i
+			old := p
+			app.spawnPane("1", func(next *pane) bool {
+				if index < 0 || index >= len(tab.panes) || tab.panes[index] != old || !containsTab(app.tabs, tab) {
+					return false
+				}
+				old.close()
+				tab.panes[index] = next
+				replaceTile(tab.root, old, next)
+				return true
+			})
 			return
 		}
 	}
@@ -474,6 +551,9 @@ func (app *App) Render() ranch.Element {
 	width := max(window.Width, 1)
 	height := max(window.Height, 2)
 	bodyHeight := height - 1
+	if len(app.tabs) == 0 {
+		return ranch.Text{Child: "starting shell..."}
+	}
 	tab := app.currentTab()
 	panes := tab.panes
 	if len(panes) == 0 || tab.root == nil {

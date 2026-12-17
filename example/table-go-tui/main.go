@@ -114,11 +114,6 @@ func NewApp() *App {
 	return app
 }
 
-// ApplyStateUpdates applies the mutations the state actor queued.
-func (app *App) ApplyStateUpdates() {
-	app.State.Apply()
-}
-
 // move shifts the selected row, wrapping at both ends.
 func (app *App) move(delta int) {
 	app.State.Update(func() {

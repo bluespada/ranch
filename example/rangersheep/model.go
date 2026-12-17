@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bluespada/ranch"
 )
@@ -29,20 +30,26 @@ type AppState struct {
 	CurrentWidth int
 }
 
+// dirSnapshot is one immutable directory listing pair, swapped atomically after
+// a worker finishes reading a directory so Render can read it without copying.
+type dirSnapshot struct {
+	parent  []entry
+	entries []entry
+}
+
 // App is the browser component. The preview owns its own component and state.
 type App struct {
 	ranch.StateSet
-	State     AppState
-	Preview   *previewComponent
+	State   AppState
+	Preview *previewComponent
+	// mu guards walkToken ordering between reload workers and publishing.
 	mu        sync.Mutex
-	entries   []entry
-	parent    []entry
 	walkToken uint64
+	snapshot  atomic.Pointer[dirSnapshot]
 }
 
-// NewApp creates the browser and starts its preview worker. The directory is
-// read before the first frame; later navigation reads only the filesystem and
-// queues state updates.
+// NewApp resolves and validates root, leaving the directory read to the worker
+// started by OnMount.
 func NewApp(root string, preview *previewComponent) (*App, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -59,36 +66,71 @@ func NewApp(root string, preview *previewComponent) (*App, error) {
 	app := &App{Preview: preview}
 	app.Use(&app.State)
 	app.State.Path = abs
+	app.State.Status = "loading…"
 	app.State.ParentWidth = 22
 	app.State.CurrentWidth = 30
-	app.reload(abs, 0)
 	return app, nil
 }
 
-// reload reads path and publishes it with the requested selection. The entries
-// are kept outside state: they are rebuilt on navigation, while the state fields
-// are the values Render records for frame skipping.
-func (app *App) reload(path string, selected int) {
-	parent, entries, err := readDirectory(path)
-	if err != nil {
-		app.updateStatus("cannot read " + path + ": " + err.Error())
-		return
-	}
+// OnMount starts the initial directory read off the render goroutine.
+func (app *App) OnMount() {
+	app.reload(app.State.Path, 0)
+}
 
+// OnUnmount invalidates any in-flight directory read.
+func (app *App) OnUnmount() {
 	app.mu.Lock()
-	app.parent = parent
-	app.entries = entries
 	app.walkToken++
 	app.mu.Unlock()
+}
 
-	selected = min(max(selected, 0), max(len(entries)-1, 0))
-	app.State.Update(func() {
-		app.State.Path = path
-		app.State.Selected = selected
-		app.State.Status = fmt.Sprintf("%d items", len(entries))
-		app.State.Preview = 0
-	})
-	app.requestPreview(selected)
+// entriesSnapshot returns the latest published listing pair, or an empty one
+// before the first reload finishes. The returned slices are immutable.
+func (app *App) entriesSnapshot() *dirSnapshot {
+	if snapshot := app.snapshot.Load(); snapshot != nil {
+		return snapshot
+	}
+	return &dirSnapshot{}
+}
+
+// reload reads path on a worker goroutine and publishes it with the requested
+// selection. A newer navigation bumps walkToken so an older read is dropped
+// instead of replacing a fresher listing or selection.
+func (app *App) reload(path string, selected int) {
+	app.mu.Lock()
+	app.walkToken++
+	token := app.walkToken
+	app.mu.Unlock()
+
+	go func() {
+		parent, entries, err := readDirectory(path)
+
+		app.mu.Lock()
+		if app.walkToken != token {
+			app.mu.Unlock()
+			return
+		}
+		if err != nil {
+			app.State.Update(func() {
+				app.State.Status = "cannot read " + path + ": " + err.Error()
+			})
+			app.mu.Unlock()
+			return
+		}
+		app.snapshot.Store(&dirSnapshot{parent: parent, entries: entries})
+		selected = min(max(selected, 0), max(len(entries)-1, 0))
+		app.State.Update(func() {
+			app.State.Path = path
+			app.State.Selected = selected
+			app.State.Status = fmt.Sprintf("%d items", len(entries))
+			app.State.Preview = 0
+		})
+		if selected < len(entries) {
+			item := entries[selected]
+			app.Preview.load(previewJob{path: item.path, dir: item.dir})
+		}
+		app.mu.Unlock()
+	}()
 }
 
 // ApplyStateUpdates applies the preview component's queued results on the
@@ -155,12 +197,10 @@ func readDirectory(path string) (parent, entries []entry, err error) {
 // requestPreview sends the selected entry to the preview component. The worker
 // decodes it independently and only queues a state update when it finishes.
 func (app *App) requestPreview(index int) {
-	app.mu.Lock()
-	if index < 0 || index >= len(app.entries) {
-		app.mu.Unlock()
+	entries := app.entriesSnapshot().entries
+	if index < 0 || index >= len(entries) {
 		return
 	}
-	item := app.entries[index]
-	app.mu.Unlock()
+	item := entries[index]
 	app.Preview.load(previewJob{path: item.path, dir: item.dir})
 }

@@ -1,8 +1,9 @@
 // Command markdown-stream simulates a streaming Markdown response. A timer
 // advances a target position in the source, and the rendered text eases toward
-// it. A custom element parses the current source into blocks and paints them
-// each frame. The parser handles headings, bold and italic text, inline code,
-// links, lists, quotes, rules, fenced code, and pipe tables.
+// it. A worker goroutine parses the streaming source into blocks and lays them
+// out off the render path, and a custom element paints the prepared lines. The
+// parser handles headings, bold and italic text, inline code, links, lists,
+// quotes, rules, fenced code, and pipe tables.
 //
 // By default the frame draws inline and grows with the transcript, so the
 // terminal owns scrollback and no scrollbar is shown. Run with -alt to draw on
@@ -21,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/bluespada/ranch"
@@ -48,6 +50,16 @@ type AppState struct {
 	// SpeedLevel is the base-10 exponent of the stream speed: 0 is 1x, 1 is
 	// 10x, 2 is 100x, with no upper bound.
 	SpeedLevel int
+	// ParseVersion increments when the background parser publishes a new
+	// prepared Markdown snapshot, waking the frame loop to draw it.
+	ParseVersion int
+}
+
+// parseKey identifies one prepared Markdown snapshot by the number of source
+// runes revealed and the terminal width it was laid out for.
+type parseKey struct {
+	shown int
+	width int
 }
 
 // App is the application component.
@@ -60,19 +72,36 @@ type App struct {
 	scrollMotion float64
 	maxOffset    int
 	pageRows     int
+
+	// parseMu guards the background Markdown parser handoff. Render publishes
+	// the snapshot the frame paints and requests the newest key without blocking;
+	// the worker parses and lays out off the render goroutine.
+	parseMu        sync.Mutex
+	parseDone      parseKey
+	parseRequested parseKey
+	parseContent   *markdownContent
+	parseWake      chan struct{}
 }
 
 // NewApp returns the application. alt selects the scrolling alternate-screen
 // layout; the default inline layout shows the whole transcript.
 func NewApp(alt bool) *App {
-	app := &App{alt: alt, State: AppState{Follow: true, BarTicks: barHideTicks}}
+	app := &App{
+		alt:            alt,
+		State:          AppState{Follow: true, BarTicks: barHideTicks},
+		parseDone:      parseKey{shown: -1, width: -1},
+		parseRequested: parseKey{shown: -1, width: -1},
+		parseContent:   &markdownContent{layouts: make(map[int][]mdLine)},
+		parseWake:      make(chan struct{}, 1),
+	}
 	app.Use(&app.State)
 	return app
 }
 
-// OnMount starts the timer that feeds the stream.
+// OnMount starts the timer that feeds the stream and the Markdown parse worker.
 func (app *App) OnMount() {
 	app.done = make(chan struct{})
+	go app.parseLoop()
 	go func() {
 		ticker := time.NewTicker(streamTick)
 		defer ticker.Stop()
@@ -101,6 +130,88 @@ func (app *App) OnMount() {
 			}
 		}
 	}()
+}
+
+// contentFor returns the latest prepared Markdown snapshot for the frame and
+// requests the key it should show. It never blocks on parsing; Render can use
+// the previous snapshot until the worker publishes the new one.
+func (app *App) contentFor(key parseKey) *markdownContent {
+	app.parseMu.Lock()
+	if app.parseDone != key && app.parseRequested != key {
+		app.parseRequested = key
+		select {
+		case app.parseWake <- struct{}{}:
+		default:
+		}
+	}
+	content := app.parseContent
+	app.parseMu.Unlock()
+	return content
+}
+
+// parseLoop parses the revealed source and precomputes the layouts Render and
+// Paint use, then queues a state update so the frame loop paints the snapshot.
+func (app *App) parseLoop() {
+	for {
+		select {
+		case <-app.done:
+			return
+		case <-app.parseWake:
+		}
+		for {
+			app.parseMu.Lock()
+			target := app.parseRequested
+			if target == app.parseDone {
+				app.parseMu.Unlock()
+				break
+			}
+			app.parseMu.Unlock()
+
+			shown := min(max(target.shown, 0), len(sampleRunes))
+			blocks := parseMarkdown(string(sampleRunes[:shown]))
+			content := &markdownContent{blocks: blocks, layouts: make(map[int][]mdLine)}
+			for _, width := range candidateWidths(target.width) {
+				content.layouts[width] = layoutMarkdown(blocks, width)
+			}
+
+			app.parseMu.Lock()
+			app.parseDone = target
+			app.parseContent = content
+			next := app.parseRequested
+			app.parseMu.Unlock()
+			app.State.Update(func() {
+				app.State.ParseVersion++
+			})
+			if next == target {
+				break
+			}
+		}
+	}
+}
+
+// candidateWidths lists the transcript widths Render and layout may ask for at
+// the given terminal width, so the common paints hit a prepared layout.
+func candidateWidths(windowWidth int) []int {
+	inner := max(windowWidth-4, 1)
+	altInner := max(windowWidth-4, 16)
+	candidates := []int{inner, max(inner-1, 1), altInner, max(altInner-1, 12)}
+	widths := candidates[:0]
+	for _, width := range candidates {
+		if width <= 0 {
+			continue
+		}
+		duplicate := false
+		for _, seen := range widths {
+			if seen == width {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			widths = append(widths, width)
+		}
+	}
+	return widths
 }
 
 // OnUnmount stops the timer goroutine.
@@ -189,19 +300,22 @@ func (app *App) jump(fraction float64) {
 	})
 }
 
-// copySelection sends the drag selection to the system clipboard.
+// copySelection sends the drag selection to the system clipboard on a worker
+// goroutine, so a slow clipboard command cannot block the frame loop.
 func (app *App) copySelection(text string) {
 	if text == "" {
 		return
 	}
-	err := copyToClipboard(text)
-	app.State.Update(func() {
-		if err != nil {
-			app.State.Notice = "copy failed"
-			return
-		}
-		app.State.Notice = fmt.Sprintf("copied %d chars", len([]rune(text)))
-	})
+	go func() {
+		err := copyToClipboard(text)
+		app.State.Update(func() {
+			if err != nil {
+				app.State.Notice = "copy failed"
+				return
+			}
+			app.State.Notice = fmt.Sprintf("copied %d chars", len([]rune(text)))
+		})
+	}()
 }
 
 // Keybinds implements ranch.KeyBinder.
@@ -252,6 +366,7 @@ func (app *App) Render() ranch.Element {
 	done := ranch.UseState(&app.State.Done)
 	notice := ranch.UseState(&app.State.Notice)
 	speedLevel := ranch.UseState(&app.State.SpeedLevel)
+	_ = ranch.UseState(&app.State.ParseVersion)
 	if speedLevel < 0 {
 		speedLevel = 0
 	}
@@ -261,10 +376,8 @@ func (app *App) Render() ranch.Element {
 	transition := easeTransition(progress, speedLevel)
 	reveal := ranch.UseMotion(&app.reveal, float64(progress), transition)
 	shown := min(max(int(math.Round(reveal)), 0), len(sampleRunes))
-	source := string(sampleRunes[:shown])
-
-	blocks := parseMarkdown(source)
-	md := markdownView{blocks: blocks}
+	content := app.contentFor(parseKey{shown: shown, width: window.Width})
+	md := markdownView{content: content}
 
 	percent := 0
 	if len(sampleRunes) > 0 {
@@ -272,7 +385,7 @@ func (app *App) Render() ranch.Element {
 	}
 	status := fmt.Sprintf("streaming %d%% · %s", percent, speed)
 	if done {
-		status = fmt.Sprintf("done · %d blocks · %s", len(blocks), speed)
+		status = fmt.Sprintf("done · %d blocks · %s", len(content.blocks), speed)
 	}
 	if notice != "" {
 		status = notice + " · " + status

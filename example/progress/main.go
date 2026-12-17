@@ -28,12 +28,16 @@ type App struct {
 	stop  chan struct{}
 }
 
-// NewApp starts the progress timer and returns the component.
+// NewApp returns the component with its stop channel ready.
 func NewApp() *App {
 	app := &App{stop: make(chan struct{})}
 	app.Use(&app.State)
-	go app.run()
 	return app
+}
+
+// OnMount starts the progress timer before the first frame.
+func (app *App) OnMount() {
+	go app.run()
 }
 
 // run advances the shared progress on a timer.
@@ -71,6 +75,9 @@ func (app *App) OnUnmount() {
 	close(app.stop)
 }
 
+// cardBackground is the card fill shared by every progress bar.
+var cardBackground = ranch.ColorHex("#1E232C")
+
 // columns reports how many cards fit on one row.
 func columns(width int) int {
 	switch {
@@ -83,7 +90,7 @@ func columns(width int) int {
 	}
 }
 
-// Keybinds implements ranch.KeyBinder. Control-C quits by default; this app
+// Keybinds implements ranch.KeyBinder. CtrlCExit is enabled in main; this app
 // also binds q, Q, and Esc so the documented keys quit.
 func (app *App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
@@ -114,7 +121,7 @@ func (app *App) Render() ranch.Element {
 					Width:      cardWidth,
 					Height:     3,
 					Padding:    ranch.StylePadding{Left: 1, Right: 1},
-					Background: ranch.ColorHex("#1E232C"),
+					Background: cardBackground,
 				},
 				Children: []ranch.Element{
 					ranch.Box{
