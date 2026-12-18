@@ -59,7 +59,7 @@ ranch.ScrollView{
     there is no page past it. Ticks are grouped in fixed blocks of
     `height - 2` pages, so the window slides only when the active page crosses
     a block and a clicked tick stays on its row. The rail reads as a timeline
-    of pages rather than a proportion.
+    of pages.
 - `ScrollBarColor` colors the thumb; the default reverses it. `ScrollBarTrackColor`
   colors the track; the default dims it. For `ScrollBarRail`, `ScrollBarColor`
   colors the active tick and `ScrollBarTrackColor` colors idle ticks and the

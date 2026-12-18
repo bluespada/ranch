@@ -1,6 +1,6 @@
 # Custom elements
 
-A custom element is any value implementing `ranch.Element`. Elements are values copied on every frame, so keep mutable data in component state and return a fresh tree from `Render`. The types live in `pkg/element` and are re-exported by the root `ranch` package.
+A custom element is any value implementing `ranch.Element`. Elements are built from component state; a drawn frame builds a fresh tree unless a scope or Builder reuses cached nodes. Keep mutable data in component state and return a fresh tree from `Render`. The types live in `pkg/element` and are re-exported by the root `ranch` package.
 
 ## Element
 
@@ -85,6 +85,14 @@ Node helpers walk the tree:
 - `Node.BlocksInput()` reports whether the element is an input blocker, and `Node.InputBlockedAt(p)` reports whether a blocking element painted above `p` absorbs input there.
 
 `Clickable` and `Selectable` are closed to the `element` package. `Resizable` is open: a custom element implements `ResizeHandle() (func(ranch.Size), ranch.ResizeEdges)` and paints the cells it wants draggable, since a drag only starts on its ink. `Box` and `Table` already implement it.
+
+## Scopes and retained painting
+
+A custom element inside a clean scope skips its scope build callback, and the scope returns its cached size. A drawn frame still paints the cached tree, while the scope's cached cells are copied into the back buffer for damage repair so hit testing sees the geometry recorded by the frame that painted it. A skipped frame runs no `Measure` or `Paint`. `Painter.RestoreNode` adopts a cached node into a later frame's node tree without running `Paint` again.
+
+Elements with side effects must survive skipped paints. The runtime retains image usage through the cached scope's cells, keeps `Animate` and motion registrations active from cached effect metadata, and repaints a scope when its recorded field, versioned field, or store version changes. An element whose output depends on a value outside hooks should call `Scope.MarkDirty` after changing it. See [Runtime best practices](runtime.md#best-practices).
+
+Painter child storage comes from a per-painter arena. `Painter.ResetPainters` reuses that storage for the next paint, so do not keep a `*Painter` or cached node that points into the arena across the reset. `Painter.ClipRect` reports the clip in frame coordinates, which a scope uses to bound its retained cells to what was actually painted.
 
 `InputBlocker` is open: a custom element implements `BlocksInput() bool` and returns true to shield elements painted before it across its layout rect. Click, selection, resize, scrollbar, scroll, and keyboard focus hit testing stop at the blocker. The navigator's modal layer uses it so a modal blocks the page behind it. See [Routing](routing.md#modal-input-blocking).
 

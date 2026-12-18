@@ -1,6 +1,6 @@
 # Documentation
 
-- [Runtime and options](runtime.md) covers screen modes, lifecycle, the frame loop, scrolling, and runtime methods.
+- [Runtime and options](runtime.md) covers the sheep engine frame pipeline, screen modes, lifecycle, frame skipping, best practices, scrolling, and runtime methods.
 - [State and stores](state.md) covers component state, keyed stores, mutation queues, and wake scheduling.
 - [Motion](motion.md) covers animated values, transitions, and the engine frame scheduler.
 - [Routing](routing.md) covers page and modal stacks, route results, payloads, and the `Page` builder.

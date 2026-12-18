@@ -7,7 +7,7 @@ ranch keeps a route stack on every running `Runtime`. The tree returned by the r
 - `NavPushAndRemove(content, payload)` opens a page and removes every route below it.
 - `NavClose(data)` closes the top modal or page and returns `data` to its opener.
 
-`content` may be a `Component`, an `Element`, or a `func() ranch.Element`, matching what `Runtime.Render` accepts. A `Component` is the usual choice for a page: it keeps its own state and lifecycle, like a Flutter page widget.
+`content` may be a `Component`, an `Element`, or a `func() ranch.Element`, matching what `Runtime.Render` accepts. A `Component` is the usual choice for a page because it keeps its own state and lifecycle while the route stays mounted.
 
 The stack is process-wide like `ranch.Quit`: the functions act on the runtime whose `Render` loop is running. Calling them while no loop runs returns `ErrNoNavigator`.
 
@@ -92,7 +92,7 @@ go func() {
 }()
 ```
 
-This is the flow for replacing a stack after sign-in or finishing a wizard, while each removed opener can tell that its route was dismissed rather than closed with data.
+Use this after sign-in or when finishing a wizard to replace the stack. Each removed opener receives `ErrRouteRemoved` from its call.
 
 ## Route content and payload
 

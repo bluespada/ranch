@@ -52,7 +52,7 @@ wrap options the behaviour is unchanged: text wraps words to the width.
 ## Wrapping
 
 `Text` wraps words to the width of its rect. A word wider than the width is
-split across lines rather than overflowing. A line break drops the spaces it
+split across lines before overflowing. A line break drops the spaces it
 replaces, so a wrapped line has no trailing space. Any run of spaces or other
 whitespace collapses into one separator. This matters when you try to align
 columns with space padding. Use `Box` padding or `Table` for columns instead.

@@ -20,7 +20,7 @@ the same value as `style.Color` from `pkg/style`.
   in a theme leaves the cell in the terminal's own color instead of painting it
   black.
 - `style.ANSI(index)` returns one of the 16 basic colors by index. It is
-  available from `pkg/style` rather than re-exported by `ranch`.
+  available from `pkg/style`; `ranch` does not re-export it.
 
 The renderer emits the 16 basic colors as `30` to `37` and `90` to `97` for the
 foreground and `40` to `47` and `100` to `107` for the background. A
