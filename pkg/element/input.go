@@ -146,9 +146,8 @@ func (i Input) paintPlaceholder(p *Painter, size Size) {
 	if !i.Focused {
 		return
 	}
-	for _, r := range i.Placeholder {
-		p.Set(offset, 0, r, i.cursorStyle(base))
-		return
+	if r, marks, ok := runeAtCell(i.Placeholder, 0); ok {
+		p.SetCluster(offset, 0, r, marks, i.cursorStyle(base))
 	}
 }
 
@@ -227,8 +226,8 @@ func (i Input) paintMultiLine(p *Painter, size Size, lines, originals []string, 
 
 func (i Input) paintCursorAt(p *Painter, offset, row int, view inputLineView, base style.Style) {
 	x := offset + view.cursorCol
-	if r, ok := runeAtCell(view.text, view.cursorCol); ok {
-		p.Set(x, row, r, i.cursorStyle(base))
+	if r, marks, ok := runeAtCell(view.text, view.cursorCol); ok {
+		p.SetCluster(x, row, r, marks, i.cursorStyle(base))
 		return
 	}
 	p.Set(x, row, ' ', i.cursorStyle(base))
@@ -249,18 +248,17 @@ func inputLineWindow(line string, cursor, width int, reserve bool) inputLineView
 	runes := []rune(line)
 	n := len(runes)
 	cursor = min(max(cursor, 0), n)
-	starts := make([]int, n+1)
-	for idx, r := range runes {
-		starts[idx+1] = starts[idx] + RuneWidth(r)
-	}
-	lineWidth := starts[n]
+	clusters := newClusterLine(line)
+	count := clusters.count()
+	cur := clusters.cursorBoundary(cursor)
+	lineWidth := clusters.cols[count]
 	cursorAtEnd := cursor == n
 	slot := 0
 	if reserve && cursorAtEnd {
 		slot = 1
 	}
 	if lineWidth+slot <= width {
-		return inputLineView{text: line, cursorCol: starts[cursor]}
+		return inputLineView{text: line, cursorCol: clusters.cols[cur]}
 	}
 	if width <= 0 {
 		return inputLineView{}
@@ -270,14 +268,14 @@ func inputLineWindow(line string, cursor, width int, reserve bool) inputLineView
 
 	prefixEnd := func(budget int) int {
 		b := 0
-		for b < n && starts[b+1] <= budget {
+		for b < count && clusters.cols[b+1] <= budget {
 			b++
 		}
 		return b
 	}
 	suffixStart := func(budget int) int {
-		a := n
-		for a > 0 && lineWidth-starts[a-1] <= budget {
+		a := count
+		for a > 0 && lineWidth-clusters.cols[a-1] <= budget {
 			a--
 		}
 		return a
@@ -289,89 +287,137 @@ func inputLineWindow(line string, cursor, width int, reserve bool) inputLineView
 			a := suffixStart(budget)
 			if a > 0 {
 				return inputLineView{
-					text:      ellipsis + string(runes[a:]),
-					cursorCol: ellipsisWidth + lineWidth - starts[a],
+					text:      ellipsis + string(runes[clusters.bounds[a]:]),
+					cursorCol: ellipsisWidth + lineWidth - clusters.cols[a],
 				}
 			}
 			return inputLineView{text: line, cursorCol: lineWidth}
 		}
 		budget = max(width-slot, 0)
 		a := suffixStart(budget)
-		return inputLineView{text: string(runes[a:]), cursorCol: lineWidth - starts[a]}
+		return inputLineView{text: string(runes[clusters.bounds[a]:]), cursorCol: lineWidth - clusters.cols[a]}
 	}
 
 	budget := width - ellipsisWidth
 	if budget > 0 {
 		b := prefixEnd(budget)
-		if b > cursor {
+		if clusters.bounds[b] > cursor {
 			return inputLineView{
-				text:      string(runes[:b]) + ellipsis,
-				cursorCol: starts[cursor],
+				text:      string(runes[:clusters.bounds[b]]) + ellipsis,
+				cursorCol: clusters.cols[cur],
 			}
 		}
 		a := suffixStart(budget)
-		if a <= cursor {
+		if clusters.bounds[a] <= cursor {
 			return inputLineView{
-				text:      ellipsis + string(runes[a:]),
-				cursorCol: ellipsisWidth + starts[cursor] - starts[a],
+				text:      ellipsis + string(runes[clusters.bounds[a]:]),
+				cursorCol: ellipsisWidth + clusters.cols[cur] - clusters.cols[a],
 			}
 		}
 	}
 
 	budget = width - 2*ellipsisWidth
 	if budget > 0 {
-		target := starts[cursor] - budget/2
+		target := clusters.cols[cur] - budget/2
 		a := 0
-		for a < cursor && starts[a+1] <= target {
+		for a < count && clusters.bounds[a] < cursor && clusters.cols[a+1] <= target {
 			a++
 		}
 		b := a
-		for b < n && starts[b+1]-starts[a] <= budget {
+		for b < count && clusters.cols[b+1]-clusters.cols[a] <= budget {
 			b++
 		}
-		if b <= cursor {
-			a = cursor
-			b = cursor + 1
-			for a > 0 && starts[b]-starts[a-1] <= budget {
+		if clusters.bounds[b] <= cursor {
+			a = clusters.floorBoundary(cursor)
+			b = min(a+1, count)
+			for a > 0 && clusters.cols[b]-clusters.cols[a-1] <= budget {
 				a--
 			}
-			for b < n && starts[b+1]-starts[a] <= budget {
+			for b < count && clusters.cols[b+1]-clusters.cols[a] <= budget {
 				b++
 			}
 		}
-		if a <= cursor && cursor < b && starts[b]-starts[a] <= budget {
+		if clusters.bounds[a] <= cursor && cursor < clusters.bounds[b] && clusters.cols[b]-clusters.cols[a] <= budget {
 			var visible strings.Builder
 			col := 0
 			if a > 0 {
 				visible.WriteString(ellipsis)
 				col += ellipsisWidth
 			}
-			col += starts[cursor] - starts[a]
-			visible.WriteString(string(runes[a:b]))
-			if b < n {
+			col += clusters.cols[cur] - clusters.cols[a]
+			visible.WriteString(string(runes[clusters.bounds[a]:clusters.bounds[b]]))
+			if b < count {
 				visible.WriteString(ellipsis)
 			}
 			return inputLineView{text: visible.String(), cursorCol: col}
 		}
 	}
 
-	a, b := inputVisibleSpan(starts, cursor, width)
-	return inputLineView{text: string(runes[a:b]), cursorCol: starts[cursor] - starts[a]}
+	a, b := inputVisibleSpan(clusters, cursor, width)
+	return inputLineView{
+		text:      string(runes[clusters.bounds[a]:clusters.bounds[b]]),
+		cursorCol: clusters.cols[cur] - clusters.cols[a],
+	}
 }
 
-// inputVisibleSpan reports the widest rune range around cursor that fits in
+// clusterLine maps rune offsets to cell columns at grapheme cluster boundaries.
+type clusterLine struct {
+	bounds []int
+	cols   []int
+}
+
+func newClusterLine(line string) clusterLine {
+	clusters := clusterLine{
+		bounds: make([]int, 1, len(line)+1),
+		cols:   make([]int, 1, len(line)+1),
+	}
+	runeIdx, col := 0, 0
+	for i := 0; i < len(line); {
+		cluster, rest, w := nextCluster(line[i:])
+		i = len(line) - len(rest)
+		runeIdx += utf8.RuneCountInString(cluster)
+		col += w
+		clusters.bounds = append(clusters.bounds, runeIdx)
+		clusters.cols = append(clusters.cols, col)
+	}
+	return clusters
+}
+
+func (c clusterLine) count() int {
+	return len(c.bounds) - 1
+}
+
+// cursorBoundary returns the first boundary at or after rune offset cursor.
+func (c clusterLine) cursorBoundary(cursor int) int {
+	b := 0
+	for b < c.count() && c.bounds[b] < cursor {
+		b++
+	}
+	return b
+}
+
+// floorBoundary returns the last boundary at or before rune offset cursor.
+func (c clusterLine) floorBoundary(cursor int) int {
+	b := c.cursorBoundary(cursor)
+	if c.bounds[b] > cursor {
+		b--
+	}
+	return b
+}
+
+// inputVisibleSpan reports the widest cluster range around cursor that fits in
 // width cells.
-func inputVisibleSpan(starts []int, cursor, width int) (int, int) {
-	n := len(starts) - 1
-	a := min(max(cursor, 0), n)
-	b := min(a+1, n)
+func inputVisibleSpan(clusters clusterLine, cursor, width int) (int, int) {
+	count := clusters.count()
+	a := clusters.floorBoundary(cursor)
+	b := min(a+1, count)
 	for {
 		grew := false
-		if a > 0 && starts[b]-starts[a-1] <= width {
+		if a > 0 && clusters.cols[b]-clusters.cols[a-1] <= width {
 			a--
 			grew = true
 		}
-		if b < n && starts[b+1]-starts[a] <= width {
+		if b < count && clusters.cols[b+1]-clusters.cols[a] <= width {
 			b++
 			grew = true
 		}
@@ -396,23 +442,26 @@ func clipInputLine(line string, width int) string {
 	return truncateWidth(line, width-3) + "..."
 }
 
-// runeAtCell reports the rune that starts at cell x in s.
-func runeAtCell(s string, target int) (rune, bool) {
+// runeAtCell reports the base rune and marks of the cluster that starts at cell
+// target in s.
+func runeAtCell(s string, target int) (rune, string, bool) {
 	x := 0
-	for _, r := range s {
-		width := RuneWidth(r)
+	for i := 0; i < len(s); {
+		cluster, rest, width := nextCluster(s[i:])
+		i = len(s) - len(rest)
 		if width == 0 {
 			continue
 		}
 		if x == target {
-			return r, true
+			r, size := utf8.DecodeRuneInString(cluster)
+			return r, cluster[size:], true
 		}
 		if x+width > target {
-			return 0, false
+			return 0, "", false
 		}
 		x += width
 	}
-	return 0, false
+	return 0, "", false
 }
 
 // displayLines reports the displayed text of each logical line. ObscureText

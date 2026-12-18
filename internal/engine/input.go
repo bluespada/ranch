@@ -73,24 +73,29 @@ func quitKey(key pkginput.Key, ctrlC bool) bool {
 
 // readEvents forwards parsed input events to the loop until the reader is closed.
 // Cursor position reports go to reports, which is how the engine learns the row an
-// inline block starts on. A loop that cannot keep up drops events instead of
-// blocking the parser.
-func readEvents(reader *xinput.Reader, events chan<- pkginput.Event, reports chan<- int) {
+// inline block starts on. Event delivery waits for the loop instead of dropping
+// keys when the channel is full.
+func readEvents(reader *xinput.Reader, events chan<- pkginput.Event, reports chan int) {
 	readEventsWithColors(reader, events, reports, nil)
 }
 
 // readEventsWithColors forwards events like readEvents and also parses the
 // terminal's selection highlight color reports when colors is not nil.
-func readEventsWithColors(reader *xinput.Reader, events chan<- pkginput.Event, reports chan<- int, colors chan<- selectionColorReport) {
+func readEventsWithColors(reader *xinput.Reader, events chan<- pkginput.Event, reports chan int, colors chan<- selectionColorReport) {
+	readEventsWithSignals(reader, events, reports, colors, nil)
+}
+
+// readEventsWithSignals forwards events until the reader is closed or stop is
+// closed. Reports and colors of a read batch are posted before its events, so a
+// full event channel cannot delay a cursor row the inline placement waits for.
+func readEventsWithSignals(reader *xinput.Reader, events chan<- pkginput.Event, reports chan int, colors chan<- selectionColorReport, stop <-chan struct{}) {
 	defer close(events)
 	for {
 		parsed, err := reader.ReadEvents()
+		var translated []pkginput.Event
 		for _, event := range parsed {
 			if position, ok := event.(xinput.CursorPositionEvent); ok {
-				select {
-				case reports <- position.Y:
-				default:
-				}
+				postRow(reports, position.Y)
 				continue
 			}
 			if unknown, ok := event.(xinput.UnknownEvent); ok {
@@ -104,18 +109,38 @@ func readEventsWithColors(reader *xinput.Reader, events chan<- pkginput.Event, r
 					continue
 				}
 			}
-			translated, ok := input.Translate(event)
-			if !ok {
-				continue
+			if event, ok := input.Translate(event); ok {
+				translated = append(translated, event)
 			}
+		}
+		for _, event := range translated {
 			select {
-			case events <- translated:
-			default:
+			case events <- event:
+			case <-stop:
+				return
 			}
 		}
 		if err != nil {
 			return
 		}
+	}
+}
+
+// postRow records the latest cursor row without blocking the reader. A queued
+// stale row is replaced, because only the newest report says where the cursor is.
+func postRow(reports chan int, row int) {
+	select {
+	case reports <- row:
+		return
+	default:
+	}
+	select {
+	case <-reports:
+	default:
+	}
+	select {
+	case reports <- row:
+	default:
 	}
 }
 
@@ -234,6 +259,42 @@ func (e *Engine) placeInline() error {
 	row, err := e.askCursorRow(cursorReportTimeout)
 	e.blockTop = row
 	return err
+}
+
+// placeInlineWaiting is placeInline for the loop start. It dispatches input
+// events while waiting, so a full event channel cannot keep the reader from the
+// cursor row the terminal reports.
+func (e *Engine) placeInlineWaiting(events <-chan pkginput.Event, hooks Hooks) error {
+	if _, err := e.term.Writer().WriteString(cursorReport); err != nil {
+		e.blockTop = -1
+		return err
+	}
+	if err := e.term.Flush(); err != nil {
+		e.blockTop = -1
+		return err
+	}
+	timer := time.NewTimer(cursorReportTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case row := <-e.reports:
+			e.blockTop = row
+			return nil
+		case event, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			if e.dispatch(event, hooks) {
+				e.state.RequestQuit()
+				e.blockTop = -1
+				return nil
+			}
+		case <-timer.C:
+			e.blockTop = -1
+			return nil
+		}
+	}
 }
 
 // askCursorRow asks the terminal where the cursor is and reports the row it answers
@@ -391,6 +452,25 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 		}
 	}
 	return false
+}
+
+// dispatchQueued handles first and every event already waiting in events, so a
+// key burst costs one frame. It reports whether a key asked the loop to quit and
+// whether events closed.
+func (e *Engine) dispatchQueued(events <-chan pkginput.Event, first pkginput.Event, hooks Hooks) (quit, closed bool) {
+	quit = e.dispatch(first, hooks)
+	for !quit {
+		select {
+		case next, ok := <-events:
+			if !ok {
+				return false, true
+			}
+			quit = e.dispatch(next, hooks)
+		default:
+			return false, false
+		}
+	}
+	return quit, false
 }
 
 // setSelection replaces the pointer selection and marks the frame view changed only

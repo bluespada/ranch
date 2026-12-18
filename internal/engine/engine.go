@@ -28,6 +28,10 @@ const DefaultMaxFPS = 30
 // maxFPS bounds a frame rate that would only burn CPU.
 const maxFPS = 240
 
+// eventBuffer holds one input read batch between the reader and the loop, so a
+// burst parsed in a single read is queued without waiting for a draw.
+const eventBuffer = 256
+
 // quitKeys and control sequences the engine sends directly.
 const (
 	// eraseBelow clears from the cursor to the end of the screen.
@@ -296,6 +300,9 @@ type Engine struct {
 	// readerDone closes when the input reader goroutine exits, so stop can wait
 	// for it before closing the reader it is using.
 	readerDone chan struct{}
+	// readerStop is closed to release a reader goroutine waiting to hand an event
+	// to a loop that has stopped reading.
+	readerStop chan struct{}
 	// wakeBound reports that the application bound its state. The loop keeps it
 	// for compatibility; idle frames are now driven only by explicit wakes.
 	wakeBound atomic.Bool
@@ -424,17 +431,19 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 	}
 
 	interval := frameInterval(e.config.MaxFPS)
-	events := make(chan pkginput.Event, 64)
+	events := make(chan pkginput.Event, eventBuffer)
 	if e.reader != nil {
 		done := make(chan struct{})
+		stop := make(chan struct{})
 		e.readerDone = done
+		e.readerStop = stop
 		go func() {
 			defer close(done)
-			readEventsWithColors(e.reader, events, e.reports, e.colors)
+			readEventsWithSignals(e.reader, events, e.reports, e.colors, stop)
 		}()
 	}
 	if e.state.Mode() == screen.Inline && e.output {
-		if err := e.placeInline(); err != nil {
+		if err := e.placeInlineWaiting(events, hooks); err != nil {
 			return err
 		}
 	}
@@ -543,7 +552,11 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 				events = nil
 				continue
 			}
-			if e.dispatch(event, hooks) {
+			quit, closed := e.dispatchQueued(events, event, hooks)
+			if closed {
+				events = nil
+			}
+			if quit {
 				e.state.RequestQuit()
 			}
 			dirty = true
@@ -645,6 +658,7 @@ func (e *Engine) start() error {
 	// cursor, which Run asks for before the first frame.
 	e.blockTop = -1
 	e.readerDone = nil
+	e.readerStop = nil
 	e.pendingScroll.Store(0)
 	e.selectionText.Store(nil)
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
@@ -718,6 +732,10 @@ const readerStopTimeout = 250 * time.Millisecond
 func (e *Engine) stopReader() {
 	if e.reader == nil {
 		return
+	}
+	if e.readerStop != nil {
+		close(e.readerStop)
+		e.readerStop = nil
 	}
 	done := e.readerDone
 	if done == nil {

@@ -195,6 +195,52 @@ func TestWriterInline(t *testing.T) {
 			t.Fatalf("output = %q, want %q", out.String(), want)
 		}
 	})
+
+	t.Run("should_move_from_the_last_column_after_a_span_fills_the_row", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, true)
+		previous := renderer.NewBuffer(5, 2)
+		next := renderer.NewBuffer(5, 2)
+		next.Prepare(previous, 5, 2)
+		next.SetRun(0, 0, 5, 'a', style.Style{})
+		next.Set(2, 1, 'x', style.Style{})
+		next.FinishFrame(previous)
+
+		err := writer.WriteWindow(previous, next, 0)
+
+		if err != nil {
+			t.Fatalf("WriteWindow() error = %v, want nil", err)
+		}
+		const want = "\raaaaa\r\x1b[1B\x1b[2Cx\x1b[1A\r"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
+	t.Run("should_move_from_the_last_column_when_a_delta_span_fills_the_row", func(t *testing.T) {
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, true)
+		previous := renderer.NewBuffer(5, 2)
+		next := renderer.NewBuffer(5, 2)
+		next.Prepare(previous, 5, 2)
+		next.SetRun(0, 0, 5, 'a', style.Style{})
+		next.Set(2, 1, 'x', style.Style{})
+		next.FinishFrame(previous)
+		delta, ok := next.FrameDelta(previous)
+		if !ok {
+			t.Fatalf("FrameDelta() = false, want a delta")
+		}
+
+		err := writer.WriteDelta(previous, next, delta)
+
+		if err != nil {
+			t.Fatalf("WriteDelta() error = %v, want nil", err)
+		}
+		const want = "\raaaaa\r\x1b[1B\x1b[2Cx\x1b[1A\r"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
 }
 
 // TestWriterCellUpdates pins the promise that a frame is differential at cell

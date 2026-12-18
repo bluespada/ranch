@@ -16,9 +16,9 @@ import (
 
 // Cell is one character cell of a frame.
 //
-// Zero-width marks live in the Buffer instead of the Cell: only rare cells
-// carry them, so keeping them out of every cell halves the size of a frame
-// buffer. Use Buffer.MarksAt to read the marks drawn after a cell.
+// Marks after the base rune live in the Buffer instead of the Cell: only rare
+// cells carry them, so keeping them out of every cell halves the size of a
+// frame buffer. Use Buffer.MarksAt to read the marks drawn after a cell.
 type Cell struct {
 	// Rune is the character drawn in the cell. A continuation cell has no rune
 	// of its own.
@@ -406,8 +406,8 @@ func (b *Buffer) rowDirty(y int) bool {
 	return y >= 0 && y < b.height && b.dirtyRows[y>>6]&(1<<(y&63)) != 0
 }
 
-// Cell returns the cell at x, y, or a blank cell outside the buffer. Zero-width
-// marks are not part of Cell; read them with MarksAt.
+// Cell returns the cell at x, y, or a blank cell outside the buffer. Marks are
+// not part of Cell; read them with MarksAt.
 func (b *Buffer) Cell(x, y int) Cell {
 	if !b.contains(x, y) {
 		return blank
@@ -415,9 +415,9 @@ func (b *Buffer) Cell(x, y int) Cell {
 	return b.cells[y*b.width+x]
 }
 
-// MarksAt reports the zero-width marks drawn immediately after the cell at x, y,
-// such as the combining diacritics a Kitty placeholder uses for its row and
-// column.
+// MarksAt reports the marks drawn immediately after the cell at x, y, such as
+// the combining diacritics a Kitty placeholder uses for its row and column or
+// the rest of an emoji cluster.
 func (b *Buffer) MarksAt(x, y int) string {
 	if !b.contains(x, y) {
 		return ""
@@ -622,23 +622,23 @@ func (b *Buffer) SetRun(x, y int, count int, r rune, st style.Style) {
 	}
 }
 
-// SetCluster writes one cell whose base rune is followed by zero-width marks,
-// such as a Kitty placeholder with its row and column diacritics. The marks
-// occupy no cells of their own.
+// SetCluster writes one cell whose base rune is followed by marks, such as a
+// Kitty placeholder's row and column diacritics or an emoji's variation
+// selector. The cell spans the whole cluster's width.
 func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
 		return
 	}
 	width := 1
-	if r < 0x20 || r >= 0x7F {
-		width = element.RuneWidth(r)
+	if r < 0x20 || r >= 0x7F || marks != "" {
+		width = element.ClusterWidth(r, marks)
 	}
 	if width == 0 || (width == 2 && x+1 >= b.width) {
 		return
 	}
 	index := y*b.width + x
 	if !b.tracked {
-		if width == 1 && !b.cells[index].Wide && b.cells[index].Rune < 0x1100 {
+		if width == 1 && b.cellWidth(index) == 1 {
 			b.cells[index] = Cell{Rune: r, Style: st}
 			if marks != "" || b.markCount != 0 {
 				b.setMark(index, marks)
@@ -658,10 +658,6 @@ func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 		}
 		return
 	}
-	oldMarks := ""
-	if b.markCount != 0 {
-		oldMarks = b.markAt(index)
-	}
 	b.markPainted(index)
 	if width > 1 {
 		b.markPainted(index + 1)
@@ -674,7 +670,7 @@ func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 	if width == 2 {
 		b.cells[index+1] = Cell{Style: st, Wide: true}
 	}
-	if oldMarks != marks {
+	if marks != "" {
 		b.setMark(index, marks)
 	}
 	for i := 0; i < width; i++ {
@@ -808,6 +804,23 @@ func (b *Buffer) contains(x, y int) bool {
 	return x >= 0 && y >= 0 && x < b.width && y < b.height
 }
 
+// cellWidth reports the cell width of the cluster starting at index, or 0 when
+// the cell holds no base rune or is the continuation of a wide cluster.
+func (b *Buffer) cellWidth(index int) int {
+	cell := b.cells[index]
+	if cell.Wide || cell.Rune == 0 {
+		return 0
+	}
+	marks := ""
+	if b.markCount != 0 {
+		marks = b.markAt(index)
+	}
+	if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
+		return 1
+	}
+	return element.ClusterWidth(cell.Rune, marks)
+}
+
 // resetCell blanks x, y and the other half of a wide rune it belongs to, so an
 // overwritten wide rune never leaves a stray cell behind.
 func (b *Buffer) resetCell(x, y int) {
@@ -827,7 +840,7 @@ func (b *Buffer) resetCell(x, y int) {
 		}
 		b.markChanged(previous)
 	}
-	if cell.Rune >= 0x1100 && element.RuneWidth(cell.Rune) == 2 && b.contains(x+1, y) {
+	if b.cellWidth(index) == 2 && b.contains(x+1, y) {
 		next := index + 1
 		b.cells[next] = blank
 		if b.markCount != 0 {

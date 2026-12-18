@@ -383,8 +383,9 @@ func RGB(r, g, b uint8) Color {
 	return style.RGB(r, g, b)
 }
 
-// StringWidth reports how many terminal cells s occupies when drawn. A wide
-// rune counts as two cells, which counting runes does not.
+// StringWidth reports how many terminal cells s occupies when drawn. A grapheme
+// cluster counts by its own width, so a wide rune, a ZWJ emoji sequence, or an
+// emoji modifier adds only the cells its cluster spans.
 func StringWidth(s string) int {
 	return element.StringWidth(s)
 }

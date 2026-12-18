@@ -2,6 +2,7 @@ package element
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bluespada/ranch/pkg/style"
 )
@@ -85,7 +86,8 @@ func markOverflow(line string, width int, overflow TextOverflow) (string, bool) 
 	}
 }
 
-// truncateWidth returns the longest prefix of s no wider than width cells.
+// truncateWidth returns the longest prefix of s no wider than width cells,
+// keeping grapheme clusters whole.
 func truncateWidth(s string, width int) string {
 	if width <= 0 {
 		return ""
@@ -94,17 +96,23 @@ func truncateWidth(s string, width int) string {
 		return s
 	}
 	used := 0
-	for i, r := range s {
-		rw := RuneWidth(r)
-		if rw == 0 {
+	end := 0
+	for i := 0; i < len(s); {
+		_, rest, w := nextCluster(s[i:])
+		next := len(s) - len(rest)
+		if w == 0 {
+			end = next
+			i = next
 			continue
 		}
-		if used+rw > width {
-			return s[:i]
+		if used+w > width {
+			return s[:end]
 		}
-		used += rw
+		used += w
+		end = next
+		i = next
 	}
-	return s
+	return s[:end]
 }
 
 // paintFade draws a line and dims its trailing cells to suggest a fade.
@@ -113,16 +121,18 @@ func paintFade(p *Painter, x, y int, line string, st style.Style) {
 	fadeCells := min(4, max(total/2, 1))
 	threshold := total - fadeCells
 	used := 0
-	for _, r := range line {
-		rw := RuneWidth(r)
-		if rw == 0 {
+	for i := 0; i < len(line); {
+		cluster, rest, w := nextCluster(line[i:])
+		i = len(line) - len(rest)
+		if w == 0 {
 			continue
 		}
 		cellStyle := st
 		if used >= threshold {
 			cellStyle.Attrs |= style.Dim
 		}
-		p.Set(x+used, y, r, cellStyle)
-		used += rw
+		base, size := utf8.DecodeRuneInString(cluster)
+		p.SetCluster(x+used, y, base, cluster[size:], cellStyle)
+		used += w
 	}
 }

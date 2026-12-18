@@ -28,8 +28,11 @@ type Writer struct {
 	link   string
 	row    int
 	col    int
-	frame  []byte
-	sgr    map[sgrKey]string
+	// wrapped reports that the last write filled the row, so the terminal holds
+	// its cursor on the last column with a pending wrap.
+	wrapped bool
+	frame   []byte
+	sgr     map[sgrKey]string
 }
 
 // sgrKey identifies a style transition cached by the writer.
@@ -182,20 +185,33 @@ func (w *Writer) writeDeltaSpan(previous, next *Buffer, span Span, prevExtents [
 		if cell.Wide {
 			continue
 		}
-		w.writeCell(cell, next.MarksAt(span.X+i, span.Y))
-		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
+		marks := next.MarksAt(span.X+i, span.Y)
+		w.writeCell(cell, marks)
+		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
-			col += element.RuneWidth(cell.Rune)
+			col += element.ClusterWidth(cell.Rune, marks)
 		}
 	}
-	w.col = col
+	w.finishSpan(col, next.width)
 	if erase {
 		w.resetLinkIfNeeded()
 		w.resetStyleIfNeeded()
 		w.frame = append(w.frame, eraseLine...)
 	}
 	return nil
+}
+
+// finishSpan records the cursor column after a span wrote col cells into a row
+// width wide. A terminal keeps a full row's cursor on the last column with a
+// pending wrap instead of moving past the edge, so relative moves start there.
+func (w *Writer) finishSpan(col, width int) {
+	if width <= 0 {
+		w.col, w.wrapped = 0, false
+		return
+	}
+	w.col = min(col, width-1)
+	w.wrapped = col >= width
 }
 
 // trimDeltaSpan drops the blank tail of a damaged span. The previous extent comes
@@ -374,6 +390,7 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 	w.frame = appendPosition(w.frame, max(park, 0))
 	w.row = max(park, 0)
 	w.col = 0
+	w.wrapped = false
 	return w.flush()
 }
 
@@ -411,6 +428,7 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 		w.row = 0
 		w.col = 0
 	}
+	w.wrapped = false
 	return w.endFrame()
 }
 
@@ -426,14 +444,15 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 		if cell.Wide {
 			continue
 		}
-		w.writeCell(cell, next.MarksAt(span.X+i, span.Y))
-		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
+		marks := next.MarksAt(span.X+i, span.Y)
+		w.writeCell(cell, marks)
+		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
-			col += element.RuneWidth(cell.Rune)
+			col += element.ClusterWidth(cell.Rune, marks)
 		}
 	}
-	w.col = col
+	w.finishSpan(col, next.width)
 	if erase {
 		w.resetLinkIfNeeded()
 		w.resetStyleIfNeeded()
@@ -455,6 +474,10 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 func (w *Writer) move(row, x int) error {
 	var bestBuf [48]byte
 	best := bestBuf[:0]
+	if w.wrapped {
+		best = append(best, '\r')
+		w.col = 0
+	}
 	if !w.inline {
 		var cup [32]byte
 		cupSequence := appendPositionColumn(cup[:0], row, x)
@@ -475,6 +498,7 @@ func (w *Writer) move(row, x int) error {
 	w.frame = append(w.frame, best...)
 	w.row = row
 	w.col = x
+	w.wrapped = false
 	return nil
 }
 
@@ -634,6 +658,7 @@ func (w *Writer) returnToFirstRow() error {
 	w.frame = append(w.frame, sequence...)
 	w.row = 0
 	w.col = 0
+	w.wrapped = false
 	return nil
 }
 
@@ -643,6 +668,7 @@ func (w *Writer) returnToFirstRow() error {
 func (w *Writer) startFrame() {
 	w.row = -1
 	w.col = -1
+	w.wrapped = false
 	w.style = style.Style{}
 	w.link = ""
 	w.frame = w.frame[:0]

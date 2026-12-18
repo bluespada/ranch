@@ -374,17 +374,18 @@ func (p *Painter) Set(x, y int, r rune, st style.Style) {
 	p.setWidth(x, y, r, runeWidth(r), st)
 }
 
-// SetCluster writes one cell whose base rune is followed by zero-width marks,
-// such as the combining diacritics a Kitty placeholder cell carries. A frame
-// that cannot hold marks falls back to the base rune.
+// SetCluster writes one cell whose base rune is followed by marks, such as a
+// Kitty placeholder's diacritics or an emoji's variation selector. The cell
+// spans the cluster width; a frame that cannot hold marks falls back to the
+// base rune.
 func (p *Painter) SetCluster(x, y int, r rune, marks string, st style.Style) {
 	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
 		return
 	}
-	p.setCluster(x, y, r, marks, runeWidth(r), st)
+	p.setCluster(x, y, r, marks, ClusterWidth(r, marks), st)
 }
 
-// clusterFrame is a Frame that can hold zero-width marks after a base rune.
+// clusterFrame is a Frame that can hold marks after a base rune.
 type clusterFrame interface {
 	SetCluster(x, y int, r rune, marks string, st style.Style)
 }
@@ -425,9 +426,10 @@ func (p *Painter) setCluster(x, y int, r rune, marks string, width int, st style
 	p.addInk(absX, absY, min(max(width, 1), p.rect.Width-x))
 }
 
-// Text writes s starting at x, y and advances by the display width of each rune.
-// Zero-width marks that follow a base rune stay attached to its cell. A wide
-// rune that does not fit before the right edge is dropped whole.
+// Text writes s starting at x, y and advances by the display width of each
+// grapheme cluster. Marks that attach to a base rune stay on its cell, so a ZWJ
+// sequence or an emoji modifier draws as one cluster. A wide cluster that does
+// not fit before the right edge is dropped whole.
 func (p *Painter) Text(x, y int, s string, st style.Style) {
 	if y < 0 || y >= p.rect.Height || x >= p.rect.Width {
 		return
@@ -451,11 +453,8 @@ func (p *Painter) Text(x, y int, s string, st style.Style) {
 	}
 	for i := 0; i < len(s); {
 		c := s[i]
-		if c < utf8.RuneSelf {
+		if c >= 0x20 && c < 0x7F {
 			i++
-			if c < 0x20 || c == 0x7F {
-				continue
-			}
 			flush()
 			if x >= 0 && x+1 <= p.rect.Width {
 				baseX, baseWidth, base, marks, hasBase = x, 1, rune(c), "", true
@@ -463,18 +462,22 @@ func (p *Painter) Text(x, y int, s string, st style.Style) {
 			x++
 			continue
 		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		i += size
-		width := runeWidth(r)
+		if c < utf8.RuneSelf {
+			i++
+			continue
+		}
+		cluster, rest, width := nextCluster(s[i:])
+		i = len(s) - len(rest)
 		if width == 0 {
 			if hasBase {
-				marks += string(r)
+				marks += cluster
 			}
 			continue
 		}
 		flush()
+		r, size := utf8.DecodeRuneInString(cluster)
 		if x >= 0 && x+width <= p.rect.Width {
-			baseX, baseWidth, base, marks, hasBase = x, width, r, "", true
+			baseX, baseWidth, base, marks, hasBase = x, width, r, cluster[size:], true
 		}
 		x += width
 	}

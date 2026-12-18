@@ -113,6 +113,29 @@ func TestCellDifferential(t *testing.T) {
 		}
 	})
 
+	t.Run("should_keep_the_next_row_aligned_after_a_span_reaches_the_last_column", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 6, 2)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+		first := func(Frame) element.Element { return column("aaaaaa", "bbbbbb") }
+		second := func(Frame) element.Element { return column("aaaaa!", "bXbbbb") }
+
+		firstErr := engine.draw(first)
+		engine.term.Flush()
+		before := out.String()
+		secondErr := engine.draw(second)
+		engine.term.Flush()
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		delta := out.String()[len(before):]
+		const want = "\r\x1b[5C!\r\x1b[1B\x1b[1CX\x1b[1A\r"
+		if delta != want {
+			t.Fatalf("frame delta = %q, want %q", delta, want)
+		}
+	})
+
 	t.Run("should_write_only_the_changed_cells_when_drawing_on_the_alternate_screen", func(t *testing.T) {
 		var out strings.Builder
 		engine := &Engine{

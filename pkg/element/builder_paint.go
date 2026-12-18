@@ -160,11 +160,11 @@ func appendParagraphInto(lines []string, paragraph string, width int) []string {
 	i := 0
 	for i < len(paragraph) {
 		for i < len(paragraph) {
-			r, size := utf8.DecodeRuneInString(paragraph[i:])
-			if !isWrapSpace(r) {
+			cluster, rest, _ := nextCluster(paragraph[i:])
+			if !isWrapSpaceCluster(cluster) {
 				break
 			}
-			i += size
+			i = len(paragraph) - len(rest)
 		}
 		if i >= len(paragraph) {
 			break
@@ -172,12 +172,12 @@ func appendParagraphInto(lines []string, paragraph string, width int) []string {
 		wordStart := i
 		wordWidth := 0
 		for i < len(paragraph) {
-			r, size := utf8.DecodeRuneInString(paragraph[i:])
-			if isWrapSpace(r) {
+			cluster, rest, w := nextCluster(paragraph[i:])
+			if isWrapSpaceCluster(cluster) {
 				break
 			}
-			wordWidth += RuneWidth(r)
-			i += size
+			wordWidth += w
+			i = len(paragraph) - len(rest)
 		}
 		if lineWidth > 0 && lineWidth+1+wordWidth > width {
 			flush()
@@ -187,23 +187,18 @@ func appendParagraphInto(lines []string, paragraph string, width int) []string {
 			lineWidth++
 		}
 		for j := wordStart; j < i; {
-			r, size := utf8.DecodeRuneInString(paragraph[j:])
-			j += size
-			w := RuneWidth(r)
+			cluster, rest, w := nextCluster(paragraph[j:])
+			j = len(paragraph) - len(rest)
 			if w == 0 {
-				if r >= utf8.RuneSelf {
-					line = utf8.AppendRune(line, r)
+				if first, _ := utf8.DecodeRuneInString(cluster); first >= utf8.RuneSelf {
+					line = append(line, cluster...)
 				}
 				continue
 			}
 			if lineWidth+w > width {
 				flush()
 			}
-			if r < utf8.RuneSelf {
-				line = append(line, byte(r))
-			} else {
-				line = utf8.AppendRune(line, r)
-			}
+			line = append(line, cluster...)
 			lineWidth += w
 		}
 	}
@@ -211,6 +206,13 @@ func appendParagraphInto(lines []string, paragraph string, width int) []string {
 		flush()
 	}
 	return lines
+}
+
+// isWrapSpaceCluster reports whether cluster is one wrap space rune, the
+// separator words break on.
+func isWrapSpaceCluster(cluster string) bool {
+	r, size := utf8.DecodeRuneInString(cluster)
+	return size == len(cluster) && isWrapSpace(r)
 }
 
 func appendParagraphASCIIInto(lines []string, paragraph string, width int) []string {
