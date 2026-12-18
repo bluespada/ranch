@@ -43,8 +43,12 @@ type Buffer struct {
 	tracked bool
 	// painted marks the cells written during the current frame.
 	painted []uint64
-	// dirtyRows, dirtyMin, and dirtyMax describe the rows and column ranges
-	// written with a value that differs from the previous frame.
+	// changed marks cells whose final value differs from the previous frame.
+	// Intermediate writes can set and clear a bit; FinishFrame turns it into
+	// exact per-row ranges.
+	changed []uint64
+	// dirtyRows, dirtyMin, and dirtyMax hold the changed-cell bounds computed
+	// by FinishFrame. Writer consults them, so painting never marks ranges.
 	dirtyRows []uint64
 	dirtyMin  []int
 	dirtyMax  []int
@@ -57,11 +61,27 @@ type Buffer struct {
 	marks      map[int]string
 	denseMarks []string
 	markCount  int
+	// preparePrevious is the buffer Prepare was called for. FinishFrame uses it
+	// to restore cells the current frame did not paint.
+	preparePrevious *Buffer
+	// prevExtents caches the previous frame's row extents for delta erase decisions.
+	prevExtents []int
+	// reuse marks this buffer as a scratch copy whose tracking state is rebuilt by
+	// a tracked buffer's Prepare. It skips clearing the copied grid.
+	reuse bool
 }
 
 // NewBuffer returns a width by height buffer of blank cells.
 func NewBuffer(width, height int) *Buffer {
 	buffer := &Buffer{}
+	buffer.Resize(width, height)
+	return buffer
+}
+
+// NewReuseBuffer returns a scratch buffer for a tracked buffer's Prepare. It is
+// not painted directly; its grid is overwritten by the next Prepare.
+func NewReuseBuffer(width, height int) *Buffer {
+	buffer := &Buffer{reuse: true}
 	buffer.Resize(width, height)
 	return buffer
 }
@@ -79,14 +99,21 @@ func (b *Buffer) Resize(width, height int) {
 	b.extents = make([]int, b.height)
 	b.tracked = false
 	b.painted = nil
+	b.changed = nil
 	b.dirtyRows = nil
 	b.dirtyMin = nil
 	b.dirtyMax = nil
+	b.preparePrevious = nil
+	b.prevExtents = nil
 	b.Clear()
 }
 
 // Clear resets every cell to blank.
 func (b *Buffer) Clear() {
+	if b.reuse {
+		b.resetTracking()
+		return
+	}
 	b.clearCells()
 	b.clearMarks()
 	b.resetTracking()
@@ -108,10 +135,9 @@ func (b *Buffer) clearCells() {
 	}
 }
 
-// Prepare starts a frame: the buffer takes the size a frame needs, copies the
-// previous frame into its cells, and resets the damage it records. Painting then
-// writes only the cells the tree still draws. Cells painted last frame but not
-// this frame are cleared by FinishFrame.
+// Prepare starts a frame: the buffer takes the size a frame needs and starts
+// from previous cells. FinishFrame clears cells left over from the previous
+// frame and computes damage from final cell values.
 func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 	width = max(width, 0)
 	height = max(height, 0)
@@ -121,60 +147,194 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 		b.height = height
 		b.cells = make([]Cell, width*height)
 		b.extents = make([]int, height)
-		for i := range b.extents {
-			b.extents[i] = -1
+	}
+	if previous != nil && previous != b {
+		if b.reuse {
+			b.cells = append(b.cells[:0], previous.cells...)
+			b.extents = append(b.extents[:0], previous.extents...)
+		} else {
+			copy(b.cells, previous.cells)
 		}
 	}
-	if sameSize {
-		copy(b.cells, previous.cells)
+	clearMarksOnly(b)
+	if previous != nil && previous != b {
 		b.copyMarks(previous)
-		if previous.tracked && len(previous.extents) == height {
-			copy(b.extents, previous.extents)
-		} else {
-			for i := range b.extents {
-				b.extents[i] = -1
-			}
-		}
-	} else {
-		b.clearCells()
-		b.clearMarks()
-		for i := range b.extents {
-			b.extents[i] = 0
-		}
+	}
+	for i := range b.extents {
+		b.extents[i] = 0
 	}
 	b.tracked = true
+	b.preparePrevious = previous
+	b.prevExtents = nil
+	if previous != nil && previous != b && sameSize {
+		b.prevExtents = previous.cacheExtents()
+	}
+	if sameSize && previous != nil && previous != b {
+		b.copyPainted(previous)
+	}
 	b.resetTracking()
 }
 
-// FinishFrame clears cells that the previous frame painted and this frame did
-// not. It marks each cleared cell dirty so the writer also erases it from the
-// terminal.
-func (b *Buffer) FinishFrame(previous *Buffer) {
-	if !b.tracked || previous == nil || len(previous.painted) == 0 || len(b.painted) == 0 {
+// copyPainted restores exactly the cells previous painted. Prepare clones them
+// so the back buffer is complete from its first frame onward; painting overwrites
+// the cells the tree draws this frame and the rest stay as they were.
+func (b *Buffer) copyPainted(previous *Buffer) {
+	if len(previous.painted) == 0 {
+		b.copyMarks(previous)
 		return
 	}
-	words := min(len(previous.painted), len(b.painted))
+	words := min((len(b.cells)+63)/64, len(previous.painted))
 	for i := 0; i < words; i++ {
-		stale := previous.painted[i] &^ b.painted[i]
-		for stale != 0 {
-			bit := bits.TrailingZeros64(stale)
-			stale &= stale - 1
-			index := i*64 + bit
+		for painted := previous.painted[i]; painted != 0; painted &= painted - 1 {
+			index := i*64 + bits.TrailingZeros64(painted)
 			if index >= len(b.cells) {
 				continue
 			}
-			if b.cells[index] == blank && (b.markCount == 0 || b.markAt(index) == "") {
+			b.cells[index] = previous.cells[index]
+			if previous.markCount != 0 {
+				b.setMark(index, previous.markAt(index))
+			}
+		}
+	}
+}
+
+func clearMarksOnly(b *Buffer) {
+	b.marks = nil
+	b.denseMarks = nil
+	b.markCount = 0
+}
+
+// FinishFrame removes marks for cells that stopped carrying them and computes
+// exact dirty bounds from final cell values. A cell painted with its previous
+// value clears its changed bit, so an unchanged background plus child text emits
+// nothing.
+func (b *Buffer) FinishFrame(previous *Buffer) {
+	if !b.tracked {
+		return
+	}
+	if previous != nil && previous != b && b.preparePrevious == previous &&
+		len(previous.painted) > 0 && len(b.painted) > 0 {
+		words := min((len(b.cells)+63)/64, len(previous.painted))
+		for i := 0; i < words; i++ {
+			stale := previous.painted[i] &^ b.painted[i]
+			for stale != 0 {
+				bit := bits.TrailingZeros64(stale)
+				stale &= stale - 1
+				index := i*64 + bit
+				if index >= len(b.cells) {
+					continue
+				}
+				b.cells[index] = blank
+				if b.markCount != 0 {
+					b.clearMark(index)
+				}
+				b.markChanged(index)
+				if y := index / b.width; y < len(b.extents) {
+					b.extents[y] = -1
+				}
+			}
+		}
+	}
+	b.computeDirty(previous)
+	b.preparePrevious = nil
+}
+
+// DamageHint returns the rectangle the next paint has to rewrite when the tree
+// is otherwise unchanged. Frame-specific changes such as animations or state
+// updates are not known here, so engine callers verify the hint after painting.
+func (b *Buffer) DamageHint() element.Rect {
+	if !b.tracked || b.width == 0 || b.height == 0 {
+		return element.Rect{}
+	}
+	bottom := b.height - 1
+	for y := bottom; y >= 0; y-- {
+		first, last := b.dirtyMin[y], b.dirtyMax[y]
+		if first < 0 || last < first {
+			continue
+		}
+		return element.Rect{X: first, Y: y, Width: b.width - first, Height: bottom - y + 1}
+	}
+	return element.Rect{X: b.width - 1, Y: bottom, Width: 1, Height: 1}
+}
+
+// FrameDelta reports whether the tracked buffer has a safe incremental delta
+// against previous and returns the damaged cells and their bounds. A size
+// change, an untracked buffer, or damage beyond half the frame falls back to a
+// full repaint.
+func (b *Buffer) FrameDelta(previous *Buffer) (FrameDelta, bool) {
+	if !b.tracked || previous == nil || previous == b || previous.Size() != b.Size() {
+		return FrameDelta{Full: true}, true
+	}
+	extents := b.prevExtents
+	if len(extents) != b.height {
+		extents = previous.cacheExtents()
+	}
+	region := Region{width: b.width, height: b.height, clips: true}
+	for y := 0; y < b.height; y++ {
+		if !b.rowDirty(y) {
+			continue
+		}
+		first, last := b.dirtyMin[y], b.dirtyMax[y]
+		if first < 0 || last < first {
+			continue
+		}
+		if b.cells[y*b.width+first].Wide && first > 0 {
+			first--
+		}
+		if b.cells[y*b.width+last].Wide && last < b.width-1 {
+			last++
+		}
+		region.Add(element.Rect{X: first, Y: y, Width: last - first + 1, Height: 1})
+	}
+	if len(region.rects) == 0 && !region.full {
+		return FrameDelta{}, true
+	}
+	damageCells := region.count(b.width, b.height)
+	if damageCells*2 > 3*b.width*b.height {
+		return FrameDelta{Full: true}, true
+	}
+	delta := FrameDelta{Region: region, PrevExtents: extents, Previous: previous}
+	return delta, true
+}
+
+// FrameDelta describes the cells a writer has to repaint. Full requests a
+// whole-frame repaint; Region limits the changed rectangles, and PrevExtents
+// holds the extent of each row in the previous frame for erase decisions.
+type FrameDelta struct {
+	Region      Region
+	PrevExtents []int
+	Previous    *Buffer
+	Full        bool
+}
+
+func (b *Buffer) computeDirty(previous *Buffer) {
+	b.ensureTracking()
+	clear(b.dirtyRows)
+	for i := range b.dirtyMin {
+		b.dirtyMin[i] = b.width
+		b.dirtyMax[i] = -1
+	}
+	words := (len(b.cells) + 63) / 64
+	limit := min(words, len(b.changed))
+	for i := 0; i < limit; i++ {
+		for changed := b.changed[i]; changed != 0; changed &= changed - 1 {
+			index := i*64 + bits.TrailingZeros64(changed)
+			if index >= len(b.cells) {
 				continue
 			}
-			b.cells[index] = blank
-			if b.markCount != 0 {
-				b.clearMark(index)
+			y, x := index/b.width, index%b.width
+			if y >= len(b.dirtyMin) {
+				break
 			}
-			y := index / b.width
-			if y < len(b.extents) {
-				b.extents[y] = -1
+			if previous != nil && previous != b &&
+				y < previous.height && x < previous.width &&
+				b.cells[index] == previous.cells[y*previous.width+x] &&
+				b.markAt(index) == previous.markAt(y*previous.width+x) {
+				continue
 			}
-			b.markDirtyCell(index%b.width, y)
+			b.dirtyRows[y>>6] |= 1 << (y & 63)
+			b.dirtyMin[y] = min(b.dirtyMin[y], x)
+			b.dirtyMax[y] = max(b.dirtyMax[y], x)
 		}
 	}
 }
@@ -187,6 +347,7 @@ func (b *Buffer) resetTracking() {
 	}
 	b.ensureTracking()
 	clear(b.painted)
+	clear(b.changed)
 	clear(b.dirtyRows)
 	for i := range b.dirtyMin {
 		b.dirtyMin[i] = b.width
@@ -199,6 +360,9 @@ func (b *Buffer) ensureTracking() {
 	if len(b.painted) != cellWords {
 		b.painted = make([]uint64, cellWords)
 	}
+	if len(b.changed) != cellWords {
+		b.changed = make([]uint64, cellWords)
+	}
 	rowWords := (b.height + 63) / 64
 	if len(b.dirtyRows) != rowWords {
 		b.dirtyRows = make([]uint64, rowWords)
@@ -206,16 +370,11 @@ func (b *Buffer) ensureTracking() {
 	if len(b.dirtyMin) != b.height {
 		b.dirtyMin = make([]int, b.height)
 		b.dirtyMax = make([]int, b.height)
-		for i := range b.dirtyMin {
-			b.dirtyMin[i] = b.width
-			b.dirtyMax[i] = -1
-		}
 	}
 }
 
 // markPainted records that the cell at index was written this frame. Even a
-// write of the same value counts, because the cell must not be cleared by
-// FinishFrame.
+// write of the same value counts, so the cell is kept by FinishFrame.
 func (b *Buffer) markPainted(index int) {
 	if !b.tracked {
 		return
@@ -234,30 +393,13 @@ func (b *Buffer) markPaintedRange(index, count int) {
 	}
 }
 
-// markDirty marks a column range on one row as changed.
-func (b *Buffer) markDirty(x, y, count int) {
-	if !b.tracked || y < 0 || y >= b.height {
+// markChanged records a final cell write; the difference from previous is
+// computed by FinishFrame after all intermediate writes are done.
+func (b *Buffer) markChanged(index int) {
+	if !b.tracked {
 		return
 	}
-	if x < 0 {
-		count += x
-		x = 0
-	}
-	if count <= 0 || x >= b.width {
-		return
-	}
-	last := min(x+count-1, b.width-1)
-	b.dirtyRows[y>>6] |= 1 << (y & 63)
-	if x < b.dirtyMin[y] {
-		b.dirtyMin[y] = x
-	}
-	if last > b.dirtyMax[y] {
-		b.dirtyMax[y] = last
-	}
-}
-
-func (b *Buffer) markDirtyCell(x, y int) {
-	b.markDirty(x, y, 1)
+	b.changed[index>>6] |= 1 << (index & 63)
 }
 
 func (b *Buffer) rowDirty(y int) bool {
@@ -472,6 +614,14 @@ func (b *Buffer) Set(x, y int, r rune, st style.Style) {
 	b.SetCluster(x, y, r, "", st)
 }
 
+// SetRun writes count identical cells on one row. It is the batched frame path
+// painters use for text, fills, and horizontal border runs.
+func (b *Buffer) SetRun(x, y int, count int, r rune, st style.Style) {
+	for i := 0; i < count; i++ {
+		b.Set(x+i, y, r, st)
+	}
+}
+
 // SetCluster writes one cell whose base rune is followed by zero-width marks,
 // such as a Kitty placeholder with its row and column diacritics. The marks
 // occupy no cells of their own.
@@ -508,40 +658,13 @@ func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 		}
 		return
 	}
-	old := b.cells[index]
 	oldMarks := ""
 	if b.markCount != 0 {
 		oldMarks = b.markAt(index)
 	}
-	cell := Cell{Rune: r, Style: st}
-	if width == 1 && !old.Wide && (old.Rune < 0x1100 || element.RuneWidth(old.Rune) != 2) {
-		b.markPainted(index)
-		if cell != old || oldMarks != marks {
-			b.markDirtyCell(x, y)
-		}
-		b.cells[index] = cell
-		if oldMarks != marks {
-			b.setMark(index, marks)
-		}
-		b.noteExtent(x, y, cell, marks)
-		return
-	}
-	if b.tracked {
-		b.markPaintedRange(index, width)
-		from, to := x, x+width-1
-		if old.Wide {
-			from--
-		}
-		if old.Rune >= 0x1100 && element.RuneWidth(old.Rune) == 2 {
-			to++
-		}
-		if width == 2 {
-			next := b.cells[index+1]
-			if next.Rune >= 0x1100 && element.RuneWidth(next.Rune) == 2 {
-				to++
-			}
-		}
-		b.markDirty(from, y, to-from+1)
+	b.markPainted(index)
+	if width > 1 {
+		b.markPainted(index + 1)
 	}
 	b.resetCell(x, y)
 	if width == 2 {
@@ -551,27 +674,13 @@ func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 	if width == 2 {
 		b.cells[index+1] = Cell{Style: st, Wide: true}
 	}
-	if marks != "" {
+	if oldMarks != marks {
 		b.setMark(index, marks)
 	}
-	if b.tracked && y < len(b.extents) {
-		b.extents[y] = -1
+	for i := 0; i < width; i++ {
+		b.markChanged(index + i)
 	}
-}
-
-// noteExtent updates the cached row extent after one written cell.
-func (b *Buffer) noteExtent(x, y int, cell Cell, marks string) {
-	if y < 0 || y >= len(b.extents) {
-		return
-	}
-	extent := b.extents[y]
-	if cell != blank || marks != "" {
-		if extent >= 0 && x+1 > extent {
-			b.extents[y] = x + 1
-		}
-		return
-	}
-	if extent >= 0 && x+1 >= extent {
+	if y < len(b.extents) {
 		b.extents[y] = -1
 	}
 }
@@ -583,8 +692,8 @@ func (b *Buffer) Grow(height int) {
 	if height <= b.height {
 		return
 	}
-	oldHeight := b.height
 	oldPainted := b.painted
+	oldChanged := b.changed
 	oldDirtyRows := b.dirtyRows
 	oldDirtyMin := b.dirtyMin
 	oldDirtyMax := b.dirtyMax
@@ -598,9 +707,6 @@ func (b *Buffer) Grow(height int) {
 		extents[i] = -1
 	}
 	copy(extents, b.extents)
-	for i := oldHeight; i < height; i++ {
-		extents[i] = 0
-	}
 	b.height = height
 	b.cells = cells
 	b.extents = extents
@@ -614,13 +720,10 @@ func (b *Buffer) Grow(height int) {
 	}
 	b.ensureTracking()
 	copy(b.painted, oldPainted)
+	copy(b.changed, oldChanged)
 	copy(b.dirtyRows, oldDirtyRows)
 	copy(b.dirtyMin, oldDirtyMin)
 	copy(b.dirtyMax, oldDirtyMax)
-	for i := oldHeight; i < height; i++ {
-		b.dirtyMin[i] = b.width
-		b.dirtyMax[i] = -1
-	}
 }
 
 // Truncate shrinks the buffer height while keeping the rows it already holds. A
@@ -643,6 +746,16 @@ func (b *Buffer) Truncate(height int) {
 		b.extents = extents
 	}
 	b.trimMarks(len(b.cells))
+}
+
+// cacheExtents resolves every row extent once, for writers that print whole
+// rows and would otherwise rescan each one.
+func (b *Buffer) cacheExtents() []int {
+	extents := make([]int, b.height)
+	for y := range extents {
+		extents[y] = b.RowExtent(y)
+	}
+	return extents
 }
 
 // RowExtent reports how many cells of row y carry anything other than a blank.
@@ -706,31 +819,25 @@ func (b *Buffer) resetCell(x, y int) {
 	if b.tracked && y < len(b.extents) {
 		b.extents[y] = -1
 	}
-	if cell.Wide {
-		if b.contains(x-1, y) {
-			b.cells[index-1] = blank
-			if b.markCount != 0 {
-				b.clearMark(index - 1)
-			}
-			b.markDirtyCell(x-1, y)
-		}
-		b.cells[index] = blank
+	if cell.Wide && b.contains(x-1, y) {
+		previous := index - 1
+		b.cells[previous] = blank
 		if b.markCount != 0 {
-			b.clearMark(index)
+			b.clearMark(previous)
 		}
-		b.markDirtyCell(x, y)
-		return
+		b.markChanged(previous)
 	}
 	if cell.Rune >= 0x1100 && element.RuneWidth(cell.Rune) == 2 && b.contains(x+1, y) {
-		b.cells[index+1] = blank
+		next := index + 1
+		b.cells[next] = blank
 		if b.markCount != 0 {
-			b.clearMark(index + 1)
+			b.clearMark(next)
 		}
-		b.markDirtyCell(x+1, y)
+		b.markChanged(next)
 	}
 	b.cells[index] = blank
 	if b.markCount != 0 {
 		b.clearMark(index)
 	}
-	b.markDirtyCell(x, y)
+	b.markChanged(index)
 }

@@ -27,7 +27,9 @@ func TestBufferMarksLifecycle(t *testing.T) {
 
 	t.Run("should_copy_marks_when_preparing_a_frame", func(t *testing.T) {
 		previous := renderer.NewBuffer(2, 1)
+		previous.Prepare(nil, 2, 1)
 		previous.SetCluster(0, 0, 'a', "\u0305", style.Style{})
+		previous.FinishFrame(nil)
 		next := renderer.NewBuffer(2, 1)
 		next.Prepare(previous, 2, 1)
 		if got := next.MarksAt(0, 0); got != "\u0305" {
@@ -94,9 +96,11 @@ func TestBufferMarksLifecycle(t *testing.T) {
 
 	t.Run("should_copy_dense_marks_when_preparing_a_frame", func(t *testing.T) {
 		previous := renderer.NewBuffer(4, 1)
+		previous.Prepare(nil, 4, 1)
 		previous.SetCluster(0, 0, 'a', "\u0305", style.Style{})
 		previous.SetCluster(1, 0, 'b', "\u030D", style.Style{})
 		previous.SetCluster(2, 0, 'c', "\u0301", style.Style{})
+		previous.FinishFrame(nil)
 		next := renderer.NewBuffer(4, 1)
 		next.Prepare(previous, 4, 1)
 		for x, want := range []string{"\u0305", "\u030D", "\u0301", ""} {

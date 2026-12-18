@@ -2,6 +2,7 @@ package element
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	pkginput "github.com/bluespada/ranch/pkg/input"
 	"github.com/bluespada/ranch/pkg/style"
@@ -160,11 +161,11 @@ func (i Input) paintSingleLine(p *Painter, size Size, lines, originals []string,
 	if len(originals) > 0 {
 		original = originals[0]
 	}
-	lineRunes := len([]rune(original))
+	lineRunes := utf8.RuneCountInString(original)
 	cursorX := min(max(cursor.X, 0), lineRunes)
 	cursorRune := i.displayCursorIndex(original, cursorX)
 	contentWidth := StringWidth(line)
-	if i.Focused && cursorRune == len([]rune(line)) {
+	if i.Focused && cursorRune == utf8.RuneCountInString(line) {
 		contentWidth++
 	}
 	offset := i.Style.Alignment.horizontalOffset(contentWidth, size.Width)
@@ -197,12 +198,12 @@ func (i Input) paintMultiLine(p *Painter, size Size, lines, originals []string, 
 		line := lines[idx]
 		original := originals[idx]
 		onCursorLine := idx == cursor.Y
-		lineRunes := len([]rune(original))
+		lineRunes := utf8.RuneCountInString(original)
 		cursorX := min(max(cursor.X, 0), lineRunes)
 		contentWidth := StringWidth(line)
 		if onCursorLine && i.Focused {
 			cursorRune := i.displayCursorIndex(original, cursorX)
-			if cursorRune == len([]rune(line)) {
+			if cursorRune == utf8.RuneCountInString(line) {
 				contentWidth++
 			}
 		}
@@ -435,6 +436,9 @@ func (i Input) displayLines() []string {
 
 // display reports the displayed text with its newlines preserved.
 func (i Input) display() string {
+	if !i.ObscureText {
+		return i.Value
+	}
 	return strings.Join(i.displayLines(), "\n")
 }
 
@@ -449,12 +453,12 @@ func (i Input) obscureLabel() string {
 // displayCursorIndex reports the rune index in a display line for x, the rune
 // column in the matching original line.
 func (i Input) displayCursorIndex(original string, x int) int {
-	n := len([]rune(original))
+	n := utf8.RuneCountInString(original)
 	x = min(max(x, 0), n)
 	if !i.ObscureText {
 		return x
 	}
-	return x * len([]rune(i.obscureLabel()))
+	return x * utf8.RuneCountInString(i.obscureLabel())
 }
 
 // cursor reports the caret to draw for i. A non-nil Cursor wins; a focused input
@@ -481,22 +485,55 @@ func (p *Painter) defaultInputCursor(i Input) (InputCursor, bool) {
 }
 
 func inputEndCursor(value string) InputCursor {
-	lines := strings.Split(value, "\n")
-	y := len(lines) - 1
-	return InputCursor{X: len([]rune(lines[y])), Y: y}
+	y := 0
+	lineStart := 0
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\n' {
+			y++
+			lineStart = i + 1
+		}
+	}
+	return InputCursor{X: utf8.RuneCountInString(value[lineStart:]), Y: y}
 }
 
 func clampInputCursor(value string, c InputCursor) InputCursor {
-	lines := strings.Split(value, "\n")
+	lines := 1
+	lastStart := 0
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\n' {
+			lines++
+			lastStart = i + 1
+		}
+	}
 	if c.Y < 0 {
 		c = InputCursor{}
 	}
-	if c.Y >= len(lines) {
-		c.Y = len(lines) - 1
-		c.X = len([]rune(lines[c.Y]))
+	if c.Y >= lines {
+		c.Y = lines - 1
+		c.X = utf8.RuneCountInString(value[lastStart:])
 	}
 	c.X = max(c.X, 0)
-	if n := len([]rune(lines[c.Y])); c.X > n {
+	lineStart := lastStart
+	if c.Y < lines-1 {
+		lineStart = 0
+		for i, n := 0, 0; i < len(value); i++ {
+			if value[i] == '\n' {
+				if n == c.Y {
+					lineStart = i + 1
+					break
+				}
+				n++
+			}
+		}
+	}
+	if n := utf8.RuneCountInString(value[lineStart:]); c.X > n {
+		if c.Y < lines-1 {
+			end := lineStart
+			for end < len(value) && value[end] != '\n' {
+				end++
+			}
+			n = utf8.RuneCountInString(value[lineStart:end])
+		}
 		c.X = n
 	}
 	return c

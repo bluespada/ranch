@@ -91,6 +91,29 @@ func (s Selection) Text(b *Buffer) string {
 	return out.String()
 }
 
+// Damage reports the rows and columns the highlight can change between two
+// selections. Passing a previous selection makes the old and new ranges damage
+// rects, so a repaint can cover only the affected cells. Clip bounds are applied
+// by this method.
+func (s Selection) Damage(previous *Selection) []element.Rect {
+	var rects []element.Rect
+	add := func(selection Selection) {
+		start, end := selection.Range()
+		for y := start.Y; y <= end.Y; y++ {
+			from, to, ok := selection.columns(y, start, end, math.MaxInt, math.MaxInt)
+			if !ok || from >= to {
+				continue
+			}
+			rects = append(rects, element.Rect{X: from, Y: y, Width: to - from, Height: 1})
+		}
+	}
+	if previous != nil {
+		add(*previous)
+	}
+	add(s)
+	return rects
+}
+
 // Highlight marks the cells of the selection in b. Without reported selection
 // colors each cell keeps its own palette and gains reverse video, matching a
 // terminal with the classic reverse selection. With SelectionStyle colors the

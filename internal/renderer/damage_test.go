@@ -7,9 +7,11 @@ import (
 )
 
 func TestBufferDamage(t *testing.T) {
-	t.Run("should_copy_the_previous_frame_when_preparing", func(t *testing.T) {
+	t.Run("should_restore_painted_cells_when_preparing", func(t *testing.T) {
 		previous := NewBuffer(4, 1)
+		previous.Prepare(nil, 4, 1)
 		previous.Set(1, 0, 'x', style.Style{})
+		previous.FinishFrame(nil)
 		buffer := NewBuffer(4, 1)
 
 		buffer.Prepare(previous, 4, 1)

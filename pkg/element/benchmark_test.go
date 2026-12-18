@@ -96,6 +96,50 @@ func benchTree() element.Element {
 	}
 }
 
+// BenchmarkBuilder500PaintReused allocates one painter for the frame and
+// resets its arena between paints. The engine can do this for a full frame; a
+// cached scope keeps its painter storage so its retained nodes stay valid.
+func BenchmarkBuilder500PaintReused(b *testing.B) {
+	builder := element.NewBuilder(520)
+	text := "ranch builder benchmark row"
+	env := element.Env{Terminal: element.Size{Width: 100, Height: 40}, Element: element.Size{Width: 100, Height: 40}}
+	buffer := renderer.NewBuffer(100, 40)
+	builder.Reset()
+	for group := 0; group < 50; group++ {
+		builder.OpenBox(element.BoxStyle{
+			Border:  element.BorderOutline{},
+			Padding: element.StylePadding{Left: 1, Right: 1},
+			Gap:     1,
+		})
+		for row := 0; row < 9; row++ {
+			builder.AddText(element.BuilderTextConfig{Text: text})
+		}
+		builder.Close()
+	}
+	root := builder.Root()
+	root.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
+	painter := element.NewPainterIn(buffer, element.Rect{Width: 100, Height: 40}, env)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		builder.Reset()
+		for group := 0; group < 50; group++ {
+			builder.OpenBox(element.BoxStyle{
+				Border:  element.BorderOutline{},
+				Padding: element.StylePadding{Left: 1, Right: 1},
+				Gap:     1,
+			})
+			for row := 0; row < 9; row++ {
+				builder.AddText(element.BuilderTextConfig{Text: text})
+			}
+			builder.Close()
+		}
+		painter.ResetPainters()
+		root.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
+		root.Paint(painter)
+	}
+}
+
 func BenchmarkBoxMeasurePaint(b *testing.B) {
 	tree := benchTree()
 	buffer := renderer.NewBuffer(120, 40)

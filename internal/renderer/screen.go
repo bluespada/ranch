@@ -38,6 +38,12 @@ type sgrKey struct {
 	to   style.Style
 }
 
+// IsInline reports whether the writer addresses rows relative to the first row
+// of an inline frame.
+func (w *Writer) IsInline() bool {
+	return w.inline
+}
+
 // NewWriter returns a writer that draws into out.
 //
 // In inline mode it assumes the cursor starts on the first row of the frame and
@@ -52,6 +58,178 @@ func (w *Writer) Write(previous, next *Buffer) error {
 	return w.WriteWindow(previous, next, 0)
 }
 
+// WriteDelta paints only the damaged cells described by delta. A full delta
+// repaints next the way a size change does, using cached row extents.
+func (w *Writer) WriteDelta(previous, next *Buffer, delta FrameDelta) error {
+	if delta.Previous != nil {
+		previous = delta.Previous
+	}
+	w.startFrame()
+	if previous == nil || delta.Full || previous.Size() != next.Size() {
+		written := 0
+		for y := 0; y < next.height; y++ {
+			extent := next.RowExtent(y)
+			start := y * next.width
+			span := Span{Y: y, Cells: next.cells[start : start+extent]}
+			if err := w.writeDeltaSpan(previous, next, span, delta.PrevExtents); err != nil {
+				return err
+			}
+			if extent > 0 {
+				written++
+			}
+		}
+		if written > 0 && w.inline {
+			if err := w.returnToFirstRow(); err != nil {
+				return err
+			}
+		}
+		return w.endFrame()
+	}
+	if delta.Region.full {
+		delta.Region = FullRegion(next.width, next.height)
+	}
+	if delta.Region.Empty() {
+		return w.endFrame()
+	}
+	written := 0
+	for y := 0; y < next.height; y++ {
+		if !rowInRegion(delta.Region, y) {
+			continue
+		}
+		first, last := rowBoundsInRegion(delta.Region, y)
+		if first < 0 {
+			continue
+		}
+		start := y * next.width
+		nextRow := next.cells[start : start+next.width]
+		if first < next.width && nextRow[first].Wide && first > 0 {
+			first--
+		}
+		if last < next.width && nextRow[last].Wide && last < next.width-1 {
+			last++
+		}
+		span := Span{Y: y, X: first, Cells: nextRow[first : last+1]}
+		if err := w.writeDeltaSpan(previous, next, span, delta.PrevExtents); err != nil {
+			return err
+		}
+		written++
+	}
+	if written > 0 && w.inline {
+		if err := w.returnToFirstRow(); err != nil {
+			return err
+		}
+	}
+	return w.endFrame()
+}
+
+func rowInRegion(region Region, y int) bool {
+	if region.full || region.width == 0 {
+		return true
+	}
+	for _, rect := range region.rects {
+		if y >= rect.Y && y < rect.Y+rect.Height {
+			return true
+		}
+	}
+	return false
+}
+
+func rowBoundsInRegion(region Region, y int) (int, int) {
+	first, last := -1, -1
+	if region.full || region.width == 0 {
+		return 0, region.width - 1
+	}
+	for _, rect := range region.rects {
+		if y < rect.Y || y >= rect.Y+rect.Height {
+			continue
+		}
+		from, to := rect.X, rect.X+rect.Width-1
+		if first < 0 || from < first {
+			first = from
+		}
+		if to > last {
+			last = to
+		}
+	}
+	return first, last
+}
+
+func previousExtentOf(previous *Buffer, y int) int {
+	if previous == nil || y >= previous.height {
+		return 0
+	}
+	extent := 0
+	for x := previous.width - 1; x >= 0; x-- {
+		index := y*previous.width + x
+		if previous.cells[index] != blank || previous.MarksAt(x, y) != "" {
+			extent = x + 1
+			break
+		}
+	}
+	return extent
+}
+
+func (w *Writer) writeDeltaSpan(previous, next *Buffer, span Span, prevExtents []int) error {
+	cells, erase := trimDeltaSpan(previous, next, span, prevExtents)
+	if len(cells) == 0 && !erase {
+		return nil
+	}
+	if err := w.move(span.Y, span.X); err != nil {
+		return err
+	}
+	col := span.X
+	for i, cell := range cells {
+		if cell.Wide {
+			continue
+		}
+		w.writeCell(cell, next.MarksAt(span.X+i, span.Y))
+		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
+			col++
+		} else {
+			col += element.RuneWidth(cell.Rune)
+		}
+	}
+	w.col = col
+	if erase {
+		w.resetLinkIfNeeded()
+		w.resetStyleIfNeeded()
+		w.frame = append(w.frame, eraseLine...)
+	}
+	return nil
+}
+
+// trimDeltaSpan drops the blank tail of a damaged span. The previous extent comes
+// from the frame that was written to the terminal, not from the buffer being
+// painted, so a shrink still erases the cells left on screen.
+func trimDeltaSpan(previous, next *Buffer, span Span, prevExtents []int) ([]Cell, bool) {
+	previousExtent := 0
+	if prevExtents != nil && span.Y < len(prevExtents) {
+		previousExtent = prevExtents[span.Y]
+	} else if previous != nil {
+		previousExtent = previousExtentOf(previous, span.Y)
+	}
+	kept := len(span.Cells)
+	hasMarks := next.markCount != 0
+	for kept > 0 {
+		if span.Cells[kept-1] != blank {
+			break
+		}
+		if hasMarks && next.MarksAt(span.X+kept-1, span.Y) != "" {
+			break
+		}
+		kept--
+	}
+	extent := next.RowExtent(span.Y)
+	if span.X >= extent {
+		return span.Cells[:0], previousExtent > span.X
+	}
+	for span.X+kept < extent && kept < len(span.Cells) {
+		kept++
+	}
+	erase := span.X+kept >= extent && previousExtent > span.X+kept
+	return span.Cells[:kept], erase
+}
+
 // WriteWindow paints the cells that differ between previous and next, skipping the rows
 // above offset and addressing the rest as if offset were the first row of the screen.
 // offset is how many rows of the buffer the terminal has already scrolled away, so a
@@ -60,9 +238,11 @@ func (w *Writer) WriteWindow(previous, next *Buffer, offset int) error {
 	w.startFrame()
 	written := 0
 	if previous.Size() != next.Size() {
+		extents := next.cacheExtents()
 		for y := max(offset, 0); y < next.height; y++ {
 			start := y * next.width
-			span := Span{Y: y, Cells: next.cells[start : start+next.width]}
+			end := start + extents[y]
+			span := Span{Y: y, Cells: next.cells[start:end]}
 			if err := w.writeSpan(previous, next, span, offset); err != nil {
 				return err
 			}
@@ -167,6 +347,10 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 	w.row = 0
 	w.col = 0
 	size := next.Size()
+	var extents []int
+	if next.markCount == 0 {
+		extents = next.cacheExtents()
+	}
 	for y := 0; y < size.Height; y++ {
 		if y > 0 {
 			w.frame = append(w.frame, '\r', '\n')
@@ -178,9 +362,11 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 			if cell.Wide {
 				continue
 			}
-			if err := w.writeCell(cell, next.MarksAt(x, y)); err != nil {
-				return err
+			marks := ""
+			if extents != nil || next.markCount != 0 {
+				marks = next.MarksAt(x, y)
 			}
+			w.writeCell(cell, marks)
 		}
 	}
 	w.resetLinkIfNeeded()
@@ -197,6 +383,7 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 // change although the buffer did not.
 func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 	w.startFrame()
+	hasMarks := next.markCount != 0
 	for i := 0; i < rows; i++ {
 		w.frame = appendPosition(w.frame, i)
 		w.row = i
@@ -206,9 +393,11 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 			if cell.Wide {
 				continue
 			}
-			if err := w.writeCell(cell, next.MarksAt(x, from+i)); err != nil {
-				return err
+			marks := ""
+			if hasMarks {
+				marks = next.MarksAt(x, from+i)
 			}
+			w.writeCell(cell, marks)
 		}
 		w.resetLinkIfNeeded()
 		w.resetStyleIfNeeded()
@@ -237,9 +426,7 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 		if cell.Wide {
 			continue
 		}
-		if err := w.writeCell(cell, next.MarksAt(span.X+i, span.Y)); err != nil {
-			return err
-		}
+		w.writeCell(cell, next.MarksAt(span.X+i, span.Y))
 		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
@@ -367,13 +554,13 @@ func appendPositionColumn(dst []byte, row, x int) []byte {
 
 // writeCell appends one cell, emitting the style and hyperlink sequences it needs
 // first and any zero-width marks stored for the cell after its rune.
-func (w *Writer) writeCell(cell Cell, marks string) error {
+func (w *Writer) writeCell(cell Cell, marks string) {
 	if cell.Style.Link != w.link {
 		w.setLink(cell.Style.Link)
 	}
 	st := cell.Style
 	st.Link = ""
-	if st != w.style {
+	if st.Fg != w.style.Fg || st.Bg != w.style.Bg || st.Attrs != w.style.Attrs {
 		sequence := w.sgrSequence(w.style, st)
 		w.style = st
 		w.frame = append(w.frame, sequence...)
@@ -386,7 +573,6 @@ func (w *Writer) writeCell(cell Cell, marks string) error {
 	if marks != "" {
 		w.frame = append(w.frame, marks...)
 	}
-	return nil
 }
 
 // setLink emits an OSC 8 hyperlink sequence opening link, or closing the active
@@ -498,18 +684,20 @@ func (w *Writer) flush() error {
 // cursor, including cells this frame means to keep.
 func trimSpan(previous, next *Buffer, span Span) ([]Cell, bool) {
 	kept := len(span.Cells)
+	hasMarks := next.markCount != 0
 	for kept > 0 {
 		if span.Cells[kept-1] != blank {
 			break
 		}
-		if next.markCount != 0 && next.MarksAt(span.X+kept-1, span.Y) != "" {
+		if hasMarks && next.MarksAt(span.X+kept-1, span.Y) != "" {
 			break
 		}
 		kept--
 	}
-	if filled := next.RowExtent(span.Y) - span.X; filled > kept {
+	extent := next.RowExtent(span.Y)
+	if filled := extent - span.X; filled > kept {
 		kept = min(filled, len(span.Cells))
 	}
-	erase := span.X+kept >= next.RowExtent(span.Y) && previous.RowExtent(span.Y) > span.X+kept
+	erase := span.X+kept >= extent && previous.RowExtent(span.Y) > span.X+kept
 	return span.Cells[:kept], erase
 }

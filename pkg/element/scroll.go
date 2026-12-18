@@ -182,16 +182,25 @@ func (s ScrollView) Paint(p *Painter) {
 		return
 	}
 	width := size.Width
-	child := s.Child.Measure(Constraints{MaxWidth: width, Env: p.Env()})
-	contentHeight := max(child.Height, 1)
+	env := p.Env()
+	// Measure every paint so a dirty child cannot keep a stale size.
 	bar := s.barWidth()
-	if bar > 0 && contentHeight > size.Height && size.Width > bar {
-		// The bar owns the last columns, so the content wraps narrower.
-		width = size.Width - bar
-		child = s.Child.Measure(Constraints{MaxWidth: width, Env: p.Env()})
-		contentHeight = max(child.Height, 1)
+	constraintWidth := width
+	if s.Style.Width > 0 && s.Style.Width < constraintWidth {
+		constraintWidth = s.Style.Width
+	}
+	child := s.Child.Measure(Constraints{MaxWidth: constraintWidth, Env: env})
+	contentHeight := max(child.Height, 1)
+	if bar > 0 && contentHeight > size.Height && constraintWidth > bar {
+		// The bar narrows the content width.
+		width = constraintWidth - bar
+		if width != constraintWidth {
+			child = s.Child.Measure(Constraints{MaxWidth: width, Env: env})
+			contentHeight = max(child.Height, 1)
+		}
 	} else {
 		bar = 0
+		width = constraintWidth
 	}
 	offset := s.Offset
 	maxOffset := max(contentHeight-size.Height, 0)
@@ -299,11 +308,7 @@ func (s ScrollView) layoutRail(height, contentHeight, offset int) (railLayout, b
 	active := min(max(offset/max(height, 1), 0), pages-1)
 	start, count := 0, min(pages, maxTicks)
 	if pages > maxTicks {
-		// The window holds a fixed block of pages and slides only when the
-		// active page leaves it, so a clicked tick stays under the pointer
-		// instead of the rail recentering and moving it away. The last block
-		// may be shorter than maxTicks rather than overlap the one before it,
-		// which keeps a tick's row the same for every page in its block.
+		// Keep the active page in a fixed block so its tick stays under the pointer.
 		start = (active / maxTicks) * maxTicks
 		count = min(maxTicks, pages-start)
 	}

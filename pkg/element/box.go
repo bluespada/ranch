@@ -116,10 +116,7 @@ func (b Box) Paint(p *Painter) {
 	if !b.Style.fillAppearance().IsDefault() {
 		p.Fill(area, ' ', b.Style.fillAppearance())
 	}
-	// A background fills every cell the box does not color itself, so the border
-	// and any descendant that leaves its background unset sit on the box color
-	// instead of holes in it. A background a cell sets, or an overlay a parent
-	// installed, wins.
+	// Background fills cells that leave their own background unset.
 	if b.Style.Background != style.Default {
 		overlay := p.Overlay()
 		if overlay.Bg == style.Default {
@@ -166,9 +163,7 @@ func (b Box) Paint(p *Painter) {
 	if count == 0 || mainAvailable <= 0 {
 		return
 	}
-	// Only children that fit the main axis and the visible clip can paint, so
-	// reserving that many nodes avoids slice growth for a long list without
-	// allocating nodes for rows or columns that are clipped away.
+	// Reserve nodes only for children that fit the main axis and clip.
 	clipExtent := p.clip.Height
 	if row {
 		clipExtent = p.clip.Width
@@ -177,8 +172,7 @@ func (b Box) Paint(p *Painter) {
 	gap := max(b.Style.Gap, 0)
 	align := b.Style.crossAlign()
 	if b.Style.Justify == JustifyStart {
-		// The common stack needs no total size pass: measuring and painting one
-		// child at a time avoids a count-sized sizes slice for huge clipped lists.
+		// JustifyStart measures each child once, without a size slice.
 		cursor := 0
 		for i, child := range b.Children {
 			if i > 0 {
@@ -341,28 +335,12 @@ func drawBorder(p *Painter, area Rect, border BorderStyle, st style.Style) {
 		}
 	}
 	if top {
-		for x := firstX; x <= lastX; x++ {
-			cell := glyphs.horizontal
-			switch {
-			case x == firstX && left:
-				cell = glyphs.topLeft
-			case x == lastX && right:
-				cell = glyphs.topRight
-			}
-			p.Set(x, firstY, cell, st)
-		}
+		p.borderRun(firstX, firstY, firstX, lastX, left, right,
+			glyphs.horizontal, glyphs.topLeft, glyphs.topRight, st)
 	}
 	if bottom {
-		for x := firstX; x <= lastX; x++ {
-			cell := glyphs.horizontal
-			switch {
-			case x == firstX && left:
-				cell = glyphs.bottomLeft
-			case x == lastX && right:
-				cell = glyphs.bottomRight
-			}
-			p.Set(x, lastY, cell, st)
-		}
+		p.borderRun(firstX, lastY, firstX, lastX, left, right,
+			glyphs.horizontal, glyphs.bottomLeft, glyphs.bottomRight, st)
 	}
 	if left {
 		for y := firstY; y <= lastY; y++ {
@@ -383,5 +361,40 @@ func drawBorder(p *Painter, area Rect, border BorderStyle, st style.Style) {
 	if labelWidth > 0 {
 		p.Fill(Rect{X: labelX, Y: labelY, Width: labelWidth, Height: 1}, ' ', st)
 		p.Text(labelX, labelY, label, st)
+	}
+}
+
+// borderRun paints one horizontal edge, batching the middle run when the frame
+// supports it and keeping the corner cells as individual writes.
+func (p *Painter) borderRun(x, y, first, last int, left, right bool, horizontal, start, end rune, st style.Style) {
+	if p.batch == nil {
+		for cx := first; cx <= last; cx++ {
+			cell := horizontal
+			if cx == first && left {
+				cell = start
+			} else if cx == last && right {
+				cell = end
+			}
+			p.Set(cx, y, cell, st)
+		}
+		return
+	}
+	from, to := first, last
+	if left {
+		p.Set(from, y, start, st)
+		from++
+	}
+	if right {
+		to--
+	}
+	if !left && !right {
+		p.batchRow(x, y, last-first+1, horizontal, st)
+		return
+	}
+	if from <= to {
+		p.batchRow(from, y, to-from+1, horizontal, st)
+	}
+	if right {
+		p.Set(last, y, end, st)
 	}
 }

@@ -203,6 +203,22 @@ func (t Table[T]) columnWidths(env Env, maxWidth int) []int {
 	return widths
 }
 
+// cellAt reports the element for one header, data, or footer cell. kind is 0
+// for a header, 1 for a data row, and 2 for the footer.
+func (t Table[T]) cellAt(kind, row, column int) Element {
+	switch kind {
+	case 0:
+		return Text{Child: t.Columns[column].Title}
+	case 1:
+		return t.dataCell(row, column)
+	default:
+		if column < len(t.Footer) {
+			return t.Footer[column]
+		}
+		return nil
+	}
+}
+
 // dataCell reports the element for one row and column, or nil when the column
 // has no cell function.
 func (t Table[T]) dataCell(row, column int) Element {
@@ -216,47 +232,40 @@ func (t Table[T]) dataCell(row, column int) Element {
 	return cell(t.Rows[row], row)
 }
 
-// dataCells reports every cell of one row.
-func (t Table[T]) dataCells(row int) []Element {
-	cells := make([]Element, len(t.Columns))
+// cellsRow reports a row of cell elements into dst, reusing its backing array.
+func (t Table[T]) cellsRow(kind, row int, dst []Element) []Element {
+	if cap(dst) < len(t.Columns) {
+		dst = make([]Element, len(t.Columns))
+	}
+	dst = dst[:len(t.Columns)]
 	for column := range t.Columns {
-		cells[column] = t.dataCell(row, column)
+		dst[column] = t.cellAt(kind, row, column)
 	}
-	return cells
+	return dst
 }
 
-// headerCells reports the title element of every column.
-func (t Table[T]) headerCells() []Element {
-	cells := make([]Element, len(t.Columns))
-	for i, column := range t.Columns {
-		cells[i] = Text{Child: column.Title}
-	}
-	return cells
-}
-
-// footerCells reports the footer element of every column.
-func (t Table[T]) footerCells() []Element {
-	cells := make([]Element, len(t.Columns))
-	for i := range cells {
-		if i < len(t.Footer) {
-			cells[i] = t.Footer[i]
-		}
-	}
-	return cells
-}
-
-// rowHeight reports the tallest cell in a row, at least one row.
-func (t Table[T]) rowHeight(cells []Element, widths []int, env Env) int {
+// rowHeight reports the tallest cell in a row, at least one row. src selects
+// the row: -1 is the header, -2 the footer, otherwise a data row index.
+func (t Table[T]) rowHeight(src int, widths []int, env Env) int {
 	height := 1
-	for i, cell := range cells {
+	for column, width := range widths {
+		var cell Element
+		switch src {
+		case -1:
+			if column < len(t.Columns) {
+				cell = Text{Child: t.Columns[column].Title}
+			}
+		case -2:
+			if column < len(t.Footer) {
+				cell = t.Footer[column]
+			}
+		default:
+			cell = t.dataCell(src, column)
+		}
 		if cell == nil {
 			continue
 		}
-		maxWidth := 0
-		if i < len(widths) {
-			maxWidth = widths[i]
-		}
-		size := cell.Measure(Constraints{MaxWidth: maxWidth, Env: env})
+		size := cell.Measure(Constraints{MaxWidth: width, Env: env})
 		height = max(height, size.Height)
 	}
 	return height
@@ -278,14 +287,14 @@ func (t Table[T]) Measure(c Constraints) Size {
 	if t.Style.Variant == TableVariantGrid {
 		width += 2
 	}
-	headerHeight := t.rowHeight(t.headerCells(), widths, c.Env)
+	headerHeight := t.rowHeight(-1, widths, c.Env)
 	rowsHeight := 0
 	for row := range t.Rows {
-		rowsHeight += t.rowHeight(t.dataCells(row), widths, c.Env)
+		rowsHeight += t.rowHeight(row, widths, c.Env)
 	}
 	footerHeight := 0
 	if len(t.Footer) > 0 {
-		footerHeight = t.rowHeight(t.footerCells(), widths, c.Env)
+		footerHeight = t.rowHeight(-2, widths, c.Env)
 	}
 	height := headerHeight + rowsHeight + footerHeight
 	switch t.Style.Variant {
@@ -351,6 +360,7 @@ func (t Table[T]) Paint(p *Painter) {
 		separatorColor = t.borderColor()
 	}
 	rowY := 0
+	var cellScratch []Element
 
 	paintRule := func(text string) {
 		if rowY >= size.Height {
@@ -359,15 +369,24 @@ func (t Table[T]) Paint(p *Painter) {
 		p.Text(0, rowY, text, borderStyle)
 		rowY++
 	}
-	paintRow := func(cells []Element, overlay style.Style, background style.Color, onClick func()) {
+	paintRow := func(src int, overlay style.Style, background style.Color, onClick func()) {
 		if rowY >= size.Height {
 			return
 		}
-		height := t.rowHeight(cells, widths, env)
+		height := t.rowHeight(src, widths, env)
 		height = min(height, size.Height-rowY)
 		if height <= 0 {
 			return
 		}
+		kind := 1
+		if src == -1 {
+			kind = 0
+		} else if src == -2 {
+			kind = 2
+		}
+		cellScratch = t.cellsRow(kind, src, cellScratch)
+		cells := cellScratch
+		cellScratch = nil
 		row := Box{
 			Style:    BoxStyle{Flex: StyleFlexRow, Background: background},
 			Children: t.rowChildren(cells, widths, padding, separator, separatorColor, env),
@@ -394,7 +413,7 @@ func (t Table[T]) Paint(p *Painter) {
 		headerOverlay.Attrs |= style.Bold
 	}
 	paintHeader := func() {
-		paintRow(t.headerCells(), headerOverlay, t.Style.HeaderBackground, nil)
+		paintRow(-1, headerOverlay, t.Style.HeaderBackground, nil)
 	}
 	paintData := func(row int) {
 		var onClick func()
@@ -408,11 +427,11 @@ func (t Table[T]) Paint(p *Painter) {
 			overlay = style.Style{Fg: t.Style.SelectedColor, Bg: t.Style.SelectedBackground}
 			background = t.Style.SelectedBackground
 		}
-		paintRow(t.dataCells(row), overlay, background, onClick)
+		paintRow(row, overlay, background, onClick)
 	}
 	paintFooter := func() {
 		overlay := style.Style{Fg: t.Style.FooterColor, Bg: t.Style.FooterBackground}
-		paintRow(t.footerCells(), overlay, t.Style.FooterBackground, nil)
+		paintRow(-2, overlay, t.Style.FooterBackground, nil)
 	}
 
 	switch variant {

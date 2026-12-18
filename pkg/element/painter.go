@@ -16,24 +16,39 @@ type Painter struct {
 	// cluster caches the frame's cluster-capable interface, so every painted cell
 	// does not have to repeat the type assertion.
 	cluster clusterFrame
-	rect    Rect
+	// batch caches the frame's run-writing interface. The renderer buffer uses it
+	// to damage cells in bulk; custom test frames keep the cell-by-cell path.
+	batch batchFrame
+	rect  Rect
 	// clip is the box, in frame coordinates, cells may be written into. It is the
 	// rect for an ordinary painter and a smaller visible window for a clipped child.
-	clip     Rect
-	env      Env
-	children []Node
+	clip Rect
+	// damage is the box, in frame coordinates, the current frame is repainting.
+	// It suppresses cell writes outside it without changing layout geometry.
+	// damageEnabled false means the full frame is being painted.
+	damage        Rect
+	damageEnabled bool
+	// damageMiss reports a cell write outside the damage region. A caller can
+	// repaint the full frame when the hint was too small.
+	damageMiss bool
+	env        Env
+	children   []Node
 	// ink is the box of the cells written through this painter, in frame coordinates.
 	ink Rect
 	// overlay fills a foreground or background a painted cell leaves at Default
-	// and adds its attributes.
-	overlay style.Style
+	// and adds its attributes. hasOverlay avoids comparing the full struct, which
+	// includes a string, for every cell.
+	overlay    style.Style
+	hasOverlay bool
 	// arena hands out child painters for one frame without allocating each one.
 	// Blocks are never reused within or between frames.
 	arena *painterArena
 	// parent and childIndex locate this painter in the painted node tree, so an
-	// Input can resolve its engine-owned caret by path.
+	// Input can resolve its engine-owned caret by path. path carries the flat
+	// Builder node IDs for builders, which have no painter per node.
 	parent     *Painter
 	childIndex int
+	path       []int
 }
 
 const painterBlockSize = 8
@@ -60,6 +75,33 @@ func (a *painterArena) alloc() *Painter {
 	return painter
 }
 
+// Reset returns the arena's painters to the frame's root without dropping the
+// blocks. A caller that owns the whole frame can reuse the storage; a retained
+// scope must keep its own arena because cached nodes may still point into it.
+func (a *painterArena) Reset() {
+	if a == nil {
+		return
+	}
+	a.next = 0
+}
+
+// ResetPainters releases the child-painter storage of p's frame so the next
+// paint can reuse it. Nodes and elements keep their own data; callers must not
+// retain a *Painter across this call.
+func (p *Painter) ResetPainters() {
+	if p == nil {
+		return
+	}
+	root := p
+	for root.parent != nil {
+		root = root.parent
+	}
+	if root.arena == nil {
+		root.arena = &painterArena{}
+	}
+	root.arena.Reset()
+}
+
 // NewPainter returns a painter for r inside frame, clipped to the frame bounds.
 // The environment is derived from the frame size and the rect.
 func NewPainter(frame Frame, r Rect) *Painter {
@@ -73,12 +115,45 @@ func NewPainterIn(frame Frame, r Rect, env Env) *Painter {
 	bounds := Rect{Width: frame.Size().Width, Height: frame.Size().Height}
 	rect := r.Intersect(bounds)
 	cluster, _ := frame.(clusterFrame)
-	return &Painter{frame: frame, cluster: cluster, rect: rect, clip: rect, env: env, arena: &painterArena{}}
+	batch, _ := frame.(batchFrame)
+	return &Painter{
+		frame:   frame,
+		cluster: cluster,
+		batch:   batch,
+		rect:    rect,
+		clip:    rect,
+		env:     env,
+		arena:   &painterArena{},
+	}
+}
+
+// SetDamage limits cell writes to rect, in frame coordinates. Layout, child
+// nodes and ink are still recorded for the whole painter. A zero rect restores
+// full-frame painting.
+func (p *Painter) SetDamage(rect Rect) {
+	p.damage = rect
+	p.damageEnabled = rect.Width > 0 && rect.Height > 0
+	if !rect.Empty() && (rect.X < 0 || rect.Y < 0) {
+		p.damageEnabled = false
+	}
+}
+
+// DamageMiss reports whether a cell write fell outside the damage region. A
+// true result means the frame cannot be repaired by that region alone.
+func (p *Painter) DamageMiss() bool {
+	return p.damageMiss
 }
 
 // Rect reports the rect this painter owns in frame coordinates.
 func (p *Painter) Rect() Rect {
 	return p.rect
+}
+
+// ClipRect reports the rectangle cells may be written into, in frame
+// coordinates. A container that clips its children uses it to bound cached
+// scope geometry to the area that was actually painted.
+func (p *Painter) ClipRect() Rect {
+	return p.clip
 }
 
 // Size reports the size of the rect this painter owns.
@@ -96,8 +171,35 @@ func (p *Painter) Nodes() []Node {
 	return p.children
 }
 
+// Frame reports the cell grid this painter writes into.
+func (p *Painter) Frame() Frame {
+	return p.frame
+}
+
+// RestoreNode adopts a cached painted node into this painter without calling its
+// Element implementation. It is how a retained scope keeps its geometry available
+// for hit testing. Painting into a freshly prepared buffer is handled by the
+// runtime's retained-cell copy, not by replaying the node tree.
+func (p *Painter) RestoreNode(node Node) {
+	absolute := node.Rect.Intersect(p.rect)
+	clip := absolute.Intersect(p.clip)
+	if clip.Empty() {
+		return
+	}
+	p.children = append(p.children, Node{
+		Element:  node.Element,
+		Rect:     node.Rect,
+		Ink:      node.Ink.Intersect(clip),
+		Env:      node.Env,
+		Children: node.Children,
+	})
+}
+
 // inputPath reports the painted node path from the root painter to p.
 func (p *Painter) inputPath() []int {
+	if len(p.path) > 0 {
+		return p.path
+	}
 	depth := 0
 	for q := p; q != nil && q.parent != nil; q = q.parent {
 		depth++
@@ -129,6 +231,7 @@ func (p *Painter) Ink() Rect {
 // the selected row of a Table.
 func (p *Painter) SetOverlay(st style.Style) {
 	p.overlay = st
+	p.hasOverlay = st != (style.Style{})
 }
 
 // Overlay reports the style SetOverlay installed.
@@ -197,7 +300,11 @@ func (p *Painter) newChild(absolute, clip Rect, env Env) *Painter {
 	sub.rect = absolute
 	sub.clip = clip
 	sub.env = env
+	sub.batch = p.batch
+	sub.damage = p.damage
+	sub.damageEnabled = p.damageEnabled
 	sub.overlay = p.overlay
+	sub.hasOverlay = p.hasOverlay
 	sub.arena = p.arena
 	return sub
 }
@@ -282,6 +389,14 @@ type clusterFrame interface {
 	SetCluster(x, y int, r rune, marks string, st style.Style)
 }
 
+// batchFrame is an optional Frame interface for writing horizontal runs in one
+// call. Overlay and ink are applied once per run, before the frame sees it.
+type batchFrame interface {
+	// SetRun writes count cells starting at x, y. Every cell carries r and st and
+	// no zero-width marks.
+	SetRun(x, y int, count int, r rune, st style.Style)
+}
+
 func (p *Painter) setWidth(x, y int, r rune, width int, st style.Style) {
 	p.setCluster(x, y, r, "", width, st)
 }
@@ -294,8 +409,12 @@ func (p *Painter) setCluster(x, y int, r rune, marks string, width int, st style
 	if !p.clip.Contains(Point{X: absX, Y: absY}) {
 		return
 	}
+	if p.damageEnabled && !p.damage.Contains(Point{X: absX, Y: absY}) {
+		p.damageMiss = true
+		return
+	}
 	appearance := st
-	if p.overlay != (style.Style{}) {
+	if p.hasOverlay {
 		appearance = applyOverlay(st, p.overlay)
 	}
 	if p.cluster != nil {
@@ -303,15 +422,7 @@ func (p *Painter) setCluster(x, y int, r rune, marks string, width int, st style
 	} else {
 		p.frame.Set(absX, absY, r, appearance)
 	}
-	cell := Rect{
-		X:      absX,
-		Y:      absY,
-		Width:  min(max(width, 1), p.rect.Width-x),
-		Height: 1,
-	}.Intersect(p.clip)
-	if !cell.Empty() {
-		p.ink = p.ink.Union(cell)
-	}
+	p.addInk(absX, absY, min(max(width, 1), p.rect.Width-x))
 }
 
 // Text writes s starting at x, y and advances by the display width of each rune.
@@ -319,6 +430,10 @@ func (p *Painter) setCluster(x, y int, r rune, marks string, width int, st style
 // rune that does not fit before the right edge is dropped whole.
 func (p *Painter) Text(x, y int, s string, st style.Style) {
 	if y < 0 || y >= p.rect.Height || x >= p.rect.Width {
+		return
+	}
+	if p.batch != nil && isPlainASCII(s) && p.canBatchRun(y) && p.textDamage(y).Empty() {
+		p.textASCII(x, y, s, st)
 		return
 	}
 	baseX, baseWidth := 0, 0
@@ -372,10 +487,146 @@ func (p *Painter) Fill(r Rect, ch rune, st style.Style) {
 	if r.Empty() {
 		return
 	}
+	if p.batch != nil && runeWidth(ch) == 1 {
+		appearance := st
+		if p.hasOverlay {
+			appearance = applyOverlay(st, p.overlay)
+		}
+		for y := r.Y; y < r.Y+r.Height; y++ {
+			p.batchRow(r.X, y, r.Width, ch, appearance)
+		}
+		return
+	}
 	width := runeWidth(ch)
 	for y := r.Y; y < r.Y+r.Height; y++ {
 		for x := r.X; x < r.X+r.Width; x++ {
 			p.setWidth(x, y, ch, width, st)
 		}
+	}
+}
+
+// canBatchRun reports whether row y can be painted with SetRun: the row must be
+// fully inside the painter's clip, so no separate clipping check is needed.
+func (p *Painter) canBatchRun(y int) bool {
+	absY := p.rect.Y + y
+	if p.damageEnabled && (absY < p.damage.Y || absY >= p.damage.Y+p.damage.Height) {
+		return false
+	}
+	return absY >= p.clip.Y && absY < p.clip.Y+p.clip.Height &&
+		(!p.damageEnabled || (absY >= p.damage.Y && absY < p.damage.Y+p.damage.Height))
+}
+
+// textDamage returns the part of row y the current damage region covers, in
+// frame coordinates. A zero rect means the full row is being painted.
+func (p *Painter) textDamage(y int) Rect {
+	if !p.damageEnabled {
+		return Rect{}
+	}
+	row := p.damage.Intersect(Rect{Y: p.rect.Y + y, Height: 1})
+	return row
+}
+
+// textASCII paints the printable-ASCII fast path, clipping one contiguous run
+// of cells at a time and allowing the frame to damage the whole run at once.
+func (p *Painter) textASCII(x, y int, s string, st style.Style) {
+	if x < 0 {
+		s = s[min(-x, len(s)):]
+		x = 0
+	}
+	if limit := p.rect.Width - x; limit < len(s) {
+		s = s[:limit]
+	}
+	if s == "" {
+		return
+	}
+	appearance := st
+	if p.hasOverlay {
+		appearance = applyOverlay(st, p.overlay)
+	}
+	absX := p.rect.X + x
+	clipLeft, clipRight := p.clip.X, p.clip.X+p.clip.Width
+	rowDamage := p.textDamage(y)
+	damageLeft, damageRight := clipLeft, clipRight
+	if p.damageEnabled && !rowDamage.Empty() {
+		damageLeft = rowDamage.X
+		damageRight = rowDamage.X + rowDamage.Width
+	} else if p.damageEnabled {
+		p.damageMiss = true
+	}
+	if absX < damageLeft {
+		skip := damageLeft - absX
+		s = s[min(skip, len(s)):]
+		absX = damageLeft
+	}
+	if end := absX + len(s); end > damageRight {
+		s = s[:max(damageRight-absX, 0)]
+	}
+	start, i := 0, 1
+	for i <= len(s) {
+		if i == len(s) || s[i] != s[start] {
+			p.batchRow(absX-p.rect.X+start, y, i-start, rune(s[start]), appearance)
+			start = i
+		}
+		i++
+	}
+}
+
+// batchRow writes a horizontal run of identical cells, falling back to one
+// cell at a time where a partial clip makes a second check necessary.
+func (p *Painter) batchRow(x, y, count int, r rune, st style.Style) {
+	if count <= 0 {
+		return
+	}
+	absX, absY := p.rect.X+x, p.rect.Y+y
+	rowDamage := p.textDamage(y)
+	if rowDamage.Empty() {
+		rowDamage = p.clip
+	}
+	clipLeft, clipRight := p.clip.X, p.clip.X+p.clip.Width
+	if p.damageEnabled && !rowDamage.Empty() {
+		clipLeft = rowDamage.X
+		clipRight = rowDamage.X + rowDamage.Width
+	}
+	clipTop, clipBottom := p.clip.Y, p.clip.Y+p.clip.Height
+	if p.damageEnabled && !rowDamage.Empty() {
+		clipTop = max(clipTop, p.damage.Y)
+		clipBottom = min(clipBottom, p.damage.Y+p.damage.Height)
+	}
+	if !p.damageEnabled && p.batch != nil && absX >= clipLeft && absX+count <= clipRight && absY >= clipTop && absY < clipBottom {
+		p.batch.SetRun(absX, absY, count, r, st)
+		p.addInk(absX, absY, count)
+		return
+	}
+	if absX+count <= clipLeft || absX >= clipRight || absY < clipTop || absY >= clipBottom {
+		if p.damageEnabled {
+			p.damageMiss = true
+		}
+		return
+	} else {
+		from, to := max(absX, clipLeft), min(absX+count, clipRight)
+		if p.damageEnabled {
+			from, to = max(from, p.damage.X), min(to, p.damage.X+p.damage.Width)
+			if absY < p.damage.Y || absY >= p.damage.Y+p.damage.Height {
+				to = from
+			}
+		}
+		if from < to && p.batch != nil {
+			p.batch.SetRun(from, absY, to-from, r, st)
+		} else {
+			for cell := from; cell < to; cell++ {
+				p.setWidth(cell-p.rect.X, y, r, 1, st)
+			}
+		}
+	}
+	// Layout ink still covers the whole run, even the cells the damage scissor
+	// suppressed, so selection and click hit-testing keep the original geometry.
+	p.addInk(absX, absY, count)
+}
+
+// addInk widens the painter's ink by a run of count cells at x, y.
+func (p *Painter) addInk(x, y, count int) {
+	cell := Rect{X: x, Y: y, Width: count, Height: 1}.Intersect(p.clip)
+	if !cell.Empty() {
+		p.ink = p.ink.Union(cell)
 	}
 }

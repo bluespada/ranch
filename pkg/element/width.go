@@ -15,23 +15,28 @@ func RuneWidth(r rune) int {
 	if r == 0 || r < 0x20 || (r >= 0x7F && r < 0xA0) {
 		return 0
 	}
-	// No combining mark or wide rune lives below U+0300, except the soft hyphen.
 	if r < 0x300 {
 		if r == 0xAD {
 			return 0
 		}
 		return 1
 	}
+	// Narrow punctuation and box drawing take the fast path.
+	if r >= 0x2010 && r <= 0x2029 ||
+		r >= 0x202F && r <= 0x205F ||
+		r >= 0x2070 && r <= 0x20CF ||
+		r >= 0x20F1 && r <= 0x2307 ||
+		r >= 0x2500 && r <= 0x257F {
+		return 1
+	}
 	if isWide(r) {
-		// These six combining marks share a wide block but take no cells.
+		// Combining marks inside a wide block.
 		switch r {
 		case 0x302A, 0x302B, 0x302C, 0x302D, 0x3099, 0x309A:
 			return 0
 		}
 		return 2
 	}
-	// Symbols and punctuation in these blocks are one cell wide. The gaps hold
-	// combining marks and format controls.
 	if r >= 0x2010 && r <= 0x2029 ||
 		r >= 0x202F && r <= 0x205F ||
 		r >= 0x2070 && r <= 0x20CF ||
