@@ -1,32 +1,62 @@
-# ranch benchmark harness
+# Ranch benchmark harness: a whole-application performance measurement methodology
 
-This folder is the whole-application self-measurement harness, not the
-per-component microbenchmarks. Component regression benchmarks stay in
-`*_test.go` files beside the code and run with `go test -bench`. This harness runs
-a real ranch application through the real runtime, engine, scopes, renderer, and
-`ranch.Options{In, Out}` loop, with the application attached to a pseudo terminal.
+## Abstract
 
-It is built from the standard library and this module only. There is no vtebench,
-notcurses-demo, or hyperfine dependency: the PTY driver, the reference terminal
-emulator, and all workloads live in this folder.
+This document describes the measurement harness for ranch applications. The harness evaluates a complete ranch application in a pseudo terminal, including its runtime, engine, scope system, renderer, and terminal output path. It combines deterministic workloads, a reference terminal screen model, explicit correctness checks, and distributional performance metrics. Results are reported as observations from one execution together with pass or fail checks, and repeated executions are required for statistical comparisons. The current implementation runs on Linux and measures frame production, terminal output, input latency, resize stability, and memory-mapped dataset handling.
 
-## Platform requirement
+## 1. Scope
 
-The harness requires a supported Unix platform. It currently runs on Linux only:
+The harness measures the whole application. Component regression benchmarks remain in `*_test.go` files beside the code and are executed with `go test -bench`. The harness starts a child process attached to a pseudo terminal and drives the `ranch.Runtime.Render` loop through `ranch.Options{In, Out}`. Rendering, state application, scope checks, cell diffing, escape-sequence encoding, and PTY writes all execute in the measured process. The parent process observes PTY output and process metrics.
 
-- PTY creation and resize use `/dev/ptmx` and `TIOCSWINSZ` ioctls.
-- CPU and RSS sampling read `/proc/<pid>/stat` and `/proc/<pid>/status`.
-- The memory scenario memory-maps the dataset with `syscall.Mmap`.
-- The resize scenario relies on the kernel delivering `SIGWINCH` to a child that
-  owns the PTY.
+The implementation uses the Go standard library and this module only. The PTY driver, reference terminal emulator, and all workloads are contained in this directory. The harness does not use vtebench, notcurses-demo, or hyperfine.
 
-On other operating systems the `bench` command builds a stub that prints a
-platform error and exits. Port `pty_linux.go`, `proc_linux.go`, and the build tags
-to add another Unix platform.
+## 2. Platform requirements
 
-## Running
+The harness requires a supported Unix platform and currently runs on Linux only. PTY creation and resizing use `/dev/ptmx` and `TIOCSWINSZ` ioctls. CPU and resident set size sampling read `/proc/<pid>/stat` and `/proc/<pid>/status`. The memory scenario maps its dataset with `syscall.Mmap`. The resize scenario depends on the kernel delivering `SIGWINCH` to a child process that owns the PTY.
 
-Run from the repository root:
+On other operating systems the `bench` command builds a stub that reports a platform error and exits. Porting the harness requires implementing `pty_linux.go` and `proc_linux.go` and updating the build tags for the target Unix platform.
+
+## 3. Measurement protocol
+
+The harness is designed so each reported result can be examined as evidence rather than a performance number alone.
+
+1. **Whole-application coverage.** Every scenario starts a child process on a PTY and drives the real `ranch.Runtime.Render` loop. Rendering, state application, scope checks, cell diffing, escape-sequence encoding, and PTY writes run in the measured process. The parent only observes PTY bytes and process metrics.
+2. **Reference terminal screen.** A terminal model in `emulator.go` decodes cursor controls, erase sequences, alternate screen handling, and Unicode grapheme clusters emitted by the writer into a cell grid. Correctness checks compare the resulting screen with expected properties, so an application cannot pass by skipping paint or emitting fewer cells than the screen requires.
+3. **Completion criteria before timing.** Each scenario defines explicit invariants before performance is reported. A single-cell change must modify exactly one cell, a full redraw must modify more than half of the screen, the final resized frame must contain a border at the viewport edges, and the last memory record must be readable after a jump. Timing measurements are reported together with these checks.
+4. **Separated correctness and performance.** `check` lines report deterministic pass or fail evidence. `metric` lines report observations, including distributions with p50, p95, p99, and maximum values when an event repeats. A single average is not used in place of the distribution.
+5. **Controlled environment.** Workloads are deterministic, the viewport is fixed by the PTY size, and the application receives no external input except through the PTY. The `time_to_first_frame` measurement includes process launch, Go runtime startup, file open, and mapping. Comparisons should use the same machine and Go version on an otherwise idle system and compare repeated before and after runs. Absolute values depend on hardware and terminal behavior.
+6. **Complete reporting.** Every check is printed, including failures. A failing check is reported as a finding about the application or the reference model rather than being suppressed.
+
+## 4. Workloads
+
+### 4.1 Render and throughput stress
+
+- `flood` starts a background producer that emits log lines in unthrottled 64-line batches into a bounded ring while the application renders the latest rows. The parent spaces key probes across the measurement window, pauses the producer, and then probes idle latency. Metrics are lines produced per second, bytes per second, and key latency under flood and idle conditions. Checks verify that keys are answered during the flood, the producer pauses, no keys are lost, and no panic occurs.
+- `animation` draws a full-viewport TrueColor grid from a 60 Hz state ticker. The ultra-wide profile is run with `-cols 300 -rows 100`. Metrics are observed frame updates and FPS, frame interval distribution, dropped counter jumps, percentage of one CPU core, bytes per second, bytes per update, and screen clears. Checks verify that animation advances, no long stall occurs, the process remains alive, and no panic occurs.
+- `diff` toggles one header cell between `1` and `0` and inverts every body cell with `f`. Metrics are changed cells and PTY bytes for each change, the ratio between them, and bytes per changed cell on a full frame. Checks verify that the one-cell change touches exactly one cell and remains within 64 bytes, the full change repaints more than half of the screen, and the one-cell frame is at least 10 times cheaper.
+
+### 4.2 Unicode and text layout
+
+- `unicode` renders a 64-column bordered box containing mixed Latin and CJK text, a ZWJ family emoji, a skin-tone modifier, a regional-indicator flag, combining marks, Hebrew and Arabic mixed with English, and a long ideograph row. Metrics are the box width and the right-border column on each content row. Checks verify the left and right borders at fixed columns, all four corners, that no cells lie outside the box, and that each expected row token is present. On a border failure the screen rows are printed for diagnosis.
+
+### 4.3 Input latency and concurrency
+
+- `latency` measures idle key-to-reference-screen latency with probes, then writes a contiguous burst of printable keys. This burst represents the terminal paste-equivalent workload; ranch ignores paste events. The scenario waits for the final count, checks that no keys were lost, and measures one post-burst probe. Metrics are idle latency distribution, burst settle time, burst throughput, post-burst latency, and final key count. Checks verify that idle probes are answered, the burst settles at the exact count, the post-burst probe is answered, no keys are lost, and no panic occurs.
+- `resize` runs a 30 Hz state ticker while resizing the PTY through `10x5`, `14x6`, `20x8`, near-final, and larger-than-final sizes in 1 to 3 ms steps, then sets the final size. Metrics are storm time, settle time, and screen clears. Checks verify that the process remains alive, no panic occurs, the final size is rendered, and the full-viewport border is intact on the final frame.
+
+### 4.4 Memory and large datasets
+
+- `memory` creates or reuses a fixed-record dataset with a default size of `512M`; `-data-size 5G` selects the multi-gigabyte profile. A child process maps the file read-only and renders only the visible records. Keys `j` and `k` move by line, `d` and `u` move by page, `g` moves to the top, and `b` moves to the bottom. Metrics are record count, fixture setup time excluded from application timing, time to first frame, RSS before and after a bottom jump, RSS delta, and jump latency. Checks verify that the first frame shows line 0, the bottom jump shows the expected record prefix, `g` returns to line 0, the first frame completes under 1 second, RSS growth remains under 64 MiB, the process remains alive, and no panic occurs.
+
+## 5. Reference width model and limitations
+
+The terminal emulator segments printable text into Unicode grapheme clusters using the in-repo Unicode tables and assigns each cluster its monospace width. Terminals differ in the treatment of zero-width joiners and emoji modifiers. A border check failure on a ZWJ or skin-tone row therefore indicates that ranch's cell accounting disagrees with a grapheme-aware terminal model. Bidirectional text rows are checked in logical order and for border geometry only; visual reordering is a terminal-side behavior and is not asserted.
+
+Additional limitations are as follows. The PTY observer measures bytes and reference screen updates; display photons and compositor latency are not measured. CPU percentage is derived from `/proc/<pid>/stat` using Linux `USER_HZ`. RSS includes file-backed pages touched through `mmap`. The page cache is warm after fixture creation because cold-cache runs require system cache clearing outside the harness. Flicker is not directly observable, so the resize scenario reports screen clears instead. Benchmarks produce single-run scenario reports; statistical A/B comparisons require repeated executions on the same setup, and the package `go test -bench` suites should be compared with `benchstat`.
+
+## 6. Execution
+
+Run the harness from the repository root:
 
 ```sh
 go run ./bench                         # all scenarios
@@ -36,11 +66,7 @@ go run ./bench -data-size 5G memory     # multi-gigabyte dataset profile
 go run -race ./bench resize             # race detector on the parent and child
 ```
 
-The parent re-executes its own binary with `RANCH_BENCH_SCENARIO` set, so a
-`go build -race` or `go run -race` parent also starts a race-instrumented child.
-Any race or panic printed to the PTY is flagged by the `no_panic_output` check.
-Use `-race` for correctness checks and compare timings from a normal build only,
-because the race detector changes execution time.
+The parent re-executes its own binary with `RANCH_BENCH_SCENARIO` set, so a parent started with `go build -race` or `go run -race` also starts a race-instrumented child. Any race or panic printed to the PTY is flagged by the `no_panic_output` check. The `-race` option should be used for correctness checks; timing comparisons should use a normal build because the race detector changes execution time.
 
 Flags:
 
@@ -49,125 +75,11 @@ Flags:
 - `-probes`: key probes for `flood` and `latency`, default `20`.
 - `-burst`: key count for the `latency` burst, default `1000`.
 - `-storm`: resize steps for the `resize` storm, default `60`.
-- `-data-size`: dataset size for `memory`, default `512M`; accepts `K`, `M`, `G`.
-- `-data-file`: explicit dataset path; the default lives under the user cache
-  directory, not `/tmp`, so large files do not consume tmpfs memory.
+- `-data-size`: dataset size for `memory`, default `512M`; accepts `K`, `M`, and `G`.
+- `-data-file`: explicit dataset path; the default is under the user cache directory so large files do not consume tmpfs memory.
 - `-record-size`: fixed record size for the `memory` dataset, default `64`.
 - `-list`: print the scenario names.
 
-## Fair-proof method
+## 7. Interpreting failures
 
-The harness is designed so a result can be read as evidence, not just a number:
-
-1. Whole application, not a function. Every scenario starts a child on a PTY and
-   drives the real `ranch.Runtime.Render` loop. Rendering, state application,
-   scope checks, cell diffing, escape-sequence encoding, and PTY writes all run
-   in the measured process. The parent only observes PTY bytes and process
-   metrics.
-2. Reference terminal screen. A small terminal model in `emulator.go` decodes the
-   writer's cursor controls, erase sequences, alternate screen, and Unicode
-   grapheme clusters into a cell grid. Correctness checks compare against that
-   screen, so an application cannot score well by silently skipping paint or
-   writing fewer cells than the screen needs.
-3. Completion criteria before timing. Each scenario has explicit invariants: a
-   single-cell change must change exactly one cell, a full redraw must change more
-   than half the screen, the final resized frame must have a border at the
-   viewport edges, the last memory record must be readable after a jump. Timing
-   numbers are reported next to those checks.
-4. Separated correctness and performance. `check` lines are deterministic
-   pass/fail evidence. `metric` lines are observations, including distributions
-   (p50, p95, p99, max) where the event repeats. Do not collapse a run to a single
-   average.
-5. Controlled environment. Workloads are deterministic, the viewport is fixed by
-   the PTY size, the application has no external input except the PTY, and
-   `time_to_first_frame` includes process launch, Go runtime startup, file open,
-   and mapping. For comparisons, run each scenario on the same machine and Go
-   version, on an otherwise idle system, and compare before/after over repeated
-   runs; absolute values are hardware and terminal dependent.
-6. No cherry-picking. Every check is printed, including failures. A failing check
-   is a finding about the application or the reference model, not a suppressed
-   result.
-
-### Reference width model and limits
-
-The emulator segments printable text into Unicode grapheme clusters with the
-in-repo Unicode tables and uses the cluster's monospace width. Terminals differ for zero-width
-joiners and emoji modifiers, so a border check failure on a ZWJ or skin-tone row
-means ranch's cell accounting disagrees with a grapheme-aware terminal model.
-BiDi rows are checked in logical order and for border geometry; visual reordering
-is a terminal-side behavior and is not asserted.
-
-Other limits: the PTY observer sees bytes and reference screen updates, not
-display photons or compositor latency; CPU percent comes from `/proc/<pid>/stat`
-with Linux `USER_HZ`; RSS includes file-backed pages touched through `mmap`; the
-page cache is warm after fixture creation because cold-cache runs need system
-cache clearing outside this harness; flicker is not directly observable, so the
-resize scenario reports screen clears instead. Benchmarks are single-run scenario
-reports; for statistical A/B comparisons run the command several times on the
-same setup (and use `benchstat` for the package `go test -bench` suites).
-
-## Scenarios
-
-### 1. Render and throughput stress
-
-- `flood`: a background producer emits log lines in unthrottled 64-line batches
-  into a bounded ring while the app renders the latest rows. The parent spaces
-  key probes across the measurement window, then pauses the producer and probes
-  idle latency. Metrics: lines produced per second, bytes per second, key latency
-  under flood and idle. Checks: keys answered during flood, producer paused, no
-  lost keys, no panic.
-- `animation`: draws a full-viewport TrueColor grid from a 60 Hz state ticker.
-  Run with `-cols 300 -rows 100` for the ultra-wide profile. Metrics: observed
-  frame updates and FPS, frame interval distribution, dropped counter jumps,
-  percent of one CPU core, bytes per second, bytes per update, screen clears.
-  Checks: animation advanced, no long stall, process alive, no panic.
-- `diff`: toggles exactly one header cell with `1`/`0` and inverts every body cell
-  with `f`. Metrics: changed cells and PTY bytes for each change, ratio, bytes per
-  changed cell on a full frame. Checks: the one-cell change touched exactly one
-  cell and stayed within 64 bytes, the full change repainted more than half the
-  screen, and the one-cell frame was at least 10x cheaper.
-
-### 2. Unicode and text layout torture
-
-- `unicode`: a 64-column bordered box with mixed Latin/CJK content, a ZWJ family
-  emoji, a skin-tone modifier, a regional-indicator flag, combining marks,
-  Hebrew/Arabic mixed with English, and a long ideograph row. Metrics: box width
-  and right-border column on each content row. Checks: left and right borders at
-  fixed columns, all four corners, no cells outside the box, and each expected row
-  token present. On a border failure the screen rows are printed for diagnosis.
-
-### 3. Input latency and concurrency
-
-- `latency`: measures idle key-to-reference-screen latency with probes, then
-  writes a contiguous burst of printable keys (the terminal paste-equivalent
-  workload; ranch ignores paste events), waits for the final count, checks no keys
-  were lost, and measures one post-burst probe. Metrics: idle latency
-  distribution, burst settle time, burst throughput, post-burst latency, final
-  key count. Checks: idle probes answered, burst settled with the exact count,
-  post-burst probe answered, no lost keys, no panic.
-- `resize`: with a 30 Hz state ticker running, resizes the PTY through tiny
-  `10x5`, `14x6`, `20x8`, near-final, and larger-than-final sizes at 1-3 ms steps,
-  then sets the final size. Metrics: storm time, settle time, screen clears.
-  Checks: process alive, no panic, final size rendered, full-viewport border
-  intact on the final frame.
-
-### 4. Memory and massive dataset handling
-
-- `memory`: creates or reuses a fixed-record dataset (default `512M`; use
-  `-data-size 5G` for the multi-gigabyte profile), then a child memory-maps it
-  read-only and renders only the visible records. Keys: `j`/`k` line,
-  `d`/`u` page, `g` top, `b` bottom. Metrics: record count, fixture setup time
-  (excluded from app timing), time to first frame, RSS before and after a
-  bottom jump, RSS delta, jump latency. Checks: first frame shows line 0, the
-  bottom jump shows the expected record prefix, `g` returns to line 0, first
-  frame under 1s, RSS growth under 64 MiB, process alive, no panic.
-
-## Reading failures
-
-- `unicode` right-border failure on the emoji row is a real width model
-  mismatch: the reference emulator uses grapheme cluster widths, while ranch
-  accounts cells per rune.
-- `latency` `burst_settled` or `no_lost_keys` failure means the input pipeline
-  dropped events under a burst instead of applying all of them.
-- A `panic`, `fatal error`, or `runtime error` in the child output fails every
-  scenario that scans for it.
+A `unicode` right-border failure on the emoji row indicates a width model mismatch: the reference emulator uses grapheme cluster widths, while ranch accounts for cells per rune. A `latency` `burst_settled` or `no_lost_keys` failure indicates that the input pipeline dropped events under a burst instead of applying all of them. A `panic`, `fatal error`, or `runtime error` in the child output fails every scenario that scans for it.
