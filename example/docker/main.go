@@ -48,6 +48,9 @@ type DockerState struct {
 	Scroll     int
 	Err        string
 	Message    string
+	// ListWidth is the container list width while the details panel shows.
+	// Zero uses the default split. The store version makes a drag redraw.
+	ListWidth int
 }
 
 // dockerClient is a stdlib HTTP client over a Docker Unix socket.
@@ -164,9 +167,6 @@ type App struct {
 	// scrollMotion is the animated scroll offset, written by UseMotion during
 	// Render.
 	scrollMotion float64
-	// listWidth is the width of the container list when the details panel is
-	// shown. Zero uses the default split, and dragging the divider updates it.
-	listWidth int
 	// width is the last terminal width, used to clamp a divider drag.
 	width int
 }
@@ -445,11 +445,11 @@ func (app *App) Render() ranch.Element {
 	showDetail := width >= 48
 	leftWidth := width
 	if showDetail {
-		if app.listWidth == 0 {
-			app.listWidth = clamp(width/2, 28, 44)
+		listWidth := state.ListWidth
+		if listWidth == 0 {
+			listWidth = clamp(width/2, 28, 44)
 		}
-		app.listWidth = clamp(app.listWidth, 20, max(width-24, 20))
-		leftWidth = app.listWidth
+		leftWidth = clamp(listWidth, 20, max(width-24, 20))
 	}
 	stateWidth := 7
 	nameColWidth := clamp(leftWidth/3, 10, 20)
@@ -568,7 +568,13 @@ func (app *App) Render() ranch.Element {
 			},
 			Resize: ranch.ResizeRight,
 			OnResize: func(delta ranch.Size) {
-				app.listWidth = clamp(app.listWidth+delta.Width, 20, max(app.width-24, 20))
+				app.Store.Update(func(state *DockerState) {
+					base := state.ListWidth
+					if base == 0 {
+						base = clamp(app.width/2, 28, 44)
+					}
+					state.ListWidth = clamp(base+delta.Width, 20, max(app.width-24, 20))
+				})
 			},
 		})
 		detail := []ranch.Element{ranch.Text{
