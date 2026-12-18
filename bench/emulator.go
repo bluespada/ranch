@@ -73,20 +73,26 @@ func (e *emulator) resize(width, height int) {
 	e.wrap = false
 }
 
+// processSyncBuffer commits a complete synchronized update once its end marker
+// is buffered, and leaves a partial one for the next chunk.
+func (e *emulator) processSyncBuffer() {
+	idx := bytes.Index(e.syncBuf, []byte(syncEnd))
+	if idx < 0 {
+		return
+	}
+	body := append([]byte(nil), e.syncBuf[:idx]...)
+	rest := append([]byte(nil), e.syncBuf[idx+len(syncEnd):]...)
+	e.syncBuf = e.syncBuf[:0]
+	e.sync = false
+	e.write(body)
+	e.write([]byte(syncEnd))
+	e.write(rest)
+}
+
 func (e *emulator) write(data []byte) {
 	if e.sync {
 		e.syncBuf = append(e.syncBuf, data...)
-		idx := bytes.Index(e.syncBuf, []byte(syncEnd))
-		if idx < 0 {
-			return
-		}
-		body := append([]byte(nil), e.syncBuf[:idx]...)
-		rest := append([]byte(nil), e.syncBuf[idx+len(syncEnd):]...)
-		e.syncBuf = e.syncBuf[:0]
-		e.sync = false
-		e.write(body)
-		e.write([]byte(syncEnd))
-		e.write(rest)
+		e.processSyncBuffer()
 		return
 	}
 	if len(e.tailUTF8) > 0 {
@@ -118,6 +124,7 @@ func (e *emulator) write(data []byte) {
 				e.state = emuGround
 				if e.sync {
 					e.syncBuf = append(e.syncBuf, data[i:]...)
+					e.processSyncBuffer()
 					return
 				}
 			} else if b == 0x1b {
