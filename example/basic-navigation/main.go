@@ -4,9 +4,9 @@
 // Options.Mouse is true. SimplePage and ModalPage are separate Components with
 // their own state: pushing a new page creates a new SimplePage instance, and
 // closing it restores the previous page with its own count intact. Click
-// NavPush to push a SimplePage, NavPop to open a ModalPage over the current
-// page, and NavPushAndRemove to replace the whole stack. esc closes the top
-// route and q quits.
+// NavPush to push a SimplePage, NavModal to open a ModalPage over the current
+// page, NavPop to close the top route, and NavPushAndRemove to replace the
+// whole stack. esc closes the top route and q quits.
 //
 // The default draws inline below the prompt. Pass -alt to draw on the alternate
 // screen buffer.
@@ -67,10 +67,10 @@ func (app *App) pushPage() {
 	}()
 }
 
-// openModal demonstrates NavPop with a fresh ModalPage component.
+// openModal demonstrates NavModal with a fresh ModalPage component.
 func (app *App) openModal() {
 	go func() {
-		result, err := ranch.NavPop(NewModalPage(), "modal payload")
+		result, err := ranch.NavModal(NewModalPage(), "modal payload")
 		if err != nil {
 			app.setStatus(err.Error())
 			return
@@ -95,7 +95,7 @@ func (app *App) replaceStack() {
 // Keybinds implements ranch.KeyBinder. These global keys work on every page.
 func (app *App) Keybinds() []ranch.Keybind {
 	return []ranch.Keybind{
-		{Key: ranch.KeyEsc, Handler: func() { ranch.NavClose("closed") }},
+		{Key: ranch.KeyEsc, Handler: func() { ranch.NavPop("closed") }},
 		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q'}, Handler: ranch.Quit},
 	}
 }
@@ -124,7 +124,7 @@ func (app *App) Render() ranch.Element {
 				Child: fmt.Sprintf("base counter: %d · last result: %s", count, status),
 			},
 			button("NavPush: open a SimplePage", app.pushPage),
-			button("NavPop: open a ModalPage", app.openModal),
+			button("NavModal: open a ModalPage", app.openModal),
 			button("NavPushAndRemove: replace the stack", app.replaceStack),
 			button("Increment base counter", app.increment),
 			ranch.Text{
@@ -186,7 +186,7 @@ func (p *SimplePage) pushAnother() {
 // openModal opens a new ModalPage component over this page.
 func (p *SimplePage) openModal() {
 	go func() {
-		result, err := ranch.NavPop(NewModalPage(), "modal from SimplePage")
+		result, err := ranch.NavModal(NewModalPage(), "modal from SimplePage")
 		if err != nil {
 			p.setStatus(err.Error())
 			return
@@ -228,10 +228,10 @@ func (p *SimplePage) Render() ranch.Element {
 			ranch.Text{Child: fmt.Sprintf("last child result: %s", status)},
 			button("Increment this page's counter", p.increment),
 			button("NavPush: push another SimplePage", p.pushAnother),
-			button("NavPop: open a ModalPage", p.openModal),
+			button("NavModal: open a ModalPage", p.openModal),
 			button("NavPushAndRemove: replace the stack", p.replaceStack),
-			button("NavClose: close this page", func() {
-				ranch.NavClose("page closed")
+			button("NavPop: close this page", func() {
+				ranch.NavPop("page closed")
 			}),
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true},
@@ -289,8 +289,8 @@ func (m *ModalPage) Render() ranch.Element {
 			ranch.Text{Child: fmt.Sprintf("payload: %s", payload)},
 			ranch.Text{Child: fmt.Sprintf("this modal's counter: %d", count)},
 			button("Increment this modal's counter", m.increment),
-			button("NavClose: close this modal", func() {
-				ranch.NavClose("modal closed")
+			button("NavPop: close this modal", func() {
+				ranch.NavPop("modal closed")
 			}),
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true},

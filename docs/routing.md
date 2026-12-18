@@ -3,9 +3,9 @@
 ranch keeps a route stack on every running `Runtime`. The tree returned by the root component's `Render` method is the base page the stack paints over. Four functions drive the stack:
 
 - `NavPush(content, payload)` opens a page route.
-- `NavPop(content, payload)` opens a modal route above the current page.
+- `NavModal(content, payload)` opens a modal route above the current page.
 - `NavPushAndRemove(content, payload)` opens a page and removes every route below it.
-- `NavClose(data)` closes the top modal or page and returns `data` to its opener.
+- `NavPop(data)` closes the top modal or page and returns `data` to its opener.
 
 `content` may be a `Component`, an `Element`, or a `func() ranch.Element`, matching what `Runtime.Render` accepts. A `Component` is the usual choice for a page because it keeps its own state and lifecycle while the route stays mounted.
 
@@ -52,21 +52,21 @@ func (app *App) openDetails() {
 
 Each `Component` route is a separate component instance with its own state. The navigator renders it every frame, binds every state registered through its `StateSet`, applies its queued mutations before each frame, and calls `OnMount` when the route enters the stack and `OnUnmount` when it leaves. Pushing a second `DetailsPage` creates a second instance with its own counter; closing it restores the first instance and its state.
 
-`NavPush` blocks the calling goroutine until the route closes, then returns the data passed to `NavClose`:
+`NavPush` blocks the calling goroutine until the route closes, then returns the data passed to `NavPop`:
 
 ```go
-ranch.NavClose("selected item")
+ranch.NavPop("selected item")
 ```
 
-The render loop keeps drawing while the call waits. Call the opener in its own goroutine whenever it starts inside `Render`, a keybind handler, or an element handler; calling it synchronously on the render goroutine stops the loop. `NavClose` does not block and is safe from any callback or goroutine. Closing when no route is open does nothing; the base application tree is not a route.
+The render loop keeps drawing while the call waits. Call the opener in its own goroutine whenever it starts inside `Render`, a keybind handler, or an element handler; calling it synchronously on the render goroutine stops the loop. `NavPop` does not block and is safe from any callback or goroutine. Closing when no route is open does nothing; the base application tree is not a route.
 
 ## Modals
 
-`NavPop` opens a modal layer above the current page without removing it. The modal is centered over the page behind it and the page remains visible around it. Despite the Pop name, this call opens a popup; it does not close the current route.
+`NavModal` opens a modal layer above the current page without removing it. The modal is centered over the page behind it and the page remains visible around it.
 
 ```go
 go func() {
-	choice, err := ranch.NavPop(NewConfirmPage(), "delete this row?")
+	choice, err := ranch.NavModal(NewConfirmPage(), "delete this row?")
 	if err != nil {
 		return
 	}
@@ -76,7 +76,7 @@ go func() {
 }()
 ```
 
-A modal layer blocks pointer input, text selection, wheel scrolling, resize drags, and keyboard focus from reaching the page behind it. Controls inside the modal still receive clicks, selection, scrolling, and input focus. Close the modal with `NavClose(data)`; the modal's opener receives `data`.
+A modal layer blocks pointer input, text selection, wheel scrolling, resize drags, and keyboard focus from reaching the page behind it. Controls inside the modal still receive clicks, selection, scrolling, and input focus. Close the modal with `NavPop(data)`; the modal's opener receives `data`.
 
 ## Clearing the stack
 
@@ -96,7 +96,7 @@ Use this after sign-in or when finishing a wizard to replace the stack. Each rem
 
 ## Route content and payload
 
-A route passed to `NavPush`, `NavPop`, or `NavPushAndRemove` can be:
+A route passed to `NavPush`, `NavModal`, or `NavPushAndRemove` can be:
 
 - a `Component`, which keeps per-route state and lifecycle and is rendered every frame;
 - an `Element`, drawn as a static tree every frame;
@@ -140,7 +140,7 @@ go func() {
 
 The openers return `(data, error)`:
 
-- `(data, nil)` when `NavClose(data)` closes the route.
+- `(data, nil)` when `NavPop(data)` closes the route.
 - `ErrNoNavigator` when no `Runtime.Render` loop is running.
 - `ErrNavigatorClosed` when the render loop ends before the route opens or while the call is waiting.
 - `ErrRouteRemoved` when `NavPushAndRemove` removes the route before it closes.
@@ -161,4 +161,8 @@ type InputBlocker interface {
 
 A node whose element reports true shields elements painted before it across the node's layout rect. Click, selection, resize, scrollbar, scroll, and focus hit testing stop at the blocker; `Node.InputBlockedAt(p)` reports whether a point is covered by one. The navigator's modal layer implements this interface. A custom element that paints its own overlay can implement it too.
 
-Run `go run ./example/basic-navigation` for a mouse-driven inline example with separate `SimplePage` and `ModalPage` components, each owning its own state, using `NavPush`, `NavPop`, and `NavPushAndRemove`. Pass `-alt` to draw on the alternate screen buffer.
+Run `go run ./example/basic-navigation` for a mouse-driven inline example with separate `SimplePage` and `ModalPage` components, each owning its own state, using `NavPush`, `NavModal`, `NavPop`, and `NavPushAndRemove`. Pass `-alt` to draw on the alternate screen buffer.
+
+## Earlier names
+
+Earlier builds named the modal opener `NavPop` and the closer `NavClose`. Use `NavModal` and `NavPop`.

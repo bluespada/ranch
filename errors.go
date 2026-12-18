@@ -34,7 +34,7 @@ var (
 	// ErrNavigatorClosed reports a navigation call whose render loop ended
 	// before the route opened or closed.
 	ErrNavigatorClosed = errors.New("ranch: navigator closed")
-	// ErrNilRoute reports NavPush, NavPop, or NavPushAndRemove called without
+	// ErrNilRoute reports NavPush, NavModal, or NavPushAndRemove called without
 	// route content.
 	ErrNilRoute = errors.New("ranch: nil route")
 	// ErrRouteType reports route content that is not a Component, an Element, or

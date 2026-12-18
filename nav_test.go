@@ -80,7 +80,7 @@ func TestNavPush(t *testing.T) {
 			t.Fatalf("payload = %v, want note", entries[0].payload)
 		}
 
-		NavClose("saved")
+		NavPop("saved")
 		outcome := awaitNavOutcome(t, outcomes)
 		if outcome.err != nil || outcome.data != "saved" {
 			t.Fatalf("NavPush() = %v, %v, want saved, nil", outcome.data, outcome.err)
@@ -95,7 +95,7 @@ func TestNavPush(t *testing.T) {
 		second := startNavOpen(func() (any, error) { return NavPush(Text{Child: "second"}, nil) })
 		waitNavRoutes(t, runtime, 2)
 
-		NavClose("second")
+		NavPop("second")
 		if outcome := awaitNavOutcome(t, second); outcome.err != nil || outcome.data != "second" {
 			t.Fatalf("second NavPush() = %v, %v, want second, nil", outcome.data, outcome.err)
 		}
@@ -104,7 +104,7 @@ func TestNavPush(t *testing.T) {
 			t.Fatal("first page was closed with the second")
 		}
 
-		NavClose("first")
+		NavPop("first")
 		if outcome := awaitNavOutcome(t, first); outcome.err != nil || outcome.data != "first" {
 			t.Fatalf("first NavPush() = %v, %v, want first, nil", outcome.data, outcome.err)
 		}
@@ -112,12 +112,12 @@ func TestNavPush(t *testing.T) {
 	})
 }
 
-func TestNavPop(t *testing.T) {
+func TestNavModal(t *testing.T) {
 	t.Run("should_open_a_modal_above_the_base_and_close_with_data", func(t *testing.T) {
 		runtime := newNavTestRuntime(t)
 		base := &Text{Child: "base"}
 		modal := &Text{Child: "modal"}
-		outcomes := startNavOpen(func() (any, error) { return NavPop(modal, "payload") })
+		outcomes := startNavOpen(func() (any, error) { return NavModal(modal, "payload") })
 		waitNavRoutes(t, runtime, 1)
 
 		entries := runtime.nav.snapshot()
@@ -139,10 +139,10 @@ func TestNavPop(t *testing.T) {
 			t.Fatalf("second layer = %T, want the modal route", layers.layers[1])
 		}
 
-		NavClose("closed")
+		NavPop("closed")
 		outcome := awaitNavOutcome(t, outcomes)
 		if outcome.err != nil || outcome.data != "closed" {
-			t.Fatalf("NavPop() = %v, %v, want closed, nil", outcome.data, outcome.err)
+			t.Fatalf("NavModal() = %v, %v, want closed, nil", outcome.data, outcome.err)
 		}
 		beginFrame(Env{})
 		tree = runtime.nav.view(base)
@@ -157,7 +157,7 @@ func TestNavPop(t *testing.T) {
 		base := &Text{Child: "base"}
 		modal := &Text{Child: "modal"}
 		page := &Text{Child: "page"}
-		modalOutcome := startNavOpen(func() (any, error) { return NavPop(modal, nil) })
+		modalOutcome := startNavOpen(func() (any, error) { return NavModal(modal, nil) })
 		waitNavRoutes(t, runtime, 1)
 		pageOutcome := startNavOpen(func() (any, error) { return NavPush(page, nil) })
 		waitNavRoutes(t, runtime, 2)
@@ -169,7 +169,7 @@ func TestNavPop(t *testing.T) {
 			t.Fatalf("view() = %#v, want the opaque page", tree)
 		}
 
-		NavClose("page")
+		NavPop("page")
 		if outcome := awaitNavOutcome(t, pageOutcome); outcome.err != nil || outcome.data != "page" {
 			t.Fatalf("page NavPush() = %v, %v, want page, nil", outcome.data, outcome.err)
 		}
@@ -180,9 +180,9 @@ func TestNavPop(t *testing.T) {
 			t.Fatalf("view() = %T, want the modal layer again", tree)
 		}
 
-		NavClose(nil)
+		NavPop(nil)
 		if outcome := awaitNavOutcome(t, modalOutcome); outcome.err != nil || outcome.data != nil {
-			t.Fatalf("modal NavPop() = %v, %v, want nil, nil", outcome.data, outcome.err)
+			t.Fatalf("modal NavModal() = %v, %v, want nil, nil", outcome.data, outcome.err)
 		}
 	})
 }
@@ -192,7 +192,7 @@ func TestNavPushAndRemove(t *testing.T) {
 		runtime := newNavTestRuntime(t)
 		first := startNavOpen(func() (any, error) { return NavPush(Text{Child: "first"}, nil) })
 		waitNavRoutes(t, runtime, 1)
-		second := startNavOpen(func() (any, error) { return NavPop(Text{Child: "modal"}, nil) })
+		second := startNavOpen(func() (any, error) { return NavModal(Text{Child: "modal"}, nil) })
 		waitNavRoutes(t, runtime, 2)
 
 		replacement := startNavOpen(func() (any, error) {
@@ -210,7 +210,7 @@ func TestNavPushAndRemove(t *testing.T) {
 			t.Fatalf("entries = %+v, want only the replacement page", entries)
 		}
 
-		NavClose("done")
+		NavPop("done")
 		if outcome := awaitNavOutcome(t, replacement); outcome.err != nil || outcome.data != "done" {
 			t.Fatalf("NavPushAndRemove() = %v, %v, want done, nil", outcome.data, outcome.err)
 		}
@@ -227,7 +227,7 @@ func TestNavigationErrors(t *testing.T) {
 		if _, err := NavPush(Text{Child: "page"}, nil); !errors.Is(err, ErrNoNavigator) {
 			t.Fatalf("NavPush() error = %v, want ErrNoNavigator", err)
 		}
-		NavClose(nil)
+		NavPop(nil)
 	})
 
 	t.Run("should_reject_nil_routes", func(t *testing.T) {
@@ -235,8 +235,8 @@ func TestNavigationErrors(t *testing.T) {
 		if _, err := NavPush(nil, nil); !errors.Is(err, ErrNilRoute) {
 			t.Fatalf("NavPush(nil) error = %v, want ErrNilRoute", err)
 		}
-		if _, err := NavPop(Page{}, nil); !errors.Is(err, ErrNilRoute) {
-			t.Fatalf("NavPop(Page{}) error = %v, want ErrNilRoute", err)
+		if _, err := NavModal(Page{}, nil); !errors.Is(err, ErrNilRoute) {
+			t.Fatalf("NavModal(Page{}) error = %v, want ErrNilRoute", err)
 		}
 	})
 
@@ -249,13 +249,13 @@ func TestNavigationErrors(t *testing.T) {
 
 	t.Run("should_unblock_openers_when_the_navigator_shuts_down", func(t *testing.T) {
 		runtime := newNavTestRuntime(t)
-		outcomes := startNavOpen(func() (any, error) { return NavPop(Text{Child: "modal"}, nil) })
+		outcomes := startNavOpen(func() (any, error) { return NavModal(Text{Child: "modal"}, nil) })
 		waitNavRoutes(t, runtime, 1)
 
 		runtime.nav.shutdown(ErrNavigatorClosed)
 
 		if outcome := awaitNavOutcome(t, outcomes); !errors.Is(outcome.err, ErrNavigatorClosed) {
-			t.Fatalf("NavPop() error = %v, want ErrNavigatorClosed", outcome.err)
+			t.Fatalf("NavModal() error = %v, want ErrNavigatorClosed", outcome.err)
 		}
 		if _, err := NavPush(Text{Child: "page"}, nil); !errors.Is(err, ErrNavigatorClosed) {
 			t.Fatalf("NavPush() after shutdown error = %v, want ErrNavigatorClosed", err)
@@ -289,7 +289,7 @@ func TestPageRoute(t *testing.T) {
 			t.Fatal("needsFrame() = false, want true after the state read by the route changed")
 		}
 
-		NavClose(nil)
+		NavPop(nil)
 		awaitNavOutcome(t, outcomes)
 	})
 
@@ -378,7 +378,7 @@ func TestComponentRoute(t *testing.T) {
 			t.Fatalf("view() = %T %#v, want second/two/5", tree, tree)
 		}
 
-		NavClose("second done")
+		NavPop("second done")
 		if outcome := awaitNavOutcome(t, secondOutcome); outcome.err != nil || outcome.data != "second done" {
 			t.Fatalf("second NavPush() = %v, %v, want second done, nil", outcome.data, outcome.err)
 		}
@@ -393,7 +393,7 @@ func TestComponentRoute(t *testing.T) {
 			t.Fatalf("restored view() = %T %#v, want first/one/2 with its state kept", tree, tree)
 		}
 
-		NavClose("first done")
+		NavPop("first done")
 		if outcome := awaitNavOutcome(t, firstOutcome); outcome.err != nil || outcome.data != "first done" {
 			t.Fatalf("first NavPush() = %v, %v, want first done, nil", outcome.data, outcome.err)
 		}
@@ -406,7 +406,7 @@ func TestComponentRoute(t *testing.T) {
 	t.Run("should_call_unmount_on_shutdown", func(t *testing.T) {
 		runtime := newNavTestRuntime(t)
 		page := newNavTestPage("open")
-		outcomes := startNavOpen(func() (any, error) { return NavPop(page, nil) })
+		outcomes := startNavOpen(func() (any, error) { return NavModal(page, nil) })
 		waitNavRoutes(t, runtime, 1)
 		runtime.nav.prepare()
 
@@ -416,7 +416,7 @@ func TestComponentRoute(t *testing.T) {
 			t.Fatalf("unmounts = %d, want 1", page.unmounts)
 		}
 		if outcome := awaitNavOutcome(t, outcomes); !errors.Is(outcome.err, ErrNavigatorClosed) {
-			t.Fatalf("NavPop() error = %v, want ErrNavigatorClosed", outcome.err)
+			t.Fatalf("NavModal() error = %v, want ErrNavigatorClosed", outcome.err)
 		}
 	})
 
@@ -432,7 +432,7 @@ func TestComponentRoute(t *testing.T) {
 		if text, ok := tree.(Text); !ok || text.Child != "from func" {
 			t.Fatalf("view() = %T %#v, want from func", tree, tree)
 		}
-		NavClose(nil)
+		NavPop(nil)
 		awaitNavOutcome(t, outcomes)
 	})
 }
@@ -504,7 +504,7 @@ func TestRuntimeComponentRoute(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 
-	NavClose("done")
+	NavPop("done")
 	if outcome := awaitNavOutcome(t, outcomes); outcome.err != nil || outcome.data != "done" {
 		t.Fatalf("NavPush() = %v, %v, want done, nil", outcome.data, outcome.err)
 	}
@@ -545,7 +545,7 @@ func TestNavModalBlocksPointerInput(t *testing.T) {
 			Text{Child: "modal"},
 		},
 	}
-	outcomes := startNavOpen(func() (any, error) { return NavPop(modal, nil) })
+	outcomes := startNavOpen(func() (any, error) { return NavModal(modal, nil) })
 	waitNavRoutes(t, runtime, 1)
 
 	beginFrame(Env{Terminal: Size{Width: 20, Height: 5}})
@@ -586,7 +586,7 @@ func TestNavModalBlocksPointerInput(t *testing.T) {
 		t.Fatalf("clicks = modal %d, base %d, want modal 1 and base 0", modalClicks, baseClicks)
 	}
 
-	NavClose(nil)
+	NavPop(nil)
 	awaitNavOutcome(t, outcomes)
 }
 
@@ -641,7 +641,7 @@ func TestRuntimeNavigation(t *testing.T) {
 			return NavPush(Text{Child: "details"}, nil)
 		})
 		waitNavRoutes(t, runtime, 1)
-		NavClose("saved")
+		NavPop("saved")
 		if outcome := awaitNavOutcome(t, outcomes); outcome.err != nil || outcome.data != "saved" {
 			t.Fatalf("NavPush() = %v, %v, want saved, nil", outcome.data, outcome.err)
 		}
@@ -674,7 +674,7 @@ func TestRuntimeNavigation(t *testing.T) {
 		waitFirstFrame(t, root)
 
 		outcomes := startNavOpen(func() (any, error) {
-			return NavPop(Text{Child: "modal"}, nil)
+			return NavModal(Text{Child: "modal"}, nil)
 		})
 		waitNavRoutes(t, runtime, 1)
 		runtime.Quit()
@@ -688,7 +688,7 @@ func TestRuntimeNavigation(t *testing.T) {
 			t.Fatal("Render did not stop")
 		}
 		if outcome := awaitNavOutcome(t, outcomes); !errors.Is(outcome.err, ErrNavigatorClosed) {
-			t.Fatalf("NavPop() error = %v, want ErrNavigatorClosed", outcome.err)
+			t.Fatalf("NavModal() error = %v, want ErrNavigatorClosed", outcome.err)
 		}
 	})
 }

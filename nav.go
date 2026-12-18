@@ -9,7 +9,7 @@ import (
 )
 
 // Page is an element whose tree is built on every frame by Build. Pass a Page
-// to NavPush, NavPop, or NavPushAndRemove when an Element route needs to read
+// to NavPush, NavModal, or NavPushAndRemove when an Element route needs to read
 // application state or the payload it was opened with. For a route with its own
 // state and lifecycle, pass a Component instead:
 //
@@ -55,7 +55,7 @@ func (p Page) Paint(painter *Painter) {
 }
 
 // NavPayload reports the payload passed when the route currently being built
-// was opened by NavPush, NavPop, or NavPushAndRemove. It returns nil outside a
+// was opened by NavPush, NavModal, or NavPushAndRemove. It returns nil outside a
 // route frame and for the application base tree.
 func NavPayload() any {
 	if frameSession == nil {
@@ -65,7 +65,7 @@ func NavPayload() any {
 }
 
 // NavPush opens a page route showing content and waits until the route closes.
-// It returns the data passed to NavClose, or an error when the route could not
+// It returns the data passed to NavPop, or an error when the route could not
 // open or was removed before it closed.
 //
 // NavPush blocks the calling goroutine until the page closes. The render loop
@@ -87,30 +87,26 @@ func NavPayload() any {
 // payload is available to the route through NavPayload.
 //
 // A page is opaque: it replaces the page underneath until it closes. To keep
-// the current page visible behind the new route, use NavPop.
+// the current page visible behind the new route, use NavModal.
 func NavPush(content any, payload any) (any, error) {
 	return activeNavigation(func(n *navigator) (any, error) {
 		return n.open(content, payload, navPage, false)
 	})
 }
 
-// NavPop opens a modal route showing content above the current page and waits
-// until the route closes. It returns the data passed to NavClose, or an error
+// NavModal opens a modal route showing content above the current page and waits
+// until the route closes. It returns the data passed to NavPop, or an error
 // when the route could not open or was removed before it closed.
-//
-// The Pop name marks this as the popup opener: the call pushes a modal layer
-// instead of removing the current route. Use NavClose to close the modal and
-// resolve this call with its data.
 //
 // The modal is centered over the page behind it and blocks pointer input,
 // selection, scrolling, resizing, and keyboard focus from reaching the page
 // underneath. The page behind stays visible around the modal. content accepts
 // the same Component, Element, and func() Element forms as NavPush.
 //
-// Like NavPush, NavPop blocks until the route closes. Call it from a goroutine
+// Like NavPush, NavModal blocks until the route closes. Call it from a goroutine
 // when starting it from an input handler or Render. payload is available to the
 // route through NavPayload.
-func NavPop(content any, payload any) (any, error) {
+func NavModal(content any, payload any) (any, error) {
 	return activeNavigation(func(n *navigator) (any, error) {
 		return n.open(content, payload, navModal, false)
 	})
@@ -118,12 +114,12 @@ func NavPop(content any, payload any) (any, error) {
 
 // NavPushAndRemove opens a page route and removes every page and modal already
 // on the navigation stack below it. Routes removed this way return
-// ErrRouteRemoved from their NavPush, NavPop, or NavPushAndRemove call. The
+// ErrRouteRemoved from their NavPush, NavModal, or NavPushAndRemove call. The
 // root application tree stays underneath and is shown again when the new page
 // closes.
 //
 // Like the other openers, NavPushAndRemove blocks until the new page closes and
-// returns the data passed to NavClose. content accepts the same Component,
+// returns the data passed to NavPop. content accepts the same Component,
 // Element, and func() Element forms as NavPush. Call it from a goroutine when
 // starting it from an input handler or Render.
 func NavPushAndRemove(content any, payload any) (any, error) {
@@ -132,13 +128,13 @@ func NavPushAndRemove(content any, payload any) (any, error) {
 	})
 }
 
-// NavClose closes the top modal or page and resolves the NavPush, NavPop, or
+// NavPop closes the top modal or page and resolves the NavPush, NavModal, or
 // NavPushAndRemove call that opened it with data. It does nothing when no route
 // is open; the root application is not a route and cannot be closed this way.
 //
-// NavClose is safe to call from any goroutine, including an element click
-// handler or a key handler.
-func NavClose(data any) {
+// NavPop is safe to call from any goroutine, including an element click handler
+// or a key handler.
+func NavPop(data any) {
 	runtime := activeRuntime.Load()
 	if runtime == nil || runtime.nav == nil {
 		return
