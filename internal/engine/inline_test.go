@@ -326,7 +326,7 @@ func TestDrawInlineBlock(t *testing.T) {
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
 		}
-		const want = "\x1b[2J\x1b[H\x1b[3Ja\r\nb\x1b[1;1H"
+		const want = "\x1b[?2026h\x1b[2J\x1b[H\x1b[3Ja\r\nb\x1b[1;1H\x1b[?2026l"
 		if out.String() != want {
 			t.Fatalf("output = %q, want %q", out.String(), want)
 		}
@@ -470,11 +470,14 @@ func TestResizeTo(t *testing.T) {
 		engine.resizeTo(element.Size{Width: 30, Height: 12})
 		engine.term.Flush()
 
-		if out.String() != "" {
-			t.Fatalf("output = %q, want nothing until the next frame prints the whole frame", out.String())
+		if out.String() != "\x1b[?2026h" {
+			t.Fatalf("output = %q, want the synchronized block opened until the next frame", out.String())
 		}
 		if !engine.reflow {
 			t.Fatalf("reflow = false, want true")
+		}
+		if !engine.syncing {
+			t.Fatalf("syncing = false, want true")
 		}
 	})
 
@@ -525,7 +528,7 @@ func TestResizeTo(t *testing.T) {
 		engine.resizeTo(element.Size{Width: 60, Height: 20})
 		engine.term.Flush()
 
-		const want = "\x1b[2J"
+		const want = "\x1b[?2026h\x1b[2J"
 		if out.String() != want {
 			t.Fatalf("output = %q, want %q", out.String(), want)
 		}

@@ -66,8 +66,8 @@ type Buffer struct {
 	preparePrevious *Buffer
 	// prevExtents caches the previous frame's row extents for delta erase decisions.
 	prevExtents []int
-	// reuse marks this buffer as a scratch copy whose tracking state is rebuilt by
-	// a tracked buffer's Prepare. It skips clearing the copied grid.
+	// reuse marks this buffer as a scratch copy whose cells Prepare replaces from
+	// the previous frame's slice rather than copying in place.
 	reuse bool
 }
 
@@ -110,10 +110,6 @@ func (b *Buffer) Resize(width, height int) {
 
 // Clear resets every cell to blank.
 func (b *Buffer) Clear() {
-	if b.reuse {
-		b.resetTracking()
-		return
-	}
 	b.clearCells()
 	b.clearMarks()
 	b.resetTracking()

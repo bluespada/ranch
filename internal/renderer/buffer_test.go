@@ -47,6 +47,17 @@ func TestBufferSet(t *testing.T) {
 	})
 }
 
+func TestBufferClearResetsReuseBuffer(t *testing.T) {
+	buffer := renderer.NewReuseBuffer(2, 2)
+	buffer.Set(0, 0, 'x', style.Style{})
+	buffer.Clear()
+	got := buffer.Lines()
+	want := []string{"  ", "  "}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("Lines() after Clear = %q, want %q", got, want)
+	}
+}
+
 func TestBufferLines(t *testing.T) {
 	t.Run("should_fill_every_row_with_spaces_when_buffer_is_new", func(t *testing.T) {
 		buffer := renderer.NewBuffer(2, 2)

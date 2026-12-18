@@ -28,6 +28,39 @@ func longText(Frame) element.Element {
 	return element.Text{Child: "abcdefghijkl"}
 }
 
+func TestInlineRepeatedWidthResizeKeepsBlankCells(t *testing.T) {
+	var out strings.Builder
+	engine := inlineEngine(&out, 20, 10)
+	engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+	tree := func(Frame) element.Element {
+		return element.Box{
+			Style: element.BoxStyle{
+				Width:   10,
+				Height:  3,
+				Border:  element.BorderOutline{},
+				Padding: element.StylePadding{Left: 1, Right: 1},
+			},
+			Children: []element.Element{element.Text{Child: "ab"}},
+		}
+	}
+	for range 2 {
+		if err := engine.draw(tree); err != nil {
+			t.Fatalf("draw() before resize error = %v", err)
+		}
+		engine.term.Flush()
+	}
+	before := out.Len()
+	engine.resizeTo(element.Size{Width: 12, Height: 10})
+	if err := engine.draw(tree); err != nil {
+		t.Fatalf("draw() after resize error = %v", err)
+	}
+	engine.term.Flush()
+	delta := out.String()[before:]
+	if strings.ContainsRune(delta, '\x00') {
+		t.Fatalf("resize output contains NUL cells: %q", delta)
+	}
+}
+
 func TestResizeRepaint(t *testing.T) {
 	t.Run("should_resize_both_buffers_to_the_new_geometry", func(t *testing.T) {
 		var out strings.Builder

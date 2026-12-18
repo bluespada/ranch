@@ -1177,6 +1177,7 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.scrollDrag = nil
 	if e.state.Mode() == screen.Inline {
 		if previous.Width != size.Width {
+			e.openSync()
 			e.reflow = true
 			e.reserved = 0
 			e.blockTop = 0
@@ -1189,6 +1190,7 @@ func (e *Engine) resizeTo(size element.Size) {
 		return
 	}
 	if e.output {
+		e.openSync()
 		_, _ = e.term.Writer().WriteString(eraseScreen)
 	}
 }
