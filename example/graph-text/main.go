@@ -154,7 +154,7 @@ func section(title string, rows ...string) ranch.Element {
 		Child: title,
 	})
 	for _, row := range rows {
-		children = append(children, ranch.Text{Child: row})
+		children = append(children, ranch.Text{Child: row, Overflow: ranch.TextOverflowClip})
 	}
 	return ranch.Box{
 		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
