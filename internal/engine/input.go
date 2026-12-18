@@ -358,8 +358,6 @@ func (e *Engine) framePoint(mouse pkginput.Mouse) (element.Point, bool) {
 func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 	switch value := event.(type) {
 	case pkginput.Key:
-		// A key handler can change application fields the engine cannot see through
-		// the frame's recorded dependencies, so a key always draws the next frame.
 		e.forceDraw.Store(true)
 		if value.Kind == pkginput.KeyRelease {
 			if hooks.KeyRelease != nil {
@@ -384,12 +382,9 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 		e.mouseEvent(value)
 		switch value.Kind {
 		case pkginput.MouseClick, pkginput.MouseRelease, pkginput.MouseWheel:
-			// Handlers for these events can change fields no hook read.
 			e.forceDraw.Store(true)
 		case pkginput.MouseMotion:
-			// A drag changes selection or an application-owned size, and neither is
-			// a dependency the engine records itself. Pointer motion without a
-			// pressed button only moves the pointer shape.
+			// Only an active drag changes selection or size.
 			if e.resizing != nil || e.pressing {
 				e.forceDraw.Store(true)
 			}
@@ -404,9 +399,26 @@ func (e *Engine) setSelection(selection *renderer.Selection) {
 	if e.selection == selection {
 		return
 	}
+	damage := selectionDamage(e.selection, selection)
 	e.selection = selection
 	e.viewRevision++
 	e.cacheSelectedText()
+	for _, rect := range damage {
+		e.addViewDamage(rect, element.Rect{})
+	}
+}
+
+// selectionDamage reports the old and new highlight rectangles of a selection
+// change, clipped to the painted frame.
+func selectionDamage(old, next *renderer.Selection) []element.Rect {
+	var rects []element.Rect
+	if old != nil {
+		rects = append(rects, old.Damage(nil)...)
+	}
+	if next != nil {
+		rects = append(rects, next.Damage(nil)...)
+	}
+	return rects
 }
 
 // mouseEvent updates the text selection from a pointer event and dispatches a
@@ -524,9 +536,13 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			return
 		}
 		if e.selection.Focus != point {
+			old := *e.selection
 			e.selection.Focus = point
 			e.viewRevision++
 			e.cacheSelectedText()
+			for _, rect := range selectionDamage(&old, e.selection) {
+				e.addViewDamage(rect, element.Rect{})
+			}
 		}
 	case pkginput.MouseRelease:
 		if mouse.Button != pkginput.ButtonLeft {
@@ -658,17 +674,29 @@ func focusedInput(node element.Node) (element.Input, bool) {
 	return focusedInput(node.Children[blocker])
 }
 
-// ownFocusedInput reports the focused input an element itself carries.
-func ownFocusedInput(node element.Node) (element.Input, bool) {
-	switch field := node.Element.(type) {
+// builtinInput reports the built-in Input an element carries. Builder handles
+// paint through BuilderRoot, which exposes its Input node through BuiltinInput.
+func builtinInput(el element.Element) (element.Input, bool) {
+	switch field := el.(type) {
 	case element.Input:
-		if field.Focused {
-			return field, true
-		}
+		return field, true
 	case *element.Input:
-		if field != nil && field.Focused {
+		if field != nil {
 			return *field, true
 		}
+	case interface {
+		BuiltinInput() (element.Input, bool)
+	}:
+		return field.BuiltinInput()
+	}
+	return element.Input{}, false
+}
+
+// ownFocusedInput reports the focused input an element itself carries.
+func ownFocusedInput(node element.Node) (element.Input, bool) {
+	field, ok := builtinInput(node.Element)
+	if ok && field.Focused {
+		return field, true
 	}
 	return element.Input{}, false
 }

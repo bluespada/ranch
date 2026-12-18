@@ -57,7 +57,7 @@ func newBenchSkipComponent() *benchSkipComponent {
 type benchSkipHarness struct {
 	component *benchSkipComponent
 	build     func(engine.Frame) Element
-	prepare   func(engine.Frame) bool
+	prepare   func(engine.Frame) engine.PrepareResult
 }
 
 func newBenchSkipHarness(b *testing.B) *benchSkipHarness {
@@ -69,8 +69,8 @@ func newBenchSkipHarness(b *testing.B) *benchSkipHarness {
 	component := newBenchSkipComponent()
 	builder := runtime.frameOf(component)
 	prepare := runtime.prepareFrame(component.ApplyStateUpdates, nil)
-	if !prepare(testFrame()) {
-		b.Fatalf("prepare() = false, want true for the first frame")
+	if !prepare(testFrame()).Frames {
+		b.Fatalf("prepare().needsFrame() = false, want true for the first frame")
 	}
 	builder(testFrame())
 	component.renders = 0
@@ -80,13 +80,13 @@ func newBenchSkipHarness(b *testing.B) *benchSkipHarness {
 func BenchmarkFrameSkip(b *testing.B) {
 	b.Run("skipped_unchanged", func(b *testing.B) {
 		harness := newBenchSkipHarness(b)
-		if harness.prepare(testFrame()) {
-			b.Fatalf("prepare() = true, want false for unchanged reads")
+		if harness.prepare(testFrame()).Frames {
+			b.Fatalf("prepare().needsFrame() = true, want false for unchanged reads")
 		}
 		b.ReportAllocs()
 		b.ResetTimer()
 		for range b.N {
-			harness.prepare(testFrame())
+			_ = harness.prepare(testFrame()).Frames
 		}
 		b.StopTimer()
 		if harness.component.renders != 0 {
@@ -100,8 +100,8 @@ func BenchmarkFrameSkip(b *testing.B) {
 		b.ResetTimer()
 		for range b.N {
 			harness.component.State.Cursor++
-			if !harness.prepare(testFrame()) {
-				b.Fatalf("prepare() = false, want true after a read changed")
+			if !harness.prepare(testFrame()).Frames {
+				b.Fatalf("prepare().needsFrame() = false, want true after a read changed")
 			}
 			harness.build(testFrame())
 		}

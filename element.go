@@ -114,6 +114,26 @@ type (
 	ImageGraphics = element.ImageGraphics
 	// ImageSink receives the transmissions and usage of one frame's images.
 	ImageSink = element.ImageSink
+	// Builder builds a reusable flat tree that paints as an Element.
+	Builder = element.Builder
+	// BuilderRoot is the Element handle for one flat Builder node.
+	BuilderRoot = element.BuilderRoot
+	// BuilderNodeID identifies one node in a Builder.
+	BuilderNodeID = element.BuilderNodeID
+	// BuilderKind is the built-in element a flat Builder node draws.
+	BuilderKind = element.BuilderKind
+	// BuilderBoxConfig is the reusable state of a built-in Box node.
+	BuilderBoxConfig = element.BuilderBoxConfig
+	// BuilderTextConfig is the reusable state of a built-in Text node.
+	BuilderTextConfig = element.BuilderTextConfig
+	// BuilderInputConfig is the reusable state of a built-in Input node.
+	BuilderInputConfig = element.BuilderInputConfig
+	// BuilderImageConfig is the reusable state of a built-in Image node.
+	BuilderImageConfig = element.BuilderImageConfig
+	// BuilderTableConfig is the reusable state of a built-in Table node.
+	BuilderTableConfig = element.BuilderTableConfig
+	// BuilderScrollViewConfig is the reusable state of a built-in ScrollView node.
+	BuilderScrollViewConfig = element.BuilderScrollViewConfig
 	// Node is one element of a painted frame with the rect it occupied.
 	Node = element.Node
 	// Point is a cell position.
@@ -197,6 +217,23 @@ const (
 	// JustifyBetween is another name for JustifySpaceBetween.
 	JustifyBetween = element.JustifyBetween
 )
+
+// Built-in Builder node kinds.
+const (
+	BuilderKindBox        = element.BuilderKindBox
+	BuilderKindText       = element.BuilderKindText
+	BuilderKindInput      = element.BuilderKindInput
+	BuilderKindImage      = element.BuilderKindImage
+	BuilderKindTable      = element.BuilderKindTable
+	BuilderKindScrollView = element.BuilderKindScrollView
+	BuilderKindCustom     = element.BuilderKindCustom
+)
+
+// NewBuilder returns an empty reusable flat-tree builder with room for
+// capacity nodes.
+func NewBuilder(capacity int) *Builder {
+	return element.NewBuilder(capacity)
+}
 
 // Alignment values. Combine horizontal and vertical bits with |.
 const (

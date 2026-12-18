@@ -92,11 +92,15 @@ func TestRunScheduling(t *testing.T) {
 		}
 	})
 
-	t.Run("should_keep_drawing_ticks_when_no_wake_is_enabled", func(t *testing.T) {
+	t.Run("should_not_keep_drawing_without_wake_when_nothing_changed", func(t *testing.T) {
 		harness := startLoop(t, Config{MaxFPS: 1000}, false, staticRoot)
 		defer harness.stop(t)
 
-		waitRenders(t, harness, 3, time.Second)
+		time.Sleep(25 * time.Millisecond)
+
+		if got := harness.renders.Load(); got != 1 {
+			t.Fatalf("renders = %d, want 1", got)
+		}
 	})
 
 	t.Run("should_draw_after_an_idle_wake", func(t *testing.T) {

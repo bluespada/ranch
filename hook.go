@@ -21,6 +21,9 @@ func UseState[T any](value *T) T {
 	if frameSession != nil {
 		frameSession.reads++
 		frameSession.recordState(value, current)
+		if frameSession.deps != nil {
+			frameSession.deps.add(stateDep(value, current))
+		}
 	}
 	return current
 }
@@ -64,17 +67,34 @@ type storeRead struct {
 	version uint64
 }
 
+// fieldRead records which versioned field one frame read.
+type fieldRead struct {
+	field   interface{ Version() uint64 }
+	version uint64
+}
+
 // session records what one frame reads and the geometry it is rendered in.
 type session struct {
 	env         Env
 	reads       int
 	states      StateLookup
 	stores      []storeRead
+	fields      []fieldRead
 	motions     *motionSet
 	stateReads  []stateRead
 	motionReads []motionRead
+	// deps is the dependency index of the scope whose callback is running. It is
+	// nil for a frame session opened by tests or outside a scope.
+	deps *depIndex
+	// scopeTree is the prepared tree of scopes for this frame.
+	scopeTree any
+	// scope is the scope whose callback is running, if any.
+	scope *Scope
 	// payload is the payload of the route Page.Build is running for.
 	payload any
+	// parent is the session that was active when this scope session opened, so
+	// closing the scope restores the enclosing frame or parent scope session.
+	parent *session
 }
 
 // frameSession is the session of the frame being rendered. Only the render
@@ -90,6 +110,53 @@ func beginFrame(env Env, states ...StateLookup) *session {
 	}
 	frameSession = &session{env: env, states: lookup}
 	return frameSession
+}
+
+// beginScopeSession opens the hook session for one scope build. It inherits the
+// frame's state lookup, motion set, and payload so route hooks keep working in
+// child scopes.
+func beginScopeSession(s *Scope, env Env) *session {
+	var states StateLookup
+	var motions *motionSet
+	var payload any
+	if s != nil && s.owner != nil {
+		states = s.owner.rootStates
+		motions = s.owner.motions
+		payload = s.owner.navPayload()
+	}
+	next := &session{
+		env:     env,
+		states:  states,
+		motions: motions,
+		deps:    newDepIndex(),
+		scope:   s,
+		payload: payload,
+	}
+	previous := frameSession
+	if previous != nil {
+		if next.states == nil {
+			next.states = previous.states
+		}
+		if next.motions == nil {
+			next.motions = previous.motions
+		}
+		if next.payload == nil {
+			next.payload = previous.payload
+		}
+	}
+	next.parent = previous
+	frameSession = next
+	return next
+}
+
+// endScopeSession closes a scope session opened by beginScopeSession, restoring
+// the frame or parent scope session that was active before it.
+func endScopeSession(session *session) {
+	if session == nil {
+		endFrame()
+		return
+	}
+	frameSession = session.parent
 }
 
 // endFrame closes the hook session of the current frame.

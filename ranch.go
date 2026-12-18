@@ -97,6 +97,37 @@ type Runtime struct {
 	// last is the hook session of the last rendered frame. Prepare compares its
 	// recorded reads against the current values to skip a frame that cannot change.
 	last *session
+	// component is the application whose Render builds the implicit root scope.
+	component Component
+	// rootStates resolves keyed stores for scope hooks.
+	rootStates StateLookup
+	// scopeRoot is the implicit root scope around Component.Render and nav layers.
+	scopeRoot *Scope
+	// cachedTree is the root element reused when no scope needs rebuilding.
+	cachedTree Element
+	// navRevision tracks pushed and popped layers.
+	navRevision uint64
+	// lastSize tracks a viewport change that invalidates every cached measure.
+	lastSize element.Size
+	// scopeGeneration distinguishes one scope tree walk from the next.
+	scopeGeneration uint64
+	// preparedTree is the tree Prepare selected for the next frame.
+	preparedTree Element
+	// usesScopes reports that Render returned a *Scope and the runtime owns a graph.
+	usesScopes bool
+	// lastFrame is the frame context used to replay a full fallback build after
+	// Prepare has already checked scope dependencies.
+	lastFrame engine.Frame
+	// appliers and applyState are replayed before an incremental full fallback.
+	appliers   []func()
+	applyState func()
+	// stateApplied records that Prepare already ran the apply steps for this
+	// frame, so a fallback builder does not run custom apply callbacks twice.
+	stateApplied bool
+	// forceRoot asks the next scope check to rebuild the root scope even when
+	// no recorded dependency changed, which is what Wake promises. Wake is
+	// called from other goroutines, so it is atomic.
+	forceRoot atomic.Bool
 }
 
 // New prepares a runtime for opts.
@@ -141,7 +172,19 @@ func (r *Runtime) Render(application any) error {
 	hooks := hooksOf(component)
 	hooks.Animating = r.animating
 	hooks.Prepare = r.prepareFrame(applyStateUpdates(component), appliers)
+	r.component = component
+	if lookup, ok := component.(StateLookup); ok {
+		r.rootStates = lookup
+	}
 	r.last = nil
+	r.scopeRoot = &Scope{owner: r, implicit: true, dirty: true, build: r.rootBuild()}
+	r.usesScopes = false
+	r.forceRoot.Store(false)
+	r.stateApplied = false
+	r.preparedTree = nil
+	r.cachedTree = nil
+	r.navRevision = r.nav.revision()
+	r.lastSize = element.Size{}
 	r.nav.begin()
 	activeRuntime.Store(r)
 	defer activeRuntime.CompareAndSwap(r, nil)
@@ -181,26 +224,33 @@ func applyStateUpdates(component Component) func() {
 // reports whether the frame's recorded dependencies changed. It returns true
 // while an animation is moving or the animation settled during this step, so
 // the final frame is still drawn.
-func (r *Runtime) prepareFrame(apply func(), appliers []func()) func(engine.Frame) bool {
-	return func(frame engine.Frame) bool {
+func (r *Runtime) prepareFrame(apply func(), appliers []func()) func(engine.Frame) engine.PrepareResult {
+	return func(frame engine.Frame) engine.PrepareResult {
 		animating := r.motions != nil && r.motions.active()
 		if r.motions != nil {
 			r.motions.step(frame.Delta)
 		}
+		r.lastFrame = frame
+		r.appliers = appliers
+		r.applyState = apply
 		for _, applier := range appliers {
 			applier()
 		}
 		apply()
+		r.stateApplied = true
 		r.nav.prepare()
-		if animating || (r.motions != nil && r.motions.active()) {
-			return true
-		}
-		if r.last == nil {
-			return true
-		}
-		return r.last.needsFrame()
+
+		result := r.prepareScopes(frame)
+		result.Frames = result.Frames || animating || (r.motions != nil && r.motions.active())
+		return result
 	}
 }
+
+type PrepareResult = engine.PrepareResult
+
+// needsFrame reports whether a prepare result asks for a frame. It keeps the
+// original root-frame skipping contract available to applications and tests.
+func needsFrame(result PrepareResult) bool { return result.Frames }
 
 // bindUsedStates binds every state a component registered through StateSet and
 // returns the apply step of each one that can apply queued mutations. A state
@@ -261,9 +311,10 @@ type WakeBinder interface {
 // waiting for the next tick when it changes something the frame read. Bind every
 // State the component reads, before Render.
 //
-// When at least one State is bound, an idle ticker skips drawing. An application
-// that does not bind State wakes on every tick, and the frame is still skipped
-// when its recorded dependencies did not change.
+// When a State is bound, its updates call WakeState so the loop checks the
+// frame's recorded dependencies. An application that changes an unbound plain
+// field calls Runtime.Wake after the change instead; the loop blocks when no
+// frame is pending.
 func (r *Runtime) BindState(state WakeBinder) {
 	if r == nil || r.engine == nil || isNilBinder(state) {
 		return
@@ -290,6 +341,7 @@ func (r *Runtime) Wake() {
 	if r == nil || r.engine == nil {
 		return
 	}
+	r.forceRoot.Store(true)
 	r.engine.Wake()
 }
 
@@ -314,17 +366,26 @@ func (r *Runtime) SelectedText() string {
 	return r.engine.SelectedText()
 }
 
-// frameOf wraps a component into the builder the engine calls once per frame. The
-// builder opens the hook session Render reads the terminal size and state in, and
-// keeps the session so the prepare hook can compare its recorded reads next time.
-// Applying state updates and stepping motions happen in prepareFrame before the
-// engine decides whether the frame has to be built at all.
+// frameOf wraps a component into the builder the engine calls when a full frame
+// is needed. prepareFrame builds the incremental scope plan first and fills the
+// cached root tree; the engine calls this builder only on a full fallback.
 func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Element {
 	var states StateLookup
 	if lookup, ok := component.(StateLookup); ok {
 		states = lookup
 	}
 	return func(frame engine.Frame) element.Element {
+		if r.preparedTree != nil {
+			r.stateApplied = false
+			return r.preparedTree
+		}
+		if r.applyState != nil && !r.stateApplied {
+			for _, applier := range r.appliers {
+				applier()
+			}
+			r.applyState()
+		}
+		r.stateApplied = false
 		session := beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, states)
 		session.motions = r.motions
 		defer endFrame()
@@ -339,6 +400,25 @@ func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Elemen
 		r.last = session
 		return tree
 	}
+}
+
+// frameEnv returns the geometry environment for a frame built by Prepare.
+func (r *Runtime) frameEnv() element.Env {
+	return element.Env{Terminal: r.lastFrame.Viewport, Element: r.lastFrame.Rect.Size()}
+}
+
+// navPayload reports the payload of the top route for a scope built outside a
+// route callback. Page and Component builders still set the exact payload on the
+// frame session before calling their own Build or Render.
+func (r *Runtime) navPayload() any {
+	if r == nil || r.nav == nil {
+		return nil
+	}
+	entries := r.nav.snapshot()
+	if len(entries) == 0 {
+		return nil
+	}
+	return entries[len(entries)-1].payload
 }
 
 // animating reports whether any registered motion value is still moving.

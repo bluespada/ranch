@@ -197,6 +197,18 @@ type navigator struct {
 	routes         []*navRoute
 	pendingUnmount []Component
 	closed         bool
+	// viewRevision counts pushes and pops that change the rendered layer tree.
+	viewRevision uint64
+}
+
+// revision reports how many route stack changes the navigator has seen.
+func (n *navigator) revision() uint64 {
+	if n == nil {
+		return 0
+	}
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	return n.viewRevision
 }
 
 // newNavigator returns an empty navigator for runtime.
@@ -223,6 +235,7 @@ func (n *navigator) begin() {
 	n.routes = nil
 	n.pendingUnmount = nil
 	n.closed = false
+	n.viewRevision++
 	var unmount []Component
 	for _, route := range stale {
 		if route.mounted && route.component != nil {
@@ -256,6 +269,7 @@ func (n *navigator) shutdown(cause error) {
 	pending := n.pendingUnmount
 	n.routes = nil
 	n.pendingUnmount = nil
+	n.viewRevision++
 	var unmount []Component
 	for _, route := range routes {
 		if route.mounted && route.component != nil {
@@ -322,6 +336,7 @@ func (n *navigator) push(route *navRoute, removeBelow bool) error {
 	} else {
 		n.routes = append(n.routes, route)
 	}
+	n.viewRevision++
 	n.mutex.Unlock()
 	for _, old := range removed {
 		old.complete(nil, ErrRouteRemoved)
@@ -346,6 +361,7 @@ func (n *navigator) closeTop(data any) {
 	// closed route and its component do not stay reachable until the next push.
 	n.routes[last] = nil
 	n.routes = n.routes[:last]
+	n.viewRevision++
 	if route.component != nil && route.mounted {
 		n.pendingUnmount = append(n.pendingUnmount, route.component)
 	}

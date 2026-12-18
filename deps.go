@@ -294,6 +294,11 @@ func (s *session) changed() bool {
 			return true
 		}
 	}
+	for _, read := range s.fields {
+		if read.field.Version() != read.version {
+			return true
+		}
+	}
 	for _, read := range s.motionReads {
 		if read.changed() {
 			return true
@@ -302,11 +307,17 @@ func (s *session) changed() bool {
 	return false
 }
 
+// depsChanged reports whether a scope dependency recorded in this session
+// changed. A session without a scope dependency index reports false.
+func (s *session) depsChanged() bool {
+	return s != nil && s.deps != nil && s.deps.changed()
+}
+
 // needsFrame reports whether the next frame has to be rendered. A frame that
 // recorded no dependencies cannot be skipped, because the engine has nothing
 // to compare against.
 func (s *session) needsFrame() bool {
-	if len(s.stateReads) == 0 && len(s.stores) == 0 && len(s.motionReads) == 0 {
+	if len(s.stateReads) == 0 && len(s.stores) == 0 && len(s.fields) == 0 && len(s.motionReads) == 0 {
 		return true
 	}
 	return s.changed()

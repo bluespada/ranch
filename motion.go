@@ -103,6 +103,9 @@ func (m *MotionValue) Current() float64 {
 	current := m.value()
 	if session != nil {
 		session.recordMotion(m, current)
+		if session.deps != nil {
+			session.deps.add(dependency{motion: m, current: current})
+		}
 	}
 	return current
 }
@@ -187,7 +190,8 @@ type motionSet struct {
 	order  []*MotionValue
 	// epoch counts built frames. A value records the epoch it was last read in,
 	// and endFrame drops values the finished frame did not read so components
-	// that closed stop costing memory and frame time.
+	// that closed stop costing memory and frame time. Root frames increment it;
+	// retained scope frames leave it unchanged so cached values stay alive.
 	epoch uint64
 }
 

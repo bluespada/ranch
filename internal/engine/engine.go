@@ -67,12 +67,43 @@ type Hooks struct {
 	// true the loop keeps drawing at the frame rate instead of going idle.
 	Animating func() bool
 	// Prepare runs before each frame attempt. It applies queued state updates and
-	// steps animations, and reports whether the frame has to be built. When it
-	// returns false and the engine has no reason of its own to draw (the first
-	// frame, a resize, a scroll or selection change, a forced Wake, or an active
-	// animation), the loop skips the frame: the root builder, layout, paint, and
-	// terminal writes do not run and the frame number does not advance.
-	Prepare func(Frame) bool
+	// steps animations, and reports whether the frame has to be built. A bool
+	// result keeps the original contract: true builds a fresh tree, false skips.
+	// A PrepareResult with a cached tree skips the root builder and repaints only
+	// the reported damage rects; a nil tree builds a fresh frame.
+	Prepare func(Frame) PrepareResult
+}
+
+// Plan describes what the engine has to redraw. A nil Tree means the root
+// builder has to run; otherwise the engine draws Tree. Regions limits the
+// frame buffer writes to cached scopes whose cells changed, and Full asks for
+// a whole-frame repaint.
+type Plan struct {
+	Tree    element.Element
+	Regions []element.Rect
+	Full    bool
+}
+
+// RetainedCells records the painted cells of a scope that was skipped in the
+// current frame. The runtime passes them to the engine so the back buffer keeps
+// their content and image registrations.
+type RetainedCells struct {
+	Rect  element.Rect
+	Width int
+	Cells []renderer.Cell
+	Marks []string
+}
+
+// PrepareResult is the value a Prepare hook returns. A nil Tree keeps the old
+// bool behavior: true builds a fresh tree, false skips the frame. A non-nil
+// Tree is drawn without calling the root builder, making incremental scope
+// caching possible.
+type PrepareResult struct {
+	Tree     element.Element
+	Rects    []element.Rect
+	Retained []RetainedCells
+	Full     bool
+	Frames   bool
 }
 
 // RequestQuit asks the loop to stop after the current frame, the same way a
@@ -82,6 +113,12 @@ func (e *Engine) RequestQuit() {
 		return
 	}
 	e.state.RequestQuit()
+	if e.wake != nil {
+		select {
+		case e.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // Frame describes the frame the loop draws next.
@@ -148,13 +185,16 @@ type Engine struct {
 	reports chan int
 	// colors carries the selection highlight colors a terminal reports when it
 	// answers the OSC 17 and OSC 19 queries.
-	colors   chan selectionColorReport
-	front    *renderer.Buffer
-	back     *renderer.Buffer
-	root     element.Node
-	frame    element.Rect
-	nodes    []element.Node
-	reserved int
+	colors chan selectionColorReport
+	front  *renderer.Buffer
+	back   *renderer.Buffer
+	// nextFront is the scratch buffer reused as the next frame's front snapshot,
+	// so Prepare does not copy the whole grid on every frame.
+	nextFront *renderer.Buffer
+	root      element.Node
+	frame     element.Rect
+	nodes     []element.Node
+	reserved  int
 	// blockTop is the screen row the inline block starts on, or -1 when it has not
 	// been placed and has to be anchored to the bottom of the screen.
 	blockTop      int
@@ -235,8 +275,8 @@ type Engine struct {
 	// pointer is the mouse pointer shape last sent to the terminal, empty when
 	// none has been sent.
 	pointer string
-	// wake carries a request to draw before the next tick. The channel holds at most
-	// one signal, so a burst of state updates produces one frame.
+	// wake carries a request to draw a frame. The channel holds at most one signal,
+	// so a burst of state updates produces one frame.
 	wake chan struct{}
 	// stateWake carries a state update's request to check the recorded dependencies.
 	// Unlike wake it does not force a frame: an update that changes nothing the last
@@ -256,8 +296,8 @@ type Engine struct {
 	// readerDone closes when the input reader goroutine exits, so stop can wait
 	// for it before closing the reader it is using.
 	readerDone chan struct{}
-	// wakeBound reports that the application bound its state, which lets an idle
-	// ticker skip drawing.
+	// wakeBound reports that the application bound its state. The loop keeps it
+	// for compatibility; idle frames are now driven only by explicit wakes.
 	wakeBound atomic.Bool
 	// viewRevision counts changes to engine-owned view state that the element tree
 	// does not describe, such as scrolling and the pointer selection. The loop draws
@@ -277,6 +317,22 @@ type Engine struct {
 	graphics *imageSession
 	// frameDelta is the time since the previous frame, handed to the frame builder.
 	frameDelta time.Duration
+	// retained holds cells painted by scopes that were skipped in the current frame.
+	// The rects are in frame coordinates and use the same Cell layout as Buffer.
+	retained []retainedCells
+	// viewDamage is the old and new caret or selection rectangles the engine owns.
+	// They are added to a cached-tree frame's repaint regions, so a focus switch or
+	// selection drag does not force a whole-frame repaint.
+	viewDamage []element.Rect
+	// viewPending is the next batch of engine-owned damage.
+	viewPending []element.Rect
+}
+
+type retainedCells struct {
+	rect  element.Rect
+	width int
+	cells []renderer.Cell
+	marks []string
 }
 
 // New prepares an engine for config. It rejects a screen mode that carries bits
@@ -332,8 +388,8 @@ func (e *Engine) WakeState() {
 	}
 }
 
-// EnableWake marks the loop as driven by state updates, so an idle ticker skips
-// drawing.
+// EnableWake marks the loop as driven by state updates. The loop blocks when
+// idle; bound states call WakeState and unbound fields need Wake.
 func (e *Engine) EnableWake() {
 	e.wakeBound.Store(true)
 }
@@ -368,8 +424,6 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 	}
 
 	interval := frameInterval(e.config.MaxFPS)
-	frames := time.NewTicker(interval)
-	defer frames.Stop()
 	events := make(chan pkginput.Event, 64)
 	if e.reader != nil {
 		done := make(chan struct{})
@@ -414,23 +468,42 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 		if dirty {
 			wait := time.Until(lastFrame.Add(interval))
 			if wait <= 0 || immediate {
-				// Updates queued before this frame are about to be applied, so a wake
-				// already waiting in the channel would only cause a duplicate frame.
 				e.drainWake()
 				now := time.Now()
-				// The first frame has no previous frame to measure from, so its
-				// delta is zero instead of now.Sub(zero), which overflows a
-				// time.Duration.
+				// The first frame has no previous frame, so keep delta at zero.
 				delta := time.Duration(0)
 				if !lastFrame.IsZero() {
 					delta = now.Sub(lastFrame)
 				}
 				forced := e.forceDraw.Swap(false)
+				plan := Plan{Full: true}
+				build := true
+				e.retained = nil
+				e.viewDamage = e.consumeViewDamage()
 				if hooks.Prepare != nil {
 					frame := e.pendingFrame(delta)
 					animating := e.animating(hooks)
-					if !hooks.Prepare(frame) && !forced && !animating && !e.mustDraw() {
-						// Keep lastFrame so the next real frame measures from the last drawn one.
+					result := hooks.Prepare(frame)
+					build = result.Tree == nil
+					if build {
+						plan = Plan{Full: true}
+						if !result.Frames && !forced && !animating && !e.mustDraw() {
+							dirty = false
+							immediate = false
+							stopTimer()
+							continue
+						}
+					} else {
+						regions := append(slices.Clone(result.Rects), e.viewDamage...)
+						plan = Plan{Tree: result.Tree, Regions: regions, Full: result.Full}
+						e.retained = make([]retainedCells, 0, len(result.Retained))
+						for _, block := range result.Retained {
+							e.retained = append(e.retained, retainedCells{
+								rect: block.Rect, width: block.Width, cells: block.Cells, marks: block.Marks,
+							})
+						}
+					}
+					if !build && !result.Frames && !result.Full && !forced && !animating && !e.mustDraw() {
 						dirty = false
 						immediate = false
 						stopTimer()
@@ -439,7 +512,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 				}
 				e.frameDelta = delta
 				lastFrame = now
-				if err := e.draw(root); err != nil {
+				if err := e.drawPlan(root, plan, build); err != nil {
 					return err
 				}
 				focusChanged := e.applyFocusedInput(hooks)
@@ -463,13 +536,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 			stopTimer()
 		}
 		select {
-		case <-frames.C:
-			// Without a bound state the ticker triggers Prepare on every tick.
-			if !e.wakeBound.Load() {
-				dirty = true
-			}
 		case <-frameC:
-			// The frame deadline passed. The loop top draws the pending frame.
 			frameC = nil
 		case event, ok := <-events:
 			if !ok {
@@ -482,9 +549,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 			dirty = true
 			immediate = true
 		case <-resizes:
-			// A dragged window delivers a burst of size signals. Coalesce them into
-			// one resize, and always force a repaint so frame skipping cannot drop a
-			// resize whose reported size did not change.
+			// Coalesce a window-drag burst into one forced repaint.
 			drainResize(resizes)
 			e.viewRevision++
 			e.resize()
@@ -585,9 +650,11 @@ func (e *Engine) start() error {
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
 	e.graphics = newImageSession(element.ResolveImageCapability(e.config.ImageProtocol, e.output))
 	e.printStart = mode == screen.Inline
+	e.retained = nil
 	e.wheel = wheelScroll{lines: e.config.WheelLines, accelerate: !terminalAcceleratesWheel()}
 	e.front = renderer.NewBuffer(size.Width, size.Height)
 	e.back = renderer.NewBuffer(size.Width, size.Height)
+	e.nextFront = renderer.NewReuseBuffer(size.Width, size.Height)
 	reader, err := xinput.NewReader(e.term.In(), os.Getenv("TERM"), 0)
 	if err != nil {
 		return err
@@ -684,6 +751,9 @@ func (e *Engine) applyFocusedInput(hooks Hooks) bool {
 	if e.focusKnown && e.focusActive == ok && slices.Equal(e.focusPath, path) {
 		return false
 	}
+	oldCaret, _ := e.caretRect(e.focusPath, e.defaultCursor, e.defaultCursorValue)
+	newCaret, _ := e.caretRect(path, inputEndCursor(field.Value), field.Value)
+	e.addViewDamage(oldCaret, newCaret)
 	changed := false
 	if hooks.FocusedInput != nil {
 		if e.focusKnown && e.focusActive {
@@ -714,6 +784,44 @@ func (e *Engine) applyFocusedInput(hooks Hooks) bool {
 	return changed
 }
 
+// caretRect resolves the painted cell of a caret from its node path. A focused
+// input with a nil Cursor uses the engine-owned position; an application-owned
+// cursor is read from the tree at the same path.
+func (e *Engine) caretRect(path []int, _ element.InputCursor, value string) (element.Rect, bool) {
+	node, ok := nodeAtPath(e.root, path)
+	if !ok {
+		return element.Rect{}, false
+	}
+	field, ok := builtinInput(node.Element)
+	if !ok {
+		return element.Rect{}, false
+	}
+	cursor := inputEndCursor(value)
+	if field.Cursor != nil {
+		cursor = *field.Cursor
+	}
+	x, y := cursor.X, cursor.Y
+	if y < 0 {
+		y = 0
+	}
+	if x < 0 {
+		x = 0
+	}
+	return element.Rect{X: node.Rect.X + x, Y: node.Rect.Y + y, Width: 1, Height: 1}, true
+}
+
+// nodeAtPath walks the painted tree by child index.
+func nodeAtPath(root element.Node, path []int) (element.Node, bool) {
+	node := root
+	for _, index := range path {
+		if index < 0 || index >= len(node.Children) {
+			return element.Node{}, false
+		}
+		node = node.Children[index]
+	}
+	return node, true
+}
+
 // resolveDefaultInputCursor reports the engine-owned caret for the focused input
 // at path, or false when path or value does not own one.
 func (e *Engine) resolveDefaultInputCursor(path []int, value string) (element.InputCursor, bool) {
@@ -726,26 +834,33 @@ func (e *Engine) resolveDefaultInputCursor(path []int, value string) (element.In
 // draw paints one frame and sends the cells that changed since the last frame. The
 // geometry of every painted element is kept as the frame tree.
 func (e *Engine) draw(root func(Frame) element.Element) error {
+	return e.drawPlan(root, Plan{Full: true}, true)
+}
+
+// drawPlan paints one frame from a prepared plan. A cached tree is drawn without
+// calling root, which lets the runtime skip a clean component render. The tree
+// is measured without a height limit because the buffers hold the whole frame
+// and the screen shows a window into it.
+func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build bool) error {
 	if e.clock != nil {
 		e.clock.Advance(e.frameDelta)
 		e.clock.Reset()
 	}
 	frame := e.frameContext()
-	tree := root(frame)
+	var tree element.Element
+	if build || plan.Tree == nil {
+		tree = root(frame)
+	} else {
+		tree = plan.Tree
+	}
 	if tree == nil {
 		return ErrNoElement
 	}
 	viewport := frame.Viewport
-	// The alternate screen has no terminal-owned scrollback and the previous frame
-	// may have painted more rows than this one needs. Remember how many rows the
-	// screen showed so the rows left below a shorter frame can be erased.
 	previousWindowRows := 0
 	if e.state.Mode() == screen.Alt {
 		previousWindowRows = min(e.treeHeight, viewport.Height)
 	}
-	// The tree is measured without a height limit: the buffers hold everything the frame
-	// paints, and the terminal shows a window into them, so content above the window is
-	// still ours and still on the terminal.
 	frameEnv := element.WithAnimationClock(element.WithLayoutCache(element.Env{Terminal: viewport, Graphics: e.graphics.graphics()}, e.layout), e.clock)
 	frameEnv = element.WithInputCursor(frameEnv, e.resolveDefaultInputCursor)
 	measured := tree.Measure(element.Constraints{
@@ -756,10 +871,7 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	windowRows := min(treeHeight, viewport.Height)
 	offset := treeHeight - windowRows
 	if e.state.Mode() == screen.Alt {
-		// The alternate screen has no scrollback for the terminal to own, so the engine
-		// owns the viewport: scrollOffset counts the rows the window sits above the tail.
 		if treeHeight > e.treeHeight && e.scrollOffset > 0 {
-			// Rows that arrive while a reader is scrolled back must not move the view.
 			e.scrollOffset += treeHeight - e.treeHeight
 		}
 		limit := treeHeight - windowRows
@@ -773,13 +885,10 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 		fitsBefore := e.treeHeight <= viewport.Height
 		switch {
 		case fitsNow && fitsBefore && windowRows > e.reserved && e.blockTop >= 0 && e.treeHeight > 0:
-			// The block grows inside the viewport: reserve the new rows below it and keep
-			// the rows already painted so the next diff updates only what changed.
 			if err := e.extendInline(windowRows, viewport.Height); err != nil {
 				return err
 			}
 		case fitsNow && fitsBefore && windowRows < e.reserved && e.blockTop >= 0 && e.treeHeight > 0:
-			// The block shrinks inside the viewport: clear only the rows that left it.
 			if err := e.shrinkInline(windowRows, viewport.Height); err != nil {
 				return err
 			}
@@ -787,20 +896,12 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 			if err := e.reanchorInline(windowRows, viewport.Height); err != nil {
 				return err
 			}
-			// A re-anchor erases the block, so the terminal holds nothing of the previous
-			// frame and every cell of the window has to be written again.
 			e.front.Clear()
 		case treeHeight > e.treeHeight && e.treeHeight >= viewport.Height:
-			// Every appended row moves the window down by one. Scrolling the terminal is what
-			// hands the rows that leave the window to its scrollback.
 			if err := e.scrollInline(treeHeight-e.treeHeight, viewport.Height); err != nil {
 				return err
 			}
 		case treeHeight != e.treeHeight:
-			// The frame stayed taller than the viewport and changed height without
-			// appending at the tail: the window moved inside the frame. Re-anchoring
-			// would erase the block and reprint it below the previous copy in
-			// scrollback, so the visible window is repainted in place instead.
 			repaintWindow = true
 		}
 	}
@@ -810,19 +911,49 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	frameEnv.Element = rect.Size()
 	env := frameEnv
 	if e.front.Size().Width == viewport.Width {
-		// The same width and a taller frame: the rows already painted stay, which is what
-		// makes an appended row cost only that row. A shorter inline frame that still fits
-		// the viewport keeps its remaining rows for the diff.
 		if treeHeight > e.front.Size().Height {
 			e.front.Grow(treeHeight)
 		} else if e.state.Mode() == screen.Inline && treeHeight < e.front.Size().Height {
 			e.front.Truncate(treeHeight)
 		}
 	}
+	if e.nextFront == nil {
+		e.nextFront = renderer.NewReuseBuffer(viewport.Width, viewport.Height)
+	}
+	frontSize := e.front.Size()
+	if e.nextFront.Size() != frontSize {
+		e.nextFront.Resize(frontSize.Width, frontSize.Height)
+	}
 	e.back.Prepare(e.front, viewport.Width, treeHeight)
+	e.restoreRetained(&plan)
 	painter := element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
 	tree.Paint(painter)
+	fullRepaint := plan.Full || e.reflow || e.printStart && e.state.Mode() == screen.Inline || repaintWindow ||
+		(e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop) || e.writer.IsInline()
+	if !fullRepaint {
+		if delta, ok := e.back.FrameDelta(e.front); ok && delta.Full {
+			fullRepaint = true
+		}
+	}
+	if !fullRepaint {
+		hint := e.front.DamageHint()
+		for _, rect := range e.viewDamage {
+			hint = hint.Union(rect)
+		}
+		painter.SetDamage(hint)
+	}
+	if !fullRepaint && len(plan.Regions) > 0 {
+		painter.SetDamage(regionBounds(plan.Regions, e.back.Size()))
+	}
 	e.back.FinishFrame(e.front)
+	if painter.DamageMiss() {
+		fullRepaint = true
+		e.back.Prepare(e.front, viewport.Width, treeHeight)
+		e.restoreRetained(&plan)
+		painter = element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+		tree.Paint(painter)
+		e.back.FinishFrame(e.front)
+	}
 	if e.selection != nil {
 		e.selection.Highlight(e.back)
 	}
@@ -834,8 +965,7 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 			return err
 		}
 	}
-	// The transmission has to reach the terminal before the placeholder cells
-	// that reference it, so it is written to the same buffered stream first.
+	// Image transmissions must precede placeholder cells.
 	if sequences := e.graphics.Frame(); len(sequences) > 0 {
 		if _, err := e.term.Writer().WriteString(strings.Join(sequences, "")); err != nil {
 			return err
@@ -847,30 +977,29 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 		}
 		e.reflow = false
 	} else if e.printStart && e.state.Mode() == screen.Inline {
-		// The first inline frame prints every row from the cursor, so content that does not
-		// fit stays above the block in the terminal instead of never being drawn.
 		if err := e.printStartInline(e.back, viewport, windowRows); err != nil {
 			return err
 		}
 	} else if repaintWindow {
-		// The window moved inside an inline frame that still overflows the viewport.
-		// Paint the visible rows from the buffer without touching scrollback.
 		if err := e.writer.WriteRows(e.back, e.windowTop, windowRows); err != nil {
 			return err
 		}
 	} else if e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop {
-		// The window moved inside the frame, so the screen rows hold different cells even
-		// though the buffer did not change: the window is painted again from the buffer.
 		if err := e.writer.WriteRows(e.back, e.windowTop, windowRows); err != nil {
+			return err
+		}
+	} else if fullRepaint || e.writer.IsInline() {
+		if err := e.writer.WriteWindow(e.front, e.back, e.windowTop); err != nil {
+			return err
+		}
+	} else if delta, ok := e.back.FrameDelta(e.front); ok {
+		if err := e.writer.WriteDelta(e.front, e.back, delta); err != nil {
 			return err
 		}
 	} else if err := e.writer.WriteWindow(e.front, e.back, e.windowTop); err != nil {
 		return err
 	}
 	if e.state.Mode() == screen.Alt && windowRows < previousWindowRows {
-		// A shorter frame leaves the rows it no longer covers holding the previous
-		// frame's cells. Inline drawing erases those rows through shrinkInline; the
-		// alternate screen has no scrollback and needs the same erase here.
 		if err := e.clearAltBelow(windowRows); err != nil {
 			return err
 		}
@@ -880,11 +1009,93 @@ func (e *Engine) draw(root func(Frame) element.Element) error {
 	if err := e.term.Flush(); err != nil {
 		return err
 	}
+	e.nextFront, e.front = e.front, e.nextFront
 	e.front, e.back = e.back, e.front
 	e.cacheSelectedText()
 	e.drawn = true
 	e.drawnViewRevision = e.viewRevision
 	return nil
+}
+
+// restoreRetained copies the cached cells of scopes that were skipped back into
+// the freshly prepared back buffer, clipping them to the current frame.
+func (e *Engine) restoreRetained(plan *Plan) {
+	if len(e.retained) == 0 {
+		return
+	}
+	for _, block := range e.retained {
+		rect := block.rect.Intersect(element.Rect{Width: e.back.Size().Width, Height: e.back.Size().Height})
+		if rect.Empty() || rect.Width != block.rect.Width || rect.Height != block.rect.Height {
+			continue
+		}
+		if !plan.Full && !rectsIntersectList(plan.Regions, rect) {
+			continue
+		}
+		for y := 0; y < rect.Height; y++ {
+			for x := 0; x < rect.Width; x++ {
+				cell := block.cells[y*block.width+x]
+				e.back.Set(rect.X+x, rect.Y+y, cell.Rune, cell.Style)
+				if marks := block.marks[y*block.width+x]; marks != "" {
+					e.back.SetCluster(rect.X+x, rect.Y+y, cell.Rune, marks, cell.Style)
+				}
+			}
+		}
+	}
+}
+
+// regionBounds reports one rect covering every damage region, clipped to the
+// frame. The painter uses it as a conservative write window; the cell differ
+// still emits only the cells whose final value changed.
+func regionBounds(rects []element.Rect, size element.Size) element.Rect {
+
+	bounds := element.Rect{Width: size.Width, Height: size.Height}
+	first := true
+	result := element.Rect{}
+	for _, rect := range rects {
+		rect = rect.Intersect(bounds)
+		if rect.Empty() {
+			continue
+		}
+		if first {
+			result, first = rect, false
+			continue
+		}
+		result = result.Union(rect)
+	}
+	if first {
+		return element.Rect{}
+	}
+	return result
+}
+
+// consumeViewDamage returns and clears the engine-owned damage accumulated since
+// the last frame. It runs on the loop goroutine before the frame prepares.
+func (e *Engine) consumeViewDamage() []element.Rect {
+	out := e.viewPending
+	e.viewPending = nil
+	return out
+}
+
+// addViewDamage records old and new engine-owned cell rectangles, so a cached
+// tree can repaint both positions after a focus or selection change.
+func (e *Engine) addViewDamage(old, next element.Rect) {
+	if !old.Empty() {
+		e.viewPending = append(e.viewPending, old)
+	}
+	if !next.Empty() {
+		e.viewPending = append(e.viewPending, next)
+	}
+}
+
+func rectsIntersectList(rects []element.Rect, rect element.Rect) bool {
+	for _, other := range rects {
+		left, right := max(rect.X, other.X), min(rect.X+rect.Width, other.X+other.Width)
+		top, bottom := max(rect.Y, other.Y), min(rect.Y+rect.Height, other.Y+other.Height)
+		if left < right && top < bottom {
+			return true
+		}
+	}
+	return false
 }
 
 // clearAltBelow erases the alternate-screen rows from rows to the bottom of the
@@ -898,7 +1109,7 @@ func (e *Engine) clearAltBelow(rows int) error {
 // mustDraw reports whether the engine has a view change of its own that forces a
 // frame regardless of the dependencies the root builder records.
 func (e *Engine) mustDraw() bool {
-	return !e.drawn || e.viewRevision != e.drawnViewRevision || e.reflow
+	return !e.drawn || e.viewRevision != e.drawnViewRevision || e.reflow || len(e.viewPending) > 0
 }
 
 // pendingFrame reports the frame the loop will draw next without advancing the frame
@@ -934,23 +1145,23 @@ func (e *Engine) resize() {
 	e.resizeTo(size)
 }
 
-// resizeTo reacts to a new terminal size. The front buffer is dropped so the next
-// frame repaints every row. Inline drawing clears the screen and draws from the first
-// row, because the size change reflowed the block to a row that cannot be mapped; this
-// is what pi's inline renderer does on every width or height change. The alternate
-// screen is cleared for the same reason.
+// resizeTo applies a new terminal size. Both buffers take the new geometry and
+// the previous frame is cleared so the next frame writes every painted cell.
+// Inline drawing clears the screen and redraws from the first row; a width
+// change also rewraps every row, so the scrollback is cleared with it. The
+// alternate screen is cleared for the same reason.
 func (e *Engine) resizeTo(size element.Size) {
 	previous := e.state.Size()
 	if !e.state.Resize(size.Width, size.Height) {
 		return
 	}
 	e.viewRevision++
-	// Every cell is laid out again for the new size, so both buffers take the new
-	// geometry and the previous frame is emptied: the next frame writes every cell the
-	// tree paints instead of diffing against cells that belong to the old size.
 	e.front.Resize(size.Width, size.Height)
 	e.front.Clear()
 	e.back.Resize(size.Width, size.Height)
+	if e.nextFront != nil {
+		e.nextFront.Resize(size.Width, size.Height)
+	}
 	e.contentHeight = 0
 	e.treeHeight = 0
 	e.selection = nil
@@ -962,15 +1173,11 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.scrollDrag = nil
 	if e.state.Mode() == screen.Inline {
 		if previous.Width != size.Width {
-			// A width change rewraps every row, so what the terminal holds is stale down to
-			// its scrollback. The next frame clears both and prints the whole frame again.
 			e.reflow = true
 			e.reserved = 0
 			e.blockTop = 0
 			return
 		}
-		// A height change only decides how much of the frame fits, so the block is cleared
-		// and drawn again from the first row, the way pi's inline renderer does it.
 		e.openSync()
 		_, _ = e.term.Writer().WriteString(eraseScreen + cursorHome)
 		e.reserved = 0

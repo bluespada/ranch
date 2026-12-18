@@ -82,9 +82,13 @@ func UseStore[T any](key string) T {
 		return zero
 	}
 	frameSession.reads++
+	version := store.Version()
 	frameSession.stores = append(frameSession.stores, storeRead{
 		store:   store,
-		version: store.Version(),
+		version: version,
 	})
+	if frameSession.deps != nil {
+		frameSession.deps.add(dependency{store: store, version: version})
+	}
 	return store.value
 }

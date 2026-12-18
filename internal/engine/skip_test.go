@@ -46,7 +46,7 @@ func startSkipLoop(t *testing.T, config Config, enableWake bool, root func(Frame
 		return root(frame)
 	}
 	hooks := Hooks{
-		Prepare: func(Frame) bool { return harness.needed.Load() },
+		Prepare: func(Frame) PrepareResult { return PrepareResult{Frames: harness.needed.Load()} },
 	}
 	go func() {
 		harness.done <- engine.Run(wrapped, hooks)
@@ -106,14 +106,14 @@ func TestRunFrameSkip(t *testing.T) {
 		waitSkipRenders(t, harness, 2, time.Second)
 	})
 
-	t.Run("should_skip_idle_ticks_without_bound_state_when_nothing_changed", func(t *testing.T) {
+	t.Run("should_not_schedule_a_second_frame_without_bound_state_when_nothing_changed", func(t *testing.T) {
 		harness := startSkipLoop(t, Config{MaxFPS: 200}, false, staticRoot)
 		defer harness.stop(t)
 
 		time.Sleep(30 * time.Millisecond)
 
 		if got := harness.renders.Load(); got != 1 {
-			t.Fatalf("renders = %d, want 1 when the ticker found nothing changed", got)
+			t.Fatalf("renders = %d, want 1 with no idle ticker", got)
 		}
 	})
 
@@ -180,7 +180,7 @@ func TestRunFrameSkipAnimation(t *testing.T) {
 			once.Do(func() { close(first) })
 			return element.Text{Child: "x"}
 		}, Hooks{
-			Prepare:   func(Frame) bool { return false },
+			Prepare:   func(Frame) PrepareResult { return PrepareResult{} },
 			Animating: active.Load,
 		})
 	}()

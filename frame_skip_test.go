@@ -146,17 +146,17 @@ func TestPrepareFrameSkipsUnchangedDependencies(t *testing.T) {
 		builder := runtime.frameOf(component)
 		prepare := runtime.prepareFrame(component.ApplyStateUpdates, nil)
 
-		if !prepare(testFrame()) {
-			t.Fatalf("prepare() = false, want true for the first frame")
+		if !prepare(testFrame()).Frames {
+			t.Fatalf("prepare().needsFrame() = false, want true for the first frame")
 		}
 		builder(testFrame())
-		if prepare(testFrame()) {
-			t.Fatalf("prepare() = true, want false when the read value is unchanged")
+		if prepare(testFrame()).Frames {
+			t.Fatalf("prepare().needsFrame() = true, want false when the read value is unchanged")
 		}
 
 		component.State.Update(func() { component.State.Count = 1 })
-		if !prepare(testFrame()) {
-			t.Fatalf("prepare() = false, want true after a read value changed")
+		if !prepare(testFrame()).Frames {
+			t.Fatalf("prepare().needsFrame() = false, want true after a read value changed")
 		}
 	})
 
@@ -170,12 +170,12 @@ func TestPrepareFrameSkipsUnchangedDependencies(t *testing.T) {
 		builder := runtime.frameOf(component)
 		prepare := runtime.prepareFrame(component.ApplyStateUpdates, nil)
 
-		prepare(testFrame())
+		_ = prepare(testFrame()).Frames
 		builder(testFrame())
 
 		component.State.Update(func() { component.State.Other = 9 })
-		if prepare(testFrame()) {
-			t.Fatalf("prepare() = true, want false when only an unread field changed")
+		if prepare(testFrame()).Frames {
+			t.Fatalf("prepare().needsFrame() = true, want false when only an unread field changed")
 		}
 	})
 
@@ -189,13 +189,13 @@ func TestPrepareFrameSkipsUnchangedDependencies(t *testing.T) {
 		builder := runtime.frameOf(component)
 		prepare := runtime.prepareFrame(component.ApplyStateUpdates, nil)
 
-		prepare(testFrame())
+		_ = prepare(testFrame()).Frames
 		builder(testFrame())
 
 		same := component.State.Count
 		component.State.Update(func() { component.State.Count = same })
-		if prepare(testFrame()) {
-			t.Fatalf("prepare() = true, want false when the value did not change")
+		if prepare(testFrame()).Frames {
+			t.Fatalf("prepare().needsFrame() = true, want false when the value did not change")
 		}
 	})
 }
@@ -212,6 +212,35 @@ func (c *storePrepareComponent) Render() Element {
 	return Text{Child: string(rune('0' + value%10))}
 }
 
+func TestPrepareFrameAppliesStateOncePerFrame(t *testing.T) {
+	runtime, err := New(Options{})
+	if err != nil {
+		t.Fatalf("New() error = %v, want nil", err)
+	}
+	component := &prepareComponent{}
+	component.Use(&component.State)
+	applies := 0
+	apply := func() {
+		applies++
+		component.ApplyStateUpdates()
+	}
+	builder := runtime.frameOf(component)
+	prepare := runtime.prepareFrame(apply, nil)
+
+	if !prepare(testFrame()).Frames {
+		t.Fatalf("prepare().Frames = false, want true for the first frame")
+	}
+	builder(testFrame())
+	if applies != 1 {
+		t.Fatalf("applies = %d after prepare plus builder, want 1", applies)
+	}
+	_ = prepare(testFrame())
+	builder(testFrame())
+	if applies != 2 {
+		t.Fatalf("applies = %d after two frames, want 2", applies)
+	}
+}
+
 func TestPrepareFrameStoreVersion(t *testing.T) {
 	store, err := NewStore("count", 5)
 	if err != nil {
@@ -226,15 +255,15 @@ func TestPrepareFrameStoreVersion(t *testing.T) {
 	builder := runtime.frameOf(component)
 	prepare := runtime.prepareFrame(func() { store.Apply() }, nil)
 
-	prepare(testFrame())
+	_ = prepare(testFrame()).Frames
 	builder(testFrame())
-	if prepare(testFrame()) {
-		t.Fatalf("prepare() = true, want false when the store version is unchanged")
+	if prepare(testFrame()).Frames {
+		t.Fatalf("prepare().needsFrame() = true, want false when the store version is unchanged")
 	}
 
 	_ = store.Update(func(value *int) { *value = 7 })
-	if !prepare(testFrame()) {
-		t.Fatalf("prepare() = false, want true after the store version changed")
+	if !prepare(testFrame()).Frames {
+		t.Fatalf("prepare().needsFrame() = false, want true after the store version changed")
 	}
 }
 
@@ -260,29 +289,29 @@ func TestPrepareFrameMotion(t *testing.T) {
 	prepare := runtime.prepareFrame(func() {}, nil)
 
 	first := testFrame()
-	if !prepare(first) {
-		t.Fatalf("prepare() = false, want true for the first frame")
+	if !prepare(first).Frames {
+		t.Fatalf("prepare().needsFrame() = false, want true for the first frame")
 	}
 	builder(first)
 
 	half := testFrame()
 	half.Delta = 50 * time.Millisecond
-	if !prepare(half) {
-		t.Fatalf("prepare() = false, want true while the animation is moving")
+	if !prepare(half).Frames {
+		t.Fatalf("prepare().needsFrame() = false, want true while the animation is moving")
 	}
 	builder(half)
 
 	settle := testFrame()
 	settle.Delta = 50 * time.Millisecond
-	if !prepare(settle) {
-		t.Fatalf("prepare() = false, want true for the frame that settles the animation")
+	if !prepare(settle).Frames {
+		t.Fatalf("prepare().needsFrame() = false, want true for the frame that settles the animation")
 	}
 	builder(settle)
 
 	idle := testFrame()
 	idle.Delta = 50 * time.Millisecond
-	if prepare(idle) {
-		t.Fatalf("prepare() = true, want false once the animation settled and nothing else changed")
+	if prepare(idle).Frames {
+		t.Fatalf("prepare().needsFrame() = true, want false once the animation settled and nothing else changed")
 	}
 }
 
@@ -360,7 +389,7 @@ func TestRuntimeFrameSkipping(t *testing.T) {
 		}
 	})
 
-	t.Run("should_skip_idle_ticks_for_a_component_that_reads_state_without_binding_it", func(t *testing.T) {
+	t.Run("should_not_schedule_idle_frames_for_a_component_that_reads_state_without_binding_it", func(t *testing.T) {
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		defer writer.Close()
@@ -379,10 +408,11 @@ func TestRuntimeFrameSkipping(t *testing.T) {
 
 		time.Sleep(30 * time.Millisecond)
 		if got := component.renders.Load(); got != 1 {
-			t.Fatalf("renders = %d, want 1 when idle ticks changed nothing", got)
+			t.Fatalf("renders = %d, want 1 with no idle ticker", got)
 		}
 
 		component.State.Update(func() { component.State.Count = 3 })
+		runtime.Wake()
 		waitRuntimeRenders(t, component, 2)
 
 		go func() { _, _ = writer.Write([]byte("\x03")) }()
