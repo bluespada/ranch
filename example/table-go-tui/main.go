@@ -66,7 +66,7 @@ var options = []Option{
 		Name:      "ranch",
 		Focus:     "cell-buffer diff, hooks, frame skipping, regret",
 		Rendering: "inline and alternate",
-		BestFor:   "none - use bubbletea instead :v",
+		BestFor:   "none - use bubbletea instead",
 		Rating:    1,
 	},
 }
