@@ -6,8 +6,7 @@ import (
 	"testing"
 	"time"
 
-	xinput "github.com/charmbracelet/x/input"
-
+	internalinput "github.com/bluespada/ranch/internal/input"
 	"github.com/bluespada/ranch/internal/renderer"
 	"github.com/bluespada/ranch/internal/state"
 	"github.com/bluespada/ranch/pkg/element"
@@ -394,11 +393,13 @@ func TestAskCursorRow(t *testing.T) {
 
 func TestReadEvents(t *testing.T) {
 	t.Run("should_forward_the_reported_cursor_row_when_the_terminal_answers", func(t *testing.T) {
-		reader, err := xinput.NewReader(strings.NewReader("\x1b[4;1R"), "", 0)
+		reader, err := internalinput.NewReader(strings.NewReader("\x1b[4;1R"))
 		if err != nil {
 			t.Fatalf("NewReader() error = %v, want nil", err)
 		}
-		events := make(chan input.Event, 4)
+		defer reader.Close()
+		reader.ExpectCursorReport(true)
+		events := newEventQueue()
 		reports := make(chan int, 1)
 
 		readEvents(reader, events, reports)
@@ -407,27 +408,30 @@ func TestReadEvents(t *testing.T) {
 		if got != 3 {
 			t.Fatalf("reported row = %d, want 3", got)
 		}
-		if len(events) != 0 {
-			t.Fatalf("events = %d, want 0", len(events))
+		if pending := events.drain(); len(pending) != 0 {
+			t.Fatalf("events = %d, want 0", len(pending))
 		}
 	})
 
 	// A report nobody reads must not stall the reader: the key after it still has to
 	// arrive. A blocking send hangs this test instead of failing it.
 	t.Run("should_keep_reading_keys_when_nobody_reads_the_cursor_row", func(t *testing.T) {
-		reader, err := xinput.NewReader(strings.NewReader("\x1b[4;1Rq"), "", 0)
+		reader, err := internalinput.NewReader(strings.NewReader("\x1b[4;1Rq"))
 		if err != nil {
 			t.Fatalf("NewReader() error = %v, want nil", err)
 		}
-		events := make(chan input.Event, 4)
+		defer reader.Close()
+		reader.ExpectCursorReport(true)
+		events := newEventQueue()
 		reports := make(chan int)
 
 		readEvents(reader, events, reports)
 
-		if len(events) != 1 {
-			t.Fatalf("events = %d, want 1", len(events))
+		pending := events.drain()
+		if len(pending) != 1 {
+			t.Fatalf("events = %d, want 1", len(pending))
 		}
-		key, ok := (<-events).(input.Key)
+		key, ok := pending[0].(input.Key)
 		if !ok {
 			t.Fatalf("event = %T, want input.Key", key)
 		}
@@ -439,31 +443,44 @@ func TestReadEvents(t *testing.T) {
 
 func TestSelectionColorReports(t *testing.T) {
 	t.Run("should_parse_osc_17_and_19_reports", func(t *testing.T) {
-		background, ok := parseSelectionColorEvent("\x1b]17;rgb:ffff/0000/8000\x07")
+		background, ok := selectionColorReportFromReply(internalinput.Reply{
+			Kind:    internalinput.ReplySelectionColor,
+			Command: 17,
+			Data:    "rgb:ffff/0000/8000",
+		})
 		if !ok {
-			t.Fatalf("parseSelectionColorEvent(17) = false, want true")
+			t.Fatalf("selectionColorReportFromReply(17) = false, want true")
 		}
 		if background.kind != selectionBackgroundColor || background.color != style.RGB(255, 0, 128) {
 			t.Fatalf("background report = %+v, want background RGB(255,0,128)", background)
 		}
-		foreground, ok := parseSelectionColorEvent("\x1b]19;#123456\x1b\\")
+		foreground, ok := selectionColorReportFromReply(internalinput.Reply{
+			Kind:    internalinput.ReplySelectionColor,
+			Command: 19,
+			Data:    "#123456",
+		})
 		if !ok {
-			t.Fatalf("parseSelectionColorEvent(19) = false, want true")
+			t.Fatalf("selectionColorReportFromReply(19) = false, want true")
 		}
 		if foreground.kind != selectionForegroundColor || foreground.color != style.RGB(0x12, 0x34, 0x56) {
 			t.Fatalf("foreground report = %+v, want foreground #123456", foreground)
 		}
-		if _, ok := parseSelectionColorEvent("\x1b]11;rgb:0000/0000/0000\x07"); ok {
-			t.Fatalf("parseSelectionColorEvent(11) = true, want false for an unrelated OSC")
+		if _, ok := selectionColorReportFromReply(internalinput.Reply{
+			Kind:    internalinput.ReplySelectionColor,
+			Command: 11,
+			Data:    "rgb:0000/0000/0000",
+		}); ok {
+			t.Fatalf("selectionColorReportFromReply(11) = true, want false for an unrelated OSC")
 		}
 	})
 
 	t.Run("should_forward_reported_colors_from_the_reader", func(t *testing.T) {
-		reader, err := xinput.NewReader(strings.NewReader("\x1b]17;rgb:ffff/0000/8000\x07\x1b]19;#123456\x1b\\q"), "", 0)
+		reader, err := internalinput.NewReader(strings.NewReader("\x1b]17;rgb:ffff/0000/8000\x07\x1b]19;#123456\x1b\\q"))
 		if err != nil {
 			t.Fatalf("NewReader() error = %v, want nil", err)
 		}
-		events := make(chan input.Event, 4)
+		defer reader.Close()
+		events := newEventQueue()
 		reports := make(chan int)
 		colors := make(chan selectionColorReport, 4)
 
@@ -480,8 +497,8 @@ func TestSelectionColorReports(t *testing.T) {
 		if second.kind != selectionForegroundColor || second.color != style.RGB(0x12, 0x34, 0x56) {
 			t.Fatalf("second color = %+v, want foreground #123456", second)
 		}
-		if len(events) != 1 {
-			t.Fatalf("events = %d, want the queued key to still arrive", len(events))
+		if pending := events.drain(); len(pending) != 1 {
+			t.Fatalf("events = %d, want the queued key to still arrive", len(pending))
 		}
 	})
 

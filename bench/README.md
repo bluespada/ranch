@@ -90,8 +90,8 @@ The harness is designed so a result can be read as evidence, not just a number:
 
 ### Reference width model and limits
 
-The emulator segments printable text into Unicode grapheme clusters with
-`uniseg` and uses the cluster's monospace width. Terminals differ for zero-width
+The emulator segments printable text into Unicode grapheme clusters with the
+in-repo Unicode tables and uses the cluster's monospace width. Terminals differ for zero-width
 joiners and emoji modifiers, so a border check failure on a ZWJ or skin-tone row
 means ranch's cell accounting disagrees with a grapheme-aware terminal model.
 BiDi rows are checked in logical order and for border geometry; visual reordering

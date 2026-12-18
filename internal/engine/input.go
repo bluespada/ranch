@@ -8,8 +8,6 @@ import (
 	"time"
 	"unicode"
 
-	xinput "github.com/charmbracelet/x/input"
-
 	input "github.com/bluespada/ranch/internal/input"
 	"github.com/bluespada/ranch/internal/renderer"
 	"github.com/bluespada/ranch/pkg/element"
@@ -71,76 +69,48 @@ func quitKey(key pkginput.Key, ctrlC bool) bool {
 	return false
 }
 
-// readEvents forwards parsed input events to the loop until the reader is closed.
-// Cursor position reports go to reports, which is how the engine learns the row an
-// inline block starts on. Event delivery waits for the loop instead of dropping
-// keys when the channel is full.
-func readEvents(reader *xinput.Reader, events chan<- pkginput.Event, reports chan int) {
+// readEvents forwards decoded input events to the loop until the reader ends.
+// Cursor position reports go to reports, which is how the engine learns the row
+// an inline block starts on. Keys and pointer events are queued rather than
+// dropped.
+func readEvents(reader *input.Reader, events *eventQueue, reports chan<- int) {
 	readEventsWithColors(reader, events, reports, nil)
 }
 
 // readEventsWithColors forwards events like readEvents and also parses the
 // terminal's selection highlight color reports when colors is not nil.
-func readEventsWithColors(reader *xinput.Reader, events chan<- pkginput.Event, reports chan int, colors chan<- selectionColorReport) {
-	readEventsWithSignals(reader, events, reports, colors, nil)
-}
-
-// readEventsWithSignals forwards events until the reader is closed or stop is
-// closed. Reports and colors of a read batch are posted before its events, so a
-// full event channel cannot delay a cursor row the inline placement waits for.
-func readEventsWithSignals(reader *xinput.Reader, events chan<- pkginput.Event, reports chan int, colors chan<- selectionColorReport, stop <-chan struct{}) {
-	defer close(events)
+func readEventsWithColors(reader *input.Reader, events *eventQueue, reports chan<- int, colors chan<- selectionColorReport) {
 	for {
-		parsed, err := reader.ReadEvents()
-		var translated []pkginput.Event
-		for _, event := range parsed {
-			if position, ok := event.(xinput.CursorPositionEvent); ok {
-				postRow(reports, position.Y)
-				continue
-			}
-			if unknown, ok := event.(xinput.UnknownEvent); ok {
-				if report, ok := parseSelectionColorEvent(unknown); ok {
-					if colors != nil {
+		batch, err := reader.ReadBatch()
+		for _, decoded := range batch {
+			if decoded.Reply != nil {
+				switch decoded.Reply.Kind {
+				case input.ReplyCursorPosition:
+					if reports != nil {
 						select {
-						case colors <- report:
+						case reports <- decoded.Reply.Row:
 						default:
 						}
 					}
-					continue
+				case input.ReplySelectionColor:
+					if colors != nil {
+						if report, ok := selectionColorReportFromReply(*decoded.Reply); ok {
+							select {
+							case colors <- report:
+							default:
+							}
+						}
+					}
 				}
+				continue
 			}
-			if event, ok := input.Translate(event); ok {
-				translated = append(translated, event)
-			}
-		}
-		for _, event := range translated {
-			select {
-			case events <- event:
-			case <-stop:
-				return
+			if decoded.Event != nil && events != nil {
+				events.push(decoded.Event)
 			}
 		}
 		if err != nil {
 			return
 		}
-	}
-}
-
-// postRow records the latest cursor row without blocking the reader. A queued
-// stale row is replaced, because only the newest report says where the cursor is.
-func postRow(reports chan int, row int) {
-	select {
-	case reports <- row:
-		return
-	default:
-	}
-	select {
-	case <-reports:
-	default:
-	}
-	select {
-	case reports <- row:
-	default:
 	}
 }
 
@@ -159,36 +129,19 @@ type selectionColorReport struct {
 	color style.Color
 }
 
-// parseSelectionColorEvent parses an OSC 17 or OSC 19 reply into a selection
-// color report. Unknown or malformed events report false.
-func parseSelectionColorEvent(event xinput.UnknownEvent) (selectionColorReport, bool) {
-	raw := string(event)
-	if !strings.HasPrefix(raw, "\x1b]") {
-		return selectionColorReport{}, false
-	}
-	raw = raw[2:]
-	switch {
-	case strings.HasSuffix(raw, "\x07"):
-		raw = raw[:len(raw)-1]
-	case strings.HasSuffix(raw, "\x1b\\"):
-		raw = raw[:len(raw)-2]
-	case strings.HasSuffix(raw, "\x1b"):
-		raw = raw[:len(raw)-1]
-	}
-	command, data, ok := strings.Cut(raw, ";")
-	if !ok {
-		return selectionColorReport{}, false
-	}
+// selectionColorReportFromReply parses an OSC 17 or OSC 19 reply into a
+// selection color report. Unknown or malformed replies report false.
+func selectionColorReportFromReply(reply input.Reply) (selectionColorReport, bool) {
 	var kind selectionColorKind
-	switch command {
-	case "17":
+	switch reply.Command {
+	case 17:
 		kind = selectionBackgroundColor
-	case "19":
+	case 19:
 		kind = selectionForegroundColor
 	default:
 		return selectionColorReport{}, false
 	}
-	color, ok := parseTerminalColor(data)
+	color, ok := parseTerminalColor(reply.Data)
 	if !ok {
 		return selectionColorReport{}, false
 	}
@@ -261,45 +214,13 @@ func (e *Engine) placeInline() error {
 	return err
 }
 
-// placeInlineWaiting is placeInline for the loop start. It dispatches input
-// events while waiting, so a full event channel cannot keep the reader from the
-// cursor row the terminal reports.
-func (e *Engine) placeInlineWaiting(events <-chan pkginput.Event, hooks Hooks) error {
-	if _, err := e.term.Writer().WriteString(cursorReport); err != nil {
-		e.blockTop = -1
-		return err
-	}
-	if err := e.term.Flush(); err != nil {
-		e.blockTop = -1
-		return err
-	}
-	timer := time.NewTimer(cursorReportTimeout)
-	defer timer.Stop()
-	for {
-		select {
-		case row := <-e.reports:
-			e.blockTop = row
-			return nil
-		case event, ok := <-events:
-			if !ok {
-				events = nil
-				continue
-			}
-			if e.dispatch(event, hooks) {
-				e.state.RequestQuit()
-				e.blockTop = -1
-				return nil
-			}
-		case <-timer.C:
-			e.blockTop = -1
-			return nil
-		}
-	}
-}
-
 // askCursorRow asks the terminal where the cursor is and reports the row it answers
 // with, or -1 when nothing arrives within timeout.
 func (e *Engine) askCursorRow(timeout time.Duration) (int, error) {
+	if e.reader != nil {
+		e.reader.ExpectCursorReport(true)
+		defer e.reader.ExpectCursorReport(false)
+	}
 	if _, err := e.term.Writer().WriteString(cursorReport); err != nil {
 		return -1, err
 	}
@@ -452,25 +373,6 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 		}
 	}
 	return false
-}
-
-// dispatchQueued handles first and every event already waiting in events, so a
-// key burst costs one frame. It reports whether a key asked the loop to quit and
-// whether events closed.
-func (e *Engine) dispatchQueued(events <-chan pkginput.Event, first pkginput.Event, hooks Hooks) (quit, closed bool) {
-	quit = e.dispatch(first, hooks)
-	for !quit {
-		select {
-		case next, ok := <-events:
-			if !ok {
-				return false, true
-			}
-			quit = e.dispatch(next, hooks)
-		default:
-			return false, false
-		}
-	}
-	return quit, false
 }
 
 // setSelection replaces the pointer selection and marks the frame view changed only
@@ -696,6 +598,8 @@ func (e *Engine) inputKey(key pkginput.Key) bool {
 	if result.valueChanged && field.Cursor == nil {
 		e.defaultCursorValue = result.value
 	}
+	field.Value = result.value
+	e.storeInputValue(path, field)
 	if result.valueChanged && field.OnChange != nil {
 		field.OnChange(result.value)
 	}
@@ -703,6 +607,28 @@ func (e *Engine) inputKey(key pkginput.Key) bool {
 		field.OnCursorChange(result.cursor)
 	}
 	return true
+}
+
+// storeInputValue writes the edited value back into the painted tree so a
+// burst of keys dispatched in one frame builds on the previous key instead of
+// the value the last frame drew.
+func (e *Engine) storeInputValue(path []int, field element.Input) {
+	node := &e.root
+	for _, index := range path {
+		if index < 0 || index >= len(node.Children) {
+			return
+		}
+		node = &node.Children[index]
+	}
+	switch current := node.Element.(type) {
+	case element.Input:
+		current.Value = field.Value
+		node.Element = current
+	case *element.Input:
+		if current != nil {
+			current.Value = field.Value
+		}
+	}
 }
 
 // inputCursor reports the caret to use for field at path. A controlled Cursor

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/rivo/uniseg"
+	"github.com/bluespada/ranch/internal/uniprop"
 )
 
 const syncEnd = "\x1b[?2026l"
@@ -183,20 +183,27 @@ func (e *emulator) groundByte(data []byte, i *int, b byte) {
 	*i += size
 	e.pending += string(r)
 	for e.pending != "" {
-		cluster, rest, width, _ := uniseg.FirstGraphemeClusterInString(e.pending, -1)
+		n, width := uniprop.FirstCluster(e.pending)
+		if n <= 0 {
+			break
+		}
+		rest := e.pending[n:]
 		if rest == "" {
 			break
 		}
-		e.putCluster(cluster, width)
+		e.putCluster(e.pending[:n], width)
 		e.pending = rest
 	}
 }
 
 func (e *emulator) flushPending() {
 	for e.pending != "" {
-		cluster, rest, width, _ := uniseg.FirstGraphemeClusterInString(e.pending, -1)
-		e.putCluster(cluster, width)
-		e.pending = rest
+		n, width := uniprop.FirstCluster(e.pending)
+		if n <= 0 {
+			break
+		}
+		e.putCluster(e.pending[:n], width)
+		e.pending = e.pending[n:]
 	}
 }
 

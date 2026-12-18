@@ -12,8 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	xinput "github.com/charmbracelet/x/input"
-
+	"github.com/bluespada/ranch/internal/input"
 	"github.com/bluespada/ranch/internal/renderer"
 	"github.com/bluespada/ranch/internal/state"
 	"github.com/bluespada/ranch/pkg/element"
@@ -27,10 +26,6 @@ const DefaultMaxFPS = 30
 
 // maxFPS bounds a frame rate that would only burn CPU.
 const maxFPS = 240
-
-// eventBuffer holds one input read batch between the reader and the loop, so a
-// burst parsed in a single read is queued without waiting for a draw.
-const eventBuffer = 256
 
 // quitKeys and control sequences the engine sends directly.
 const (
@@ -184,7 +179,9 @@ type Engine struct {
 	term   *renderer.Terminal
 	writer *renderer.Writer
 	state  *state.Runtime
-	reader *xinput.Reader
+	reader *input.Reader
+	// events collects input between the reader goroutine and the frame loop.
+	events *eventQueue
 	// reports carries the cursor rows a terminal answers a position report with.
 	reports chan int
 	// colors carries the selection highlight colors a terminal reports when it
@@ -300,9 +297,6 @@ type Engine struct {
 	// readerDone closes when the input reader goroutine exits, so stop can wait
 	// for it before closing the reader it is using.
 	readerDone chan struct{}
-	// readerStop is closed to release a reader goroutine waiting to hand an event
-	// to a loop that has stopped reading.
-	readerStop chan struct{}
 	// wakeBound reports that the application bound its state. The loop keeps it
 	// for compatibility; idle frames are now driven only by explicit wakes.
 	wakeBound atomic.Bool
@@ -431,19 +425,17 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 	}
 
 	interval := frameInterval(e.config.MaxFPS)
-	events := make(chan pkginput.Event, eventBuffer)
+	e.events = newEventQueue()
 	if e.reader != nil {
 		done := make(chan struct{})
-		stop := make(chan struct{})
 		e.readerDone = done
-		e.readerStop = stop
 		go func() {
 			defer close(done)
-			readEventsWithSignals(e.reader, events, e.reports, e.colors, stop)
+			readEventsWithColors(e.reader, e.events, e.reports, e.colors)
 		}()
 	}
 	if e.state.Mode() == screen.Inline && e.output {
-		if err := e.placeInlineWaiting(events, hooks); err != nil {
+		if err := e.placeInline(); err != nil {
 			return err
 		}
 	}
@@ -547,17 +539,16 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 		select {
 		case <-frameC:
 			frameC = nil
-		case event, ok := <-events:
-			if !ok {
-				events = nil
+		case <-e.events.wake:
+			pending := e.events.drain()
+			if len(pending) == 0 {
 				continue
 			}
-			quit, closed := e.dispatchQueued(events, event, hooks)
-			if closed {
-				events = nil
-			}
-			if quit {
-				e.state.RequestQuit()
+			for _, event := range pending {
+				if e.dispatch(event, hooks) {
+					e.state.RequestQuit()
+					break
+				}
 			}
 			dirty = true
 			immediate = true
@@ -658,7 +649,6 @@ func (e *Engine) start() error {
 	// cursor, which Run asks for before the first frame.
 	e.blockTop = -1
 	e.readerDone = nil
-	e.readerStop = nil
 	e.pendingScroll.Store(0)
 	e.selectionText.Store(nil)
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
@@ -669,7 +659,7 @@ func (e *Engine) start() error {
 	e.front = renderer.NewBuffer(size.Width, size.Height)
 	e.back = renderer.NewBuffer(size.Width, size.Height)
 	e.nextFront = renderer.NewReuseBuffer(size.Width, size.Height)
-	reader, err := xinput.NewReader(e.term.In(), os.Getenv("TERM"), 0)
+	reader, err := input.NewReader(e.term.In())
 	if err != nil {
 		return err
 	}
@@ -727,15 +717,11 @@ func (e *Engine) stop() {
 const readerStopTimeout = 250 * time.Millisecond
 
 // stopReader cancels the input reader, waits for its goroutine to exit, and then
-// closes the reader. Closing without cancelling and joining raced the goroutine
-// inside cancelreader, which reads the cancel pipe while Close destroys it.
+// closes the reader. Closing without cancelling and joining would race the
+// reader goroutine, which polls the cancel pipe Close destroys.
 func (e *Engine) stopReader() {
 	if e.reader == nil {
 		return
-	}
-	if e.readerStop != nil {
-		close(e.readerStop)
-		e.readerStop = nil
 	}
 	done := e.readerDone
 	if done == nil {

@@ -535,7 +535,7 @@ func runUnicode(exe string, opts options) *report {
 			rep.note("row %d: %q", y, snap.text(y))
 		}
 	}
-	rep.note("the reference emulator segments grapheme clusters with uniseg; terminals that render ZWJ sequences differently can disagree")
+	rep.note("the reference emulator segments grapheme clusters with the in-repo Unicode tables; terminals that render ZWJ sequences differently can disagree")
 	rep.note("BiDi rows are checked in logical order; visual reordering is terminal-side")
 	return rep
 }
