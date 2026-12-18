@@ -22,10 +22,16 @@ type pane struct {
 	title   string
 	screen  *Screen
 	session *ptySession
+	view    *ranch.Scope
+	// viewportW and viewportH are the pane's content size, laid out by the
+	// parent and read by the scope build to size the screen and pty.
+	viewportW int
+	viewportH int
 }
 
 func newPane(title, shell string) *pane {
-	p := &pane{title: title, screen: newScreen(80, 24)}
+	p := &pane{title: title, screen: newScreen(80, 24), viewportW: 80, viewportH: 24}
+	p.view = ranch.NewScope(p.Render)
 	session, err := startPTY(shell, nil, 24, 80)
 	if err != nil {
 		p.screen.Feed([]byte("cannot start shell: " + err.Error() + "\r\n"))
@@ -35,11 +41,52 @@ func newPane(title, shell string) *pane {
 	return p
 }
 
+// paneContentWidth reports the terminal columns inside a pane frame, with one
+// column reserved for the scrollbar.
+func paneContentWidth(width int, edges paneEdges) int {
+	cols := width
+	if edges.left {
+		cols--
+	}
+	if edges.right {
+		cols--
+	}
+	return max(cols-1, 1)
+}
+
+// paneContentHeight reports the terminal rows inside a pane frame below the
+// title row.
+func paneContentHeight(height int, edges paneEdges) int {
+	rows := height
+	if edges.top {
+		rows--
+	}
+	if edges.bottom {
+		rows--
+	}
+	return max(rows-1, 1)
+}
+
+// setViewport records the laid-out content size and asks the pane scope to
+// rebuild when it changes, so the screen and pty resize outside Measure and
+// Paint.
+func (p *pane) setViewport(width, height int) {
+	if width == p.viewportW && height == p.viewportH {
+		return
+	}
+	p.viewportW, p.viewportH = width, height
+	p.view.MarkDirty()
+}
+
 // Render implements ranch.Component. The pane draws its scrollable terminal
 // window; the parent supplies the surrounding frame and focus styling.
 func (p *pane) Render() ranch.Element {
 	scroll := ranch.UseState(&p.State.Scroll)
 	_ = ranch.UseState(&p.State.Draw)
+
+	if p.viewportW > 0 && p.viewportH > 0 && p.screen.Resize(p.viewportW, p.viewportH) && p.session != nil {
+		_ = p.session.Resize(p.viewportH, p.viewportW)
+	}
 
 	hist := p.screen.ScrollbackLen()
 	alt := p.screen.AltActive()
@@ -63,9 +110,9 @@ func (p *pane) Render() ranch.Element {
 		OnScrollTo:    p.scrollToFraction,
 		HideScrollBar: scroll == 0 || alt,
 		Child: terminalView{
-			screen:  p.screen,
-			session: p.session,
-			top:     offset,
+			screen: p.screen,
+			top:    offset,
+			rows:   p.viewportH,
 		},
 	}
 }

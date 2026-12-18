@@ -64,7 +64,14 @@ type tile struct {
 	second   *tile
 	vertical bool
 	split    int
-	w, h     int
+	// splitFirst is the first child's last laid-out extent, and splitLow and
+	// splitHigh are the last drag clamp bounds. The engine keeps the divider
+	// handler grabbed on press across frames, so drag state lives here instead
+	// of in the closure.
+	splitFirst int
+	splitLow   int
+	splitHigh  int
+	w, h       int
 }
 
 // tab is one group of panes with its own focus and split tree.
@@ -311,6 +318,7 @@ func (app *App) closePane() {
 		if p := app.active(); p != nil {
 			app.removePane(p)
 		}
+		app.State.Draw++
 	})
 }
 
@@ -632,6 +640,7 @@ func (app *App) layoutTile(node *tile, width, height int, focus *pane, edges pan
 	}
 	if node.pane != nil {
 		node.w, node.h = width, height
+		node.pane.setViewport(paneContentWidth(width, edges), paneContentHeight(height, edges))
 		focused := node.pane == focus
 		el := app.paneBox(node.pane, width, height, focused, edges)
 		if focused {
@@ -641,6 +650,7 @@ func (app *App) layoutTile(node *tile, width, height int, focus *pane, edges pan
 	}
 	if node.vertical {
 		first, second, low, high := splitExtent(width, leafCount(node.first), leafCount(node.second), node.split, minPaneWidth)
+		node.splitFirst, node.splitLow, node.splitHigh = first, low, high
 		e1, t1 := app.layoutTile(node.first, first, height, focus, paneEdges{
 			left: edges.left, top: edges.top, bottom: edges.bottom,
 		})
@@ -653,9 +663,7 @@ func (app *App) layoutTile(node *tile, width, height int, focus *pane, edges pan
 			color:    dividerColor(accent),
 			edges:    ranch.ResizeRight,
 			onResize: func(delta ranch.Size) {
-				app.State.Update(func() {
-					node.split = clamp(first+delta.Width, low, high)
-				})
+				app.dragSplit(node, delta.Width)
 			},
 		}
 		var touch focusTouch
@@ -667,6 +675,7 @@ func (app *App) layoutTile(node *tile, width, height int, focus *pane, edges pan
 		return ranch.Box{Style: ranch.BoxStyle{Flex: ranch.StyleFlexRow}, Children: []ranch.Element{e1, divider, e2}}, touch
 	}
 	first, second, low, high := splitExtent(height, leafCount(node.first), leafCount(node.second), node.split, minPaneHeight)
+	node.splitFirst, node.splitLow, node.splitHigh = first, low, high
 	e1, t1 := app.layoutTile(node.first, width, first, focus, paneEdges{
 		left: edges.left, right: edges.right, top: edges.top,
 	})
@@ -679,9 +688,7 @@ func (app *App) layoutTile(node *tile, width, height int, focus *pane, edges pan
 		color:    dividerColor(accent),
 		edges:    ranch.ResizeBottom,
 		onResize: func(delta ranch.Size) {
-			app.State.Update(func() {
-				node.split = clamp(first+delta.Height, low, high)
-			})
+			app.dragSplit(node, delta.Height)
 		},
 	}
 	var touch focusTouch
@@ -691,6 +698,19 @@ func (app *App) layoutTile(node *tile, width, height int, focus *pane, edges pan
 		touch = focusTouch{inside: true, edges: paneEdges{left: t2.edges.left, right: t2.edges.right, bottom: t2.edges.bottom}}
 	}
 	return ranch.Box{Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol}, Children: []ranch.Element{e1, divider, e2}}, touch
+}
+
+// dragSplit moves a split by delta cells from its last laid-out first extent.
+func (app *App) dragSplit(node *tile, delta int) {
+	if node == nil || delta == 0 {
+		return
+	}
+	app.State.Update(func() {
+		target := clamp(node.splitFirst+delta, node.splitLow, node.splitHigh)
+		node.split = target
+		node.splitFirst = target
+		app.State.Draw++
+	})
 }
 
 // splitExtent divides total cells between two children separated by a one-cell
@@ -807,7 +827,7 @@ func (app *App) paneBox(p *pane, width, height int, focused bool, edges paneEdge
 		},
 		Children: []ranch.Element{
 			ranch.Text{Style: titleStyle, Child: title},
-			p.Render(),
+			p.view,
 		},
 	}
 }
