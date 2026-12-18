@@ -1,6 +1,6 @@
 module github.com/bluespada/ranch
 
-go 1.27.5
+go 1.27
 
 require golang.org/x/term v0.49.0
 

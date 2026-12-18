@@ -7,7 +7,7 @@ ranch is a Go library for building terminal UIs. An application returns a tree o
 
 ## Install
 
-Requires Go 1.27.5 or newer.
+Requires Go 1.27 or newer.
 
 ```sh
 go get github.com/bluespada/ranch
@@ -15,7 +15,7 @@ go get github.com/bluespada/ranch
 
 ## Hello world
 
-This program draws a bordered box inline. Press `q`, `Q`, or `Esc` to quit.
+This program draws a bordered box inline. Press `Ctrl+C` to quit.
 
 ```go
 package main
@@ -52,6 +52,7 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: ranch.InlineRenderer,
 		MaxFPS:     30,
+		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -66,7 +67,7 @@ func main() {
 }
 ```
 
-`ranch.New` returns a `*ranch.Runtime`. `Runtime.Render` accepts a `Component`, a static `Element`, or a `func() ranch.Element`. It blocks until a quit key ends the loop, and `Close` restores the terminal.
+`ranch.New` returns a `*ranch.Runtime`. `Runtime.Render` accepts a `Component`, a static `Element`, or a `func() ranch.Element`. It blocks until the loop stops, and `Close` restores the terminal. No key stops the loop by default. Set `Options.CtrlCExit` to make `Ctrl+C` quit, or bind a quit key with `Keybinds` and `ranch.Quit`. Code can also call `ranch.Quit` or `Runtime.Quit` to stop the running loop.
 
 ## State and stores
 

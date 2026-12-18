@@ -28,6 +28,7 @@
 // ones a tree needs, so an application can be written with one import.
 //
 // No key stops the loop by default. Options.CtrlCExit makes Control-C quit, and
-// an application binds any quit key with Keybinds and ranch.Quit. A terminal
-// that receives no keys still redraws at the configured frame rate.
+// an application binds any quit key with Keybinds and ranch.Quit. Runtime.Quit
+// stops the loop from code. When no frame is pending, the loop waits for input,
+// resize, or a wake signal.
 package ranch
