@@ -83,3 +83,31 @@ Flags:
 ## 7. Interpreting failures
 
 A `unicode` right-border failure on the emoji row indicates a width model mismatch: the reference emulator uses grapheme cluster widths, while ranch accounts for cells per rune. A `latency` `burst_settled` or `no_lost_keys` failure indicates that the input pipeline dropped events under a burst instead of applying all of them. A `panic`, `fatal error`, or `runtime error` in the child output fails every scenario that scans for it.
+
+## Appendix A. Reference measurement on the development machine
+
+The full suite was executed with `go run ./bench` at the default `120x40` PTY size on 2026-12-18. Every scenario passed and the command exited with status 0.
+
+### A.1 Environment
+
+| Component | Value |
+|---|---|
+| CPU | AMD Ryzen 7 5825U with Radeon Graphics, 8 cores, 16 logical CPUs |
+| Architecture | x86_64 |
+| Kernel | Linux 7.3.9-zen1-1-zen |
+| Memory | 14 GiB total |
+| Go | go1.27.5-X:nodwarf5 linux/amd64 |
+
+### A.2 Results
+
+| Scenario | Result | Selected metrics |
+|---|---|---|
+| flood | PASS | 1,448,716 lines/s, 150,177 B/s, key latency under flood p50 1.55 ms and p95 2.65 ms, idle key latency p50 0.93 ms, 40/40 keys |
+| animation | PASS | 172 updates, 57.3 FPS, frame interval p50 17.44 ms and p95 18.22 ms, 7 dropped counter jumps, 6.7% of one CPU core, 1,747,694 B/s, 30,486 B/update, 0 screen clears |
+| diff | PASS | single-cell change: 1 cell and 7 bytes; full frame: 4,681 changed cells and 4,895 bytes; ratio 0.00143; 1.05 bytes per changed cell on a full frame |
+| unicode | PASS | box width 64; right border at column 63 on all seven content rows; left border, corners, containment, row content, and panic checks passed |
+| latency | PASS | idle key latency p50 0.44 ms, p95 1.07 ms; 1,000-key burst settled in 10.66 ms, 93,804 keys/s; post-burst latency 0.52 ms; 1,021/1,021 final keys |
+| resize | PASS | 60 storm steps in 230.5 ms, settle time 71.12 ms, 61 screen clears, final size rendered at 120x40 with intact full-viewport border |
+| memory | PASS | 512.0 MiB dataset, 64-byte records, 8,388,608 records, time to first frame 6.92 ms, RSS 10.3 MiB before and after jump, RSS delta 0.1 MiB, jump latency 2.29 ms |
+
+All scenario-specific correctness checks passed, including key delivery, resize border integrity, Unicode row content, dataset navigation, RSS growth under 64 MiB, and the absence of panic markers in child output. These values are a single-run reference for the machine above and are not universal baselines; repeated runs on the same machine are required for statistical comparison.
