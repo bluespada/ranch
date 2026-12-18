@@ -105,6 +105,7 @@ func (app *App) Render() ranch.Element {
 	path := ranch.UseState(&app.State.Path)
 	selected := ranch.UseState(&app.State.Selected)
 	status := ranch.UseState(&app.State.Status)
+	_ = ranch.UseState(&app.State.Listing)
 	window := ranch.TerminalSize()
 	height := max(window.Height-4, 8)
 
@@ -274,7 +275,7 @@ func (app *App) previewPane(offset int) ranch.Element {
 				Flex:  ranch.StyleFlexCol,
 				Width: max(ranch.ElementSize().Width-2, 1),
 			},
-			Children: []ranch.Element{app.Preview.Element()},
+			Children: []ranch.Element{app.Preview.Scope()},
 		},
 		OnScroll: func(delta int) { app.scrollPreview(delta) },
 	}

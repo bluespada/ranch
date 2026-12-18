@@ -20,12 +20,13 @@ type previewJob struct {
 // user only passes through are never decoded.
 const previewDebounce = 80 * time.Millisecond
 
-// previewState is owned by the preview component. It is copied by UseState so
-// the browser never reads a value the worker might mutate.
+// previewState is owned by the preview component. Result is a versioned field
+// because a decoded image source holds an interface and unexported fields that
+// UseState cannot snapshot, so reading it there would be volatile.
 type previewState struct {
 	ranch.State
 	Path    string
-	Result  previewResult
+	Result  ranch.Field[previewResult]
 	Pending bool
 }
 
@@ -50,6 +51,7 @@ func (source *previewImageSource) Resolve() (image.Image, error) {
 // reaches the render goroutine.
 type previewComponent struct {
 	state  previewState
+	scope  *ranch.Scope
 	seq    atomic.Uint64
 	mu     sync.Mutex
 	timer  *time.Timer
@@ -57,13 +59,16 @@ type previewComponent struct {
 }
 
 func newPreviewComponent() *previewComponent {
-	return &previewComponent{}
+	p := &previewComponent{}
+	p.scope = ranch.NewScope(p.Element)
+	return p
 }
 
 // Bind installs the preview state with the runtime. The state is applied by
 // Apply before each frame, just like a root component's StateSet state.
 func (p *previewComponent) Bind(r *ranch.Runtime) {
 	r.BindState(&p.state)
+	r.BindState(&p.state.Result)
 }
 
 // Apply applies queued preview results on the render goroutine.
@@ -100,7 +105,7 @@ func (p *previewComponent) load(request previewJob) {
 	p.mu.Unlock()
 	p.state.Update(func() {
 		p.state.Path = request.path
-		p.state.Result = previewResult{}
+		p.state.Result.Set(previewResult{})
 		p.state.Pending = true
 	})
 }
@@ -128,18 +133,22 @@ func (p *previewComponent) make(seq uint64, job previewJob) {
 			return
 		}
 		p.state.Path = job.path
-		p.state.Result = result
+		p.state.Result.Set(result)
 		p.state.Pending = false
 	})
 }
 
-// Element returns the preview content for this frame. Call it from the
-// browser's Render so the UseState reads run inside the frame's hook session
-// and frame skipping tracks the fields the preview shows. Reading them inside
-// a Page.Build would run during Measure and Paint, after the session closed,
-// so a completed load would wake the loop and then be skipped.
+// Scope returns the stable subtree that renders the preview. Returning the
+// scope from the browser's tree means a preview load rebuilds only the preview
+// instead of the whole browser.
+func (p *previewComponent) Scope() ranch.Element {
+	return p.scope
+}
+
+// Element builds the preview content in the scope's hook session so frame
+// skipping tracks the fields the preview shows.
 func (p *previewComponent) Element() ranch.Element {
-	result := ranch.UseState(&p.state.Result)
+	result := ranch.UseField(&p.state.Result)
 	pending := ranch.UseState(&p.state.Pending)
 	return p.view(result, pending)
 }

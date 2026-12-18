@@ -28,6 +28,10 @@ type AppState struct {
 	Preview      int
 	ParentWidth  int
 	CurrentWidth int
+	// Listing increments when a worker publishes a new directory snapshot.
+	// Render reads the snapshot directly, so this is the dependency that
+	// makes frame skipping notice the swap.
+	Listing int
 }
 
 // dirSnapshot is one immutable directory listing pair, swapped atomically after
@@ -124,6 +128,7 @@ func (app *App) reload(path string, selected int) {
 			app.State.Selected = selected
 			app.State.Status = fmt.Sprintf("%d items", len(entries))
 			app.State.Preview = 0
+			app.State.Listing++
 		})
 		if selected < len(entries) {
 			item := entries[selected]
