@@ -192,6 +192,15 @@ go vet ./...
 gofmt -l .
 ```
 
+The whole-application benchmark harness lives in `bench/`. It drives real ranch apps through a PTY and decodes the output with a reference terminal screen. Benchmark tools require a supported operating system and currently run on Linux/Unix systems only (PTY, `/proc`, and `mmap` probes), so run it on Linux:
+
+```sh
+go run ./bench
+go run -race ./bench
+```
+
+See [bench/README.md](bench/README.md) for the methodology, scenarios, metrics, and platform limits.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
