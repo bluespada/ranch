@@ -103,20 +103,27 @@ as `BorderOutline`, and no side set means all four. `BorderOutline`,
 ranch.BorderOutline{
 	BorderLabel:    "This is border label",
 	BorderLabelGap: 2,
-	Position:       ranch.AlignmentTop | ranch.AlignmentLeft,
+	Position:       ranch.AnchorTopLeft,
 }
 ```
 
-`Position` uses the existing `ranch.Alignment` bits. The vertical bit selects the
-side: `AlignmentTop` for the top border and `AlignmentBottom` for the bottom. The
-horizontal bit selects where the label sits: `AlignmentLeft` or no horizontal
-bit starts near the left corner, and `AlignmentRight` starts near the right. The
-gap is the number of border cells between the corner and the label, and also
-between the label and the continuation of the border. With gap 2 the top side
-starts with `┌──This is border label──`; with gap 4 it starts with
-`┌────This is border label────`. The label is omitted when it is empty, when the
-selected side is not drawn, or when it does not fit. A label never changes the
-measured size of the box.
+`Position` selects one of four corners with `AnchorTopLeft`, `AnchorTopRight`,
+`AnchorBottomLeft`, or `AnchorBottomRight`. Top anchors draw the label on the top
+side and bottom anchors draw it on the bottom side. Left anchors sit near the
+left corner and right anchors sit near the right corner. Zero selects
+`AnchorTopLeft`, and an unknown anchor uses `AnchorTopLeft`. `BorderLabelGap`
+adds cells to the one-cell spacing on each side of the label: zero keeps one
+cell per side, gap 2 leaves three, and gap 4 leaves five. With gap 2 the top
+side starts with `┌───This is border label───`; with gap 4 it starts with
+`┌─────This is border label─────`. The label is omitted when it is empty, when
+the selected side is not drawn, or when it does not fit between the corners. A
+label never changes the measured size of the box.
+
+Earlier builds accepted `Alignment` bits in `Position`. Replace them with the
+matching `Anchor`: `AlignmentTop|AlignmentLeft` with `AnchorTopLeft`,
+`AlignmentTop|AlignmentRight` with `AnchorTopRight`,
+`AlignmentBottom|AlignmentLeft` with `AnchorBottomLeft`, and
+`AlignmentBottom|AlignmentRight` with `AnchorBottomRight`.
 
 ## Sizing and alignment
 

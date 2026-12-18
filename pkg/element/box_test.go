@@ -560,6 +560,49 @@ func TestBorderOutlineLabel(t *testing.T) {
 		}
 	})
 
+	t.Run("should_draw_the_label_with_gap_two_between_corners", func(t *testing.T) {
+		frame := newFrameRecorder(13, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 13, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{BorderLabel: "label", BorderLabelGap: 2},
+		}}
+
+		box.Paint(painter)
+
+		want := "┌───label───┐"
+		if got := frame.row(0); got != want {
+			t.Fatalf("row 0 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_omit_the_label_when_it_would_overlap_a_corner", func(t *testing.T) {
+		frame := newFrameRecorder(8, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 8, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{BorderLabel: "label"},
+		}}
+
+		box.Paint(painter)
+
+		if got := frame.row(0); got != "┌──────┐" {
+			t.Fatalf("row 0 = %q, want %q", got, "┌──────┐")
+		}
+	})
+
+	t.Run("should_draw_the_label_when_it_fits_exactly_between_corners", func(t *testing.T) {
+		frame := newFrameRecorder(9, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 9, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{BorderLabel: "label"},
+		}}
+
+		box.Paint(painter)
+
+		if got := frame.row(0); got != "┌─label─┐" {
+			t.Fatalf("row 0 = %q, want %q", got, "┌─label─┐")
+		}
+	})
+
 	t.Run("should_draw_the_label_with_rounded_corners", func(t *testing.T) {
 		frame := newFrameRecorder(10, 3)
 		painter := element.NewPainter(frame, element.Rect{Width: 10, Height: 3})
@@ -578,13 +621,49 @@ func TestBorderOutlineLabel(t *testing.T) {
 		}
 	})
 
-	t.Run("should_draw_the_label_at_the_bottom_right_position", func(t *testing.T) {
+	t.Run("should_draw_the_label_near_the_top_right_when_anchor_is_top_right", func(t *testing.T) {
 		frame := newFrameRecorder(17, 3)
 		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
 		box := element.Box{Style: element.BoxStyle{
 			Border: element.BorderOutline{
 				BorderLabel: "label",
-				Position:    element.AlignmentBottom | element.AlignmentRight,
+				Position:    element.AnchorTopRight,
+			},
+		}}
+
+		box.Paint(painter)
+
+		want := "┌─────────label─┐"
+		if got := frame.row(0); got != want {
+			t.Fatalf("row 0 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_draw_the_label_near_the_bottom_left_when_anchor_is_bottom_left", func(t *testing.T) {
+		frame := newFrameRecorder(17, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{
+				BorderLabel: "label",
+				Position:    element.AnchorBottomLeft,
+			},
+		}}
+
+		box.Paint(painter)
+
+		want := "└─label─────────┘"
+		if got := frame.row(2); got != want {
+			t.Fatalf("row 2 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_draw_the_label_near_the_bottom_right_when_anchor_is_bottom_right", func(t *testing.T) {
+		frame := newFrameRecorder(17, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{
+				BorderLabel: "label",
+				Position:    element.AnchorBottomRight,
 			},
 		}}
 
@@ -593,6 +672,24 @@ func TestBorderOutlineLabel(t *testing.T) {
 		want := "└─────────label─┘"
 		if got := frame.row(2); got != want {
 			t.Fatalf("row 2 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("should_draw_the_label_at_the_top_left_when_anchor_is_unknown", func(t *testing.T) {
+		frame := newFrameRecorder(17, 3)
+		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
+		box := element.Box{Style: element.BoxStyle{
+			Border: element.BorderOutline{
+				BorderLabel: "label",
+				Position:    element.Anchor(99),
+			},
+		}}
+
+		box.Paint(painter)
+
+		want := "┌─label─────────┐"
+		if got := frame.row(0); got != want {
+			t.Fatalf("row 0 = %q, want %q", got, want)
 		}
 	})
 
@@ -610,19 +707,22 @@ func TestBorderOutlineLabel(t *testing.T) {
 		}
 	})
 
-	t.Run("should_draw_no_label_on_an_unselected_side", func(t *testing.T) {
+	t.Run("should_draw_no_label_when_the_anchor_side_is_not_selected", func(t *testing.T) {
 		frame := newFrameRecorder(17, 3)
 		painter := element.NewPainter(frame, element.Rect{Width: 17, Height: 3})
 		box := element.Box{Style: element.BoxStyle{
 			Border: element.BorderOutline{
 				Top:         true,
 				BorderLabel: "label",
-				Position:    element.AlignmentBottom | element.AlignmentLeft,
+				Position:    element.AnchorBottomLeft,
 			},
 		}}
 
 		box.Paint(painter)
 
+		if got := frame.row(0); got != "─────────────────" {
+			t.Fatalf("top row = %q, want %q", got, "─────────────────")
+		}
 		if got := frame.row(2); got != "                 " {
 			t.Fatalf("bottom row = %q, want blank", got)
 		}

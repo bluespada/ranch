@@ -319,7 +319,7 @@ func drawBorder(p *Painter, area Rect, border BorderStyle, st style.Style) {
 	if label != "" && ((labelTop && top) || (labelBottom && bottom)) {
 		labelWidth = StringWidth(label)
 		gap := max(labelGap, 0)
-		span := labelWidth + gap*2 + 2
+		span := labelWidth + gap*2 + 4
 		if span <= area.Width {
 			if labelFromRight {
 				labelX = lastX - gap - labelWidth - 1

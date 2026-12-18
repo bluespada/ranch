@@ -55,6 +55,8 @@ type (
 	BlendMode = element.BlendMode
 	// Alignment places content in the space it was given.
 	Alignment = element.Alignment
+	// Anchor names the corner where a border label sits.
+	Anchor = element.Anchor
 	// Table draws typed rows as aligned columns.
 	Table[T any] = element.Table[T]
 	// Column describes one column of a Table.
@@ -249,6 +251,18 @@ const (
 	AlignmentBottom Alignment = element.AlignmentBottom
 	// AlignmentMiddle centers content vertically.
 	AlignmentMiddle Alignment = element.AlignmentMiddle
+)
+
+// Border label anchors.
+const (
+	// AnchorTopLeft draws a border label on the top side near the left corner.
+	AnchorTopLeft Anchor = element.AnchorTopLeft
+	// AnchorTopRight draws a border label on the top side near the right corner.
+	AnchorTopRight Anchor = element.AnchorTopRight
+	// AnchorBottomLeft draws a border label on the bottom side near the left corner.
+	AnchorBottomLeft Anchor = element.AnchorBottomLeft
+	// AnchorBottomRight draws a border label on the bottom side near the right corner.
+	AnchorBottomRight Anchor = element.AnchorBottomRight
 )
 
 // Image protocols.

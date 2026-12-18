@@ -82,6 +82,21 @@ func (a Alignment) verticalOffset(height, available int) int {
 	}
 }
 
+// Anchor names the corner where a border label sits.
+type Anchor uint8
+
+// Border label anchors.
+const (
+	// AnchorTopLeft draws the label on the top side near the left corner.
+	AnchorTopLeft Anchor = iota
+	// AnchorTopRight draws the label on the top side near the right corner.
+	AnchorTopRight
+	// AnchorBottomLeft draws the label on the bottom side near the left corner.
+	AnchorBottomLeft
+	// AnchorBottomRight draws the label on the bottom side near the right corner.
+	AnchorBottomRight
+)
+
 // BoxAlign places children across the main axis of a Box.
 type BoxAlign uint8
 
@@ -163,7 +178,7 @@ type BorderStyle interface {
 	glyphs() borderGlyphs
 	// label reports the caption and its position, or an empty string when the
 	// border has no label.
-	label() (text string, gap int, position Alignment)
+	label() (text string, gap int, position Anchor)
 	// border keeps the set of implementations closed to this package.
 	border()
 }
@@ -177,7 +192,7 @@ func (BorderNone) sides() (top, bottom, left, right bool) {
 
 func (BorderNone) glyphs() borderGlyphs { return borderGlyphs{} }
 
-func (BorderNone) label() (string, int, Alignment) { return "", 0, 0 }
+func (BorderNone) label() (string, int, Anchor) { return "", 0, 0 }
 
 func (BorderNone) border() {}
 
@@ -200,32 +215,27 @@ type BorderOutline struct {
 	// BorderLabel is a caption drawn inside a gap in the selected border side.
 	// An empty string draws no label.
 	BorderLabel string
-	// BorderLabelGap is the number of empty cells left on each side of the label
-	// within the border gap. Zero uses one cell on each side.
+	// BorderLabelGap adds cells to the one-cell spacing on each side of the
+	// label: zero leaves one cell per side and gap 2 leaves three.
 	BorderLabelGap int
-	// Position selects the side and corner of BorderLabel with the existing
-	// alignment bits. AlignmentTop|AlignmentLeft,
-	// AlignmentTop|AlignmentRight, AlignmentBottom|AlignmentLeft, and
-	// AlignmentBottom|AlignmentRight label the four corners of a full outline.
-	// A vertical bit selects a horizontal side and a horizontal bit selects
-	// where the label sits on that side. Zero labels the top side at the left.
-	// A label uses only one side, even when other sides are drawn.
-	Position Alignment
+	// Position selects the corner of BorderLabel. Zero labels the top side near
+	// the left corner. Unknown anchors label the top side near the left corner.
+	Position Anchor
 }
 
-// labelSide reports the border side carrying the label. Vertical bits select a
-// horizontal side; a horizontal bit chooses the start corner on that side.
-func labelSide(position Alignment) (top, bottom bool) {
-	if position&AlignmentBottom != 0 {
+// labelSide reports the border side carrying the label.
+func labelSide(position Anchor) (top, bottom bool) {
+	switch position {
+	case AnchorBottomLeft, AnchorBottomRight:
 		return false, true
+	default:
+		return true, false
 	}
-	return true, false
 }
 
-// labelNearRight reports whether the label sits near the right corner of its
-// horizontal side instead of the left corner.
-func labelNearRight(position Alignment) bool {
-	return position&(AlignmentLeft|AlignmentRight) == AlignmentRight
+// labelNearRight reports whether the label sits near the right corner.
+func labelNearRight(position Anchor) bool {
+	return position == AnchorTopRight || position == AnchorBottomRight
 }
 
 func (b BorderOutline) sides() (top, bottom, left, right bool) {
@@ -237,7 +247,7 @@ func (b BorderOutline) sides() (top, bottom, left, right bool) {
 
 func (b BorderOutline) glyphs() borderGlyphs { return borderGlyphSet(b.Variant) }
 
-func (b BorderOutline) label() (string, int, Alignment) {
+func (b BorderOutline) label() (string, int, Anchor) {
 	return b.BorderLabel, b.BorderLabelGap, b.Position
 }
 
@@ -287,7 +297,7 @@ func (b BorderStyleCustom) glyphs() borderGlyphs {
 	}
 }
 
-func (BorderStyleCustom) label() (string, int, Alignment) { return "", 0, 0 }
+func (BorderStyleCustom) label() (string, int, Anchor) { return "", 0, 0 }
 
 func (BorderStyleCustom) border() {}
 
