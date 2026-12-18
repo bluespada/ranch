@@ -102,4 +102,72 @@ func TestRuneWidth(t *testing.T) {
 			t.Fatalf("StringWidth(%q) = %d, want 2", "🇺🇸", got)
 		}
 	})
+
+	t.Run("should_count_a_family_zwj_sequence_as_two_cells", func(t *testing.T) {
+		if got := element.StringWidth("👨‍👩‍👧‍👦"); got != 2 {
+			t.Fatalf("StringWidth(family) = %d, want 2", got)
+		}
+	})
+
+	t.Run("should_count_a_skin_tone_emoji_as_two_cells", func(t *testing.T) {
+		if got := element.StringWidth("👍\U0001F3FB"); got != 2 {
+			t.Fatalf("StringWidth(thumbs-up) = %d, want 2", got)
+		}
+	})
+
+	t.Run("should_promote_a_text_presentation_emoji_with_vs16", func(t *testing.T) {
+		if got := element.StringWidth("\u2764"); got != 1 {
+			t.Fatalf("StringWidth(heart) = %d, want 1", got)
+		}
+		if got := element.StringWidth("\u2764\uFE0F"); got != 2 {
+			t.Fatalf("StringWidth(heart+VS16) = %d, want 2", got)
+		}
+	})
+
+	t.Run("should_count_a_combining_mark_as_zero_cells", func(t *testing.T) {
+		if got := element.StringWidth("日\u0301"); got != 2 {
+			t.Fatalf("StringWidth(wide+combining) = %d, want 2", got)
+		}
+	})
+}
+
+func TestClusterBoxAlignment(t *testing.T) {
+	samples := []struct {
+		text  string
+		width int
+	}{
+		{"👨‍👩‍👧‍👦", 2},
+		{"👍\U0001F3FB", 2},
+		{"日本", 4},
+		{"e\u0301", 1},
+		{"🇺🇸", 2},
+		{"\u2764\uFE0F", 2},
+	}
+	for _, tc := range samples {
+		sample := tc.text
+		t.Run("should_keep_the_box_border_aligned_around_"+sample, func(t *testing.T) {
+			if got := element.StringWidth(sample); got != tc.width {
+				t.Fatalf("StringWidth(%q) = %d, want %d", sample, got, tc.width)
+			}
+			width := tc.width + 2
+			frame := newFrameRecorder(width, 3)
+			box := element.Box{
+				Style:    element.BoxStyle{Border: element.BorderOutline{}},
+				Children: []element.Element{element.Text{Child: sample}},
+			}
+			painter := element.NewPainterIn(frame, element.Rect{Width: width, Height: 3}, element.Env{
+				Terminal: element.Size{Width: width, Height: 3},
+				Element:  element.Size{Width: width, Height: 3},
+			})
+			box.Paint(painter)
+			for _, y := range []int{0, 2} {
+				if !frame.drew(width-1, y) {
+					t.Fatalf("row %d: right border missing at column %d; row=%q", y, width-1, frame.row(y))
+				}
+				if frame.drew(width, y) {
+					t.Fatalf("row %d: border extends past the frame; row=%q", y, frame.row(y))
+				}
+			}
+		})
+	}
 }

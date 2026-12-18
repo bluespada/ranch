@@ -381,7 +381,7 @@ func (p *Painter) SetCluster(x, y int, r rune, marks string, st style.Style) {
 	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
 		return
 	}
-	p.setCluster(x, y, r, marks, runeWidth(r), st)
+	p.setCluster(x, y, r, marks, clusterWidth(r, marks), st)
 }
 
 // clusterFrame is a Frame that can hold zero-width marks after a base rune.
@@ -452,29 +452,36 @@ func (p *Painter) Text(x, y int, s string, st style.Style) {
 	for i := 0; i < len(s); {
 		c := s[i]
 		if c < utf8.RuneSelf {
-			i++
 			if c < 0x20 || c == 0x7F {
+				i++
 				continue
 			}
-			flush()
-			if x >= 0 && x+1 <= p.rect.Width {
-				baseX, baseWidth, base, marks, hasBase = x, 1, rune(c), "", true
+			if i+1 == len(s) || s[i+1] < utf8.RuneSelf {
+				i++
+				flush()
+				if x >= 0 && x+1 <= p.rect.Width {
+					baseX, baseWidth, base, marks, hasBase = x, 1, rune(c), "", true
+				}
+				x++
+				continue
 			}
-			x++
-			continue
 		}
-		r, size := utf8.DecodeRuneInString(s[i:])
+		size, width := nextCluster(s[i:])
+		if size == 0 {
+			break
+		}
+		cluster := s[i : i+size]
 		i += size
-		width := runeWidth(r)
 		if width == 0 {
 			if hasBase {
-				marks += string(r)
+				marks += cluster
 			}
 			continue
 		}
+		r, clusterMarks := clusterBase(cluster)
 		flush()
 		if x >= 0 && x+width <= p.rect.Width {
-			baseX, baseWidth, base, marks, hasBase = x, width, r, "", true
+			baseX, baseWidth, base, marks, hasBase = x, width, r, clusterMarks, true
 		}
 		x += width
 	}

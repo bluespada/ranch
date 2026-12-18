@@ -227,8 +227,8 @@ func (i Input) paintMultiLine(p *Painter, size Size, lines, originals []string, 
 
 func (i Input) paintCursorAt(p *Painter, offset, row int, view inputLineView, base style.Style) {
 	x := offset + view.cursorCol
-	if r, ok := runeAtCell(view.text, view.cursorCol); ok {
-		p.Set(x, row, r, i.cursorStyle(base))
+	if r, marks, ok := clusterAtCell(view.text, view.cursorCol); ok {
+		p.SetCluster(x, row, r, marks, i.cursorStyle(base))
 		return
 	}
 	p.Set(x, row, ' ', i.cursorStyle(base))
@@ -250,8 +250,26 @@ func inputLineWindow(line string, cursor, width int, reserve bool) inputLineView
 	n := len(runes)
 	cursor = min(max(cursor, 0), n)
 	starts := make([]int, n+1)
-	for idx, r := range runes {
-		starts[idx+1] = starts[idx] + RuneWidth(r)
+	runePos, bytePos := 0, 0
+	for bytePos < len(line) && runePos < n {
+		size, width := nextCluster(line[bytePos:])
+		if size == 0 {
+			break
+		}
+		count := utf8.RuneCountInString(line[bytePos : bytePos+size])
+		for k := 0; k < count && runePos < n; k++ {
+			if k == 0 {
+				starts[runePos+1] = starts[runePos] + width
+			} else {
+				starts[runePos+1] = starts[runePos]
+			}
+			runePos++
+		}
+		bytePos += size
+	}
+	for runePos < n {
+		starts[runePos+1] = starts[runePos]
+		runePos++
 	}
 	lineWidth := starts[n]
 	cursorAtEnd := cursor == n
@@ -396,23 +414,30 @@ func clipInputLine(line string, width int) string {
 	return truncateWidth(line, width-3) + "..."
 }
 
-// runeAtCell reports the rune that starts at cell x in s.
-func runeAtCell(s string, target int) (rune, bool) {
+// clusterAtCell reports the base rune and marks of the cluster that starts at
+// cell x in s.
+func clusterAtCell(s string, target int) (rune, string, bool) {
 	x := 0
-	for _, r := range s {
-		width := RuneWidth(r)
+	for i := 0; i < len(s); {
+		size, width := nextCluster(s[i:])
+		if size == 0 {
+			break
+		}
+		cluster := s[i : i+size]
+		i += size
 		if width == 0 {
 			continue
 		}
 		if x == target {
-			return r, true
+			r, marks := clusterBase(cluster)
+			return r, marks, true
 		}
 		if x+width > target {
-			return 0, false
+			return 0, "", false
 		}
 		x += width
 	}
-	return 0, false
+	return 0, "", false
 }
 
 // displayLines reports the displayed text of each logical line. ObscureText

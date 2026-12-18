@@ -182,11 +182,12 @@ func (w *Writer) writeDeltaSpan(previous, next *Buffer, span Span, prevExtents [
 		if cell.Wide {
 			continue
 		}
-		w.writeCell(cell, next.MarksAt(span.X+i, span.Y))
+		marks := next.MarksAt(span.X+i, span.Y)
+		w.writeCell(cell, marks)
 		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
-			col += element.RuneWidth(cell.Rune)
+			col += cellClusterWidth(cell, marks)
 		}
 	}
 	w.col = col
@@ -426,11 +427,12 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 		if cell.Wide {
 			continue
 		}
-		w.writeCell(cell, next.MarksAt(span.X+i, span.Y))
+		marks := next.MarksAt(span.X+i, span.Y)
+		w.writeCell(cell, marks)
 		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
-			col += element.RuneWidth(cell.Rune)
+			col += cellClusterWidth(cell, marks)
 		}
 	}
 	w.col = col
@@ -440,6 +442,14 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 		w.frame = append(w.frame, eraseLine...)
 	}
 	return nil
+}
+
+// cellClusterWidth reports the cell width of a base rune with its stored marks.
+func cellClusterWidth(cell Cell, marks string) int {
+	if marks == "" {
+		return element.RuneWidth(cell.Rune)
+	}
+	return element.StringWidth(string(cell.Rune) + marks)
 }
 
 // move puts the cursor on the first cell of a span, at screen row and column.

@@ -12,8 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	xinput "github.com/charmbracelet/x/input"
-
+	"github.com/bluespada/ranch/internal/input"
 	"github.com/bluespada/ranch/internal/renderer"
 	"github.com/bluespada/ranch/internal/state"
 	"github.com/bluespada/ranch/pkg/element"
@@ -180,7 +179,9 @@ type Engine struct {
 	term   *renderer.Terminal
 	writer *renderer.Writer
 	state  *state.Runtime
-	reader *xinput.Reader
+	reader *input.Reader
+	// events collects input between the reader goroutine and the frame loop.
+	events *eventQueue
 	// reports carries the cursor rows a terminal answers a position report with.
 	reports chan int
 	// colors carries the selection highlight colors a terminal reports when it
@@ -424,13 +425,13 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 	}
 
 	interval := frameInterval(e.config.MaxFPS)
-	events := make(chan pkginput.Event, 64)
+	e.events = newEventQueue()
 	if e.reader != nil {
 		done := make(chan struct{})
 		e.readerDone = done
 		go func() {
 			defer close(done)
-			readEventsWithColors(e.reader, events, e.reports, e.colors)
+			readEventsWithColors(e.reader, e.events, e.reports, e.colors)
 		}()
 	}
 	if e.state.Mode() == screen.Inline && e.output {
@@ -538,13 +539,16 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 		select {
 		case <-frameC:
 			frameC = nil
-		case event, ok := <-events:
-			if !ok {
-				events = nil
+		case <-e.events.wake:
+			pending := e.events.drain()
+			if len(pending) == 0 {
 				continue
 			}
-			if e.dispatch(event, hooks) {
-				e.state.RequestQuit()
+			for _, event := range pending {
+				if e.dispatch(event, hooks) {
+					e.state.RequestQuit()
+					break
+				}
 			}
 			dirty = true
 			immediate = true
@@ -655,7 +659,7 @@ func (e *Engine) start() error {
 	e.front = renderer.NewBuffer(size.Width, size.Height)
 	e.back = renderer.NewBuffer(size.Width, size.Height)
 	e.nextFront = renderer.NewReuseBuffer(size.Width, size.Height)
-	reader, err := xinput.NewReader(e.term.In(), os.Getenv("TERM"), 0)
+	reader, err := input.NewReader(e.term.In())
 	if err != nil {
 		return err
 	}
@@ -713,8 +717,8 @@ func (e *Engine) stop() {
 const readerStopTimeout = 250 * time.Millisecond
 
 // stopReader cancels the input reader, waits for its goroutine to exit, and then
-// closes the reader. Closing without cancelling and joining raced the goroutine
-// inside cancelreader, which reads the cancel pipe while Close destroys it.
+// closes the reader. Closing without cancelling and joining would race the
+// reader goroutine, which polls the cancel pipe Close destroys.
 func (e *Engine) stopReader() {
 	if e.reader == nil {
 		return

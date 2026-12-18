@@ -94,15 +94,20 @@ func truncateWidth(s string, width int) string {
 		return s
 	}
 	used := 0
-	for i, r := range s {
-		rw := RuneWidth(r)
+	for i := 0; i < len(s); {
+		n, rw := nextCluster(s[i:])
+		if n == 0 {
+			break
+		}
 		if rw == 0 {
+			i += n
 			continue
 		}
 		if used+rw > width {
 			return s[:i]
 		}
 		used += rw
+		i += n
 	}
 	return s
 }
@@ -113,8 +118,13 @@ func paintFade(p *Painter, x, y int, line string, st style.Style) {
 	fadeCells := min(4, max(total/2, 1))
 	threshold := total - fadeCells
 	used := 0
-	for _, r := range line {
-		rw := RuneWidth(r)
+	for i := 0; i < len(line); {
+		n, rw := nextCluster(line[i:])
+		if n == 0 {
+			break
+		}
+		cluster := line[i : i+n]
+		i += n
 		if rw == 0 {
 			continue
 		}
@@ -122,7 +132,8 @@ func paintFade(p *Painter, x, y int, line string, st style.Style) {
 		if used >= threshold {
 			cellStyle.Attrs |= style.Dim
 		}
-		p.Set(x+used, y, r, cellStyle)
+		r, marks := clusterBase(cluster)
+		p.SetCluster(x+used, y, r, marks, cellStyle)
 		used += rw
 	}
 }

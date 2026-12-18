@@ -630,8 +630,12 @@ func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 		return
 	}
 	width := 1
-	if r < 0x20 || r >= 0x7F {
-		width = element.RuneWidth(r)
+	if r < 0x20 || r >= 0x7F || marks != "" {
+		if marks != "" {
+			width = element.StringWidth(string(r) + marks)
+		} else {
+			width = element.RuneWidth(r)
+		}
 	}
 	if width == 0 || (width == 2 && x+1 >= b.width) {
 		return
@@ -827,7 +831,7 @@ func (b *Buffer) resetCell(x, y int) {
 		}
 		b.markChanged(previous)
 	}
-	if cell.Rune >= 0x1100 && element.RuneWidth(cell.Rune) == 2 && b.contains(x+1, y) {
+	if cell.Rune >= 0x1100 && cellClusterWidth(cell, b.markAt(index)) == 2 && b.contains(x+1, y) {
 		next := index + 1
 		b.cells[next] = blank
 		if b.markCount != 0 {

@@ -32,7 +32,7 @@ func WrapText(s string, width int) []string {
 		if i < len(s) && s[i] != '\n' {
 			continue
 		}
-		lines = appendParagraph(lines, s[start:i], width)
+		lines = appendParagraphInto(lines, s[start:i], width)
 		start = i + 1
 	}
 	return lines
@@ -49,7 +49,7 @@ func isPlainASCII(s string) bool {
 	return true
 }
 
-func appendParagraph(lines []string, paragraph string, width int) []string {
+func appendParagraphInto(lines []string, paragraph string, width int) []string {
 	if width <= 0 {
 		return append(lines, paragraph)
 	}
@@ -57,7 +57,7 @@ func appendParagraph(lines []string, paragraph string, width int) []string {
 		return append(lines, "")
 	}
 	if isPlainASCII(paragraph) {
-		return appendParagraphASCII(lines, paragraph, width)
+		return appendParagraphASCIIInto(lines, paragraph, width)
 	}
 	line := make([]byte, 0, min(width, len(paragraph))+1)
 	lineWidth := 0
@@ -71,11 +71,14 @@ func appendParagraph(lines []string, paragraph string, width int) []string {
 	i := 0
 	for i < len(paragraph) {
 		for i < len(paragraph) {
-			r, size := utf8.DecodeRuneInString(paragraph[i:])
-			if !isWrapSpace(r) {
+			n, _ := nextCluster(paragraph[i:])
+			if n == 0 {
 				break
 			}
-			i += size
+			if !clusterIsWrapSpace(paragraph[i : i+n]) {
+				break
+			}
+			i += n
 		}
 		if i >= len(paragraph) {
 			break
@@ -83,12 +86,15 @@ func appendParagraph(lines []string, paragraph string, width int) []string {
 		wordStart := i
 		wordWidth := 0
 		for i < len(paragraph) {
-			r, size := utf8.DecodeRuneInString(paragraph[i:])
-			if isWrapSpace(r) {
+			n, w := nextCluster(paragraph[i:])
+			if n == 0 {
 				break
 			}
-			wordWidth += runeWidth(r)
-			i += size
+			if clusterIsWrapSpace(paragraph[i : i+n]) {
+				break
+			}
+			wordWidth += w
+			i += n
 		}
 		if lineWidth > 0 && lineWidth+1+wordWidth > width {
 			flush()
@@ -98,25 +104,24 @@ func appendParagraph(lines []string, paragraph string, width int) []string {
 			lineWidth++
 		}
 		for j := wordStart; j < i; {
-			r, size := utf8.DecodeRuneInString(paragraph[j:])
-			j += size
-			w := runeWidth(r)
+			n, w := nextCluster(paragraph[j:])
+			if n == 0 {
+				break
+			}
+			cluster := paragraph[j : j+n]
+			j += n
 			if w == 0 {
-				// Keep combining marks and other zero-width runes attached to the
-				// base rune they follow; drop ASCII control characters.
-				if r >= utf8.RuneSelf {
-					line = utf8.AppendRune(line, r)
+				// Keep combining marks and other zero-width clusters attached to
+				// the base rune they follow; drop ASCII control characters.
+				if cluster[0] >= utf8.RuneSelf {
+					line = append(line, cluster...)
 				}
 				continue
 			}
 			if lineWidth+w > width {
 				flush()
 			}
-			if r < utf8.RuneSelf {
-				line = append(line, byte(r))
-			} else {
-				line = utf8.AppendRune(line, r)
-			}
+			line = append(line, cluster...)
 			lineWidth += w
 		}
 	}
@@ -126,7 +131,7 @@ func appendParagraph(lines []string, paragraph string, width int) []string {
 	return lines
 }
 
-func appendParagraphASCII(lines []string, paragraph string, width int) []string {
+func appendParagraphASCIIInto(lines []string, paragraph string, width int) []string {
 	line := make([]byte, 0, min(width, len(paragraph))+1)
 	lineWidth := 0
 	paragraphLines := 0
@@ -167,6 +172,12 @@ func appendParagraphASCII(lines []string, paragraph string, width int) []string 
 		flush()
 	}
 	return lines
+}
+
+// clusterIsWrapSpace reports whether cluster is one word-separating rune.
+func clusterIsWrapSpace(cluster string) bool {
+	r, size := utf8.DecodeRuneInString(cluster)
+	return size == len(cluster) && isWrapSpace(r)
 }
 
 // isWrapSpace reports whether r separates words, matching strings.Fields.

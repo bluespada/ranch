@@ -184,6 +184,10 @@ Runnable examples live under `example/`. Open a folder to read its source and ru
 
 ## Development
 
+Dependencies stay within the Go standard library and Go-team modules
+(`golang.org/x/*`): `golang.org/x/term` for terminal control and
+`golang.org/x/sys` for platform calls. No third-party modules are used.
+
 Run these checks before sending a change.
 
 ```sh

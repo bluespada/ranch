@@ -1,8 +1,6 @@
 package element
 
 import (
-	"unicode/utf8"
-
 	"github.com/bluespada/ranch/pkg/style"
 )
 
@@ -136,124 +134,6 @@ func appendWrapText(dst *[]string, s string, width int) {
 		}
 		start = end + 1
 	}
-}
-
-func appendParagraphInto(lines []string, paragraph string, width int) []string {
-	if width <= 0 {
-		return append(lines, paragraph)
-	}
-	if paragraph == "" {
-		return append(lines, "")
-	}
-	if isPlainASCII(paragraph) {
-		return appendParagraphASCIIInto(lines, paragraph, width)
-	}
-	line := make([]byte, 0, min(width, len(paragraph))+1)
-	lineWidth := 0
-	paragraphLines := 0
-	flush := func() {
-		lines = append(lines, string(line))
-		line = line[:0]
-		lineWidth = 0
-		paragraphLines++
-	}
-	i := 0
-	for i < len(paragraph) {
-		for i < len(paragraph) {
-			r, size := utf8.DecodeRuneInString(paragraph[i:])
-			if !isWrapSpace(r) {
-				break
-			}
-			i += size
-		}
-		if i >= len(paragraph) {
-			break
-		}
-		wordStart := i
-		wordWidth := 0
-		for i < len(paragraph) {
-			r, size := utf8.DecodeRuneInString(paragraph[i:])
-			if isWrapSpace(r) {
-				break
-			}
-			wordWidth += RuneWidth(r)
-			i += size
-		}
-		if lineWidth > 0 && lineWidth+1+wordWidth > width {
-			flush()
-		}
-		if lineWidth > 0 {
-			line = append(line, ' ')
-			lineWidth++
-		}
-		for j := wordStart; j < i; {
-			r, size := utf8.DecodeRuneInString(paragraph[j:])
-			j += size
-			w := RuneWidth(r)
-			if w == 0 {
-				if r >= utf8.RuneSelf {
-					line = utf8.AppendRune(line, r)
-				}
-				continue
-			}
-			if lineWidth+w > width {
-				flush()
-			}
-			if r < utf8.RuneSelf {
-				line = append(line, byte(r))
-			} else {
-				line = utf8.AppendRune(line, r)
-			}
-			lineWidth += w
-		}
-	}
-	if lineWidth > 0 || paragraphLines == 0 {
-		flush()
-	}
-	return lines
-}
-
-func appendParagraphASCIIInto(lines []string, paragraph string, width int) []string {
-	line := make([]byte, 0, min(width, len(paragraph))+1)
-	lineWidth := 0
-	paragraphLines := 0
-	flush := func() {
-		lines = append(lines, string(line))
-		line = line[:0]
-		lineWidth = 0
-		paragraphLines++
-	}
-	i := 0
-	for i < len(paragraph) {
-		for i < len(paragraph) && paragraph[i] == ' ' {
-			i++
-		}
-		if i >= len(paragraph) {
-			break
-		}
-		wordStart := i
-		for i < len(paragraph) && paragraph[i] != ' ' {
-			i++
-		}
-		if lineWidth > 0 && lineWidth+1+(i-wordStart) > width {
-			flush()
-		}
-		if lineWidth > 0 {
-			line = append(line, ' ')
-			lineWidth++
-		}
-		for j := wordStart; j < i; j++ {
-			if lineWidth+1 > width {
-				flush()
-			}
-			line = append(line, paragraph[j])
-			lineWidth++
-		}
-	}
-	if lineWidth > 0 || paragraphLines == 0 {
-		flush()
-	}
-	return lines
 }
 
 func paintBuilderBox(b *Builder, id BuilderNodeID, p *Painter) {
