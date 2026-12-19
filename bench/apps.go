@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/bluespada/ranch"
-	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/style"
 )
 
@@ -22,13 +21,13 @@ func fitText(text string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	if element.StringWidth(text) <= width {
+	if ranch.StringWidth(text) <= width {
 		return text
 	}
 	var b strings.Builder
 	used := 0
 	for _, r := range text {
-		w := element.RuneWidth(r)
+		w := ranch.RuneWidth(r)
 		if used+w > width {
 			break
 		}
@@ -179,7 +178,7 @@ type animGrid struct {
 	width, height int
 }
 
-func (g animGrid) Measure(c element.Constraints) element.Size {
+func (g animGrid) Measure(c ranch.Constraints) ranch.Size {
 	w, h := g.width, g.height
 	if c.MaxWidth > 0 {
 		w = min(w, c.MaxWidth)
@@ -187,10 +186,10 @@ func (g animGrid) Measure(c element.Constraints) element.Size {
 	if c.MaxHeight > 0 {
 		h = min(h, c.MaxHeight)
 	}
-	return element.Size{Width: w, Height: h}
+	return ranch.Size{Width: w, Height: h}
 }
 
-func (g animGrid) Paint(p *element.Painter) {
+func (g animGrid) Paint(p *ranch.Painter) {
 	size := p.Size()
 	palette := []rune(" .:-=+*#%@")
 	var styles [8]style.Style
@@ -258,7 +257,7 @@ type diffGrid struct {
 	width, height int
 }
 
-func (g diffGrid) Measure(c element.Constraints) element.Size {
+func (g diffGrid) Measure(c ranch.Constraints) ranch.Size {
 	w, h := g.width, g.height
 	if c.MaxWidth > 0 {
 		w = min(w, c.MaxWidth)
@@ -266,10 +265,10 @@ func (g diffGrid) Measure(c element.Constraints) element.Size {
 	if c.MaxHeight > 0 {
 		h = min(h, c.MaxHeight)
 	}
-	return element.Size{Width: w, Height: h}
+	return ranch.Size{Width: w, Height: h}
 }
 
-func (g diffGrid) Paint(p *element.Painter) {
+func (g diffGrid) Paint(p *ranch.Painter) {
 	size := p.Size()
 	st := style.Style{Fg: style.ANSI(10), Bg: style.ANSI(0)}
 	for y := 0; y < size.Height; y++ {
@@ -318,7 +317,7 @@ func (unicodeApp) Render() ranch.Element {
 		Children: children,
 	}
 	return ranch.Box{
-		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol, Align: element.AlignStart},
+		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol, Align: ranch.AlignStart},
 		Children: []ranch.Element{box},
 	}
 }
@@ -530,8 +529,11 @@ func (a *memoryApp) Render() ranch.Element {
 func runChild() {
 	scenario := os.Getenv("RANCH_BENCH_SCENARIO")
 	rend, err := ranch.New(ranch.Options{
-		ScreenMode: ranch.AltRenderer,
-		MaxFPS:     60,
+		ScreenMode:       ranch.AltRenderer,
+		MaxFPS:           60,
+		DisableCtrlCExit: true,
+		DisableMouse:     true,
+		DisableHover:     true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bench child:", err)

@@ -6,7 +6,7 @@ This document describes the measurement harness for ranch applications. The harn
 
 ## 1. Scope
 
-The harness measures the whole application. Component regression benchmarks remain in `*_test.go` files beside the code and are executed with `go test -bench`. The harness starts a child process attached to a pseudo terminal and drives the `ranch.Runtime.Render` loop through `ranch.Options{In, Out}`. Rendering, state application, scope checks, cell diffing, escape-sequence encoding, and PTY writes all execute in the measured process. The parent process observes PTY output and process metrics.
+The harness measures the whole application. Component regression benchmarks remain in `*_test.go` files beside the code and are executed with `go test -bench`. The harness starts a child process attached to a pseudo terminal and drives the `ranch.Runtime.Render` loop through `ranch.Options{In, Out}`. The child requests the alternate screen at 60 FPS and disables mouse reporting, hover, and the `Ctrl+C` quit key, so the measured output carries only frame data. Rendering, state application, scope checks, cell diffing, escape-sequence encoding, and PTY writes all execute in the measured process. The parent process observes PTY output and process metrics.
 
 The implementation uses the Go standard library and this module only. The PTY driver, reference terminal emulator, and all workloads are contained in this directory. The harness does not use vtebench, notcurses-demo, or hyperfine.
 
@@ -86,7 +86,7 @@ A `unicode` right-border failure on the emoji row indicates a width model mismat
 
 ## Appendix A. Reference measurement on the development machine
 
-The full suite was executed with `go run ./bench` at the default `120x40` PTY size on 2026-12-18. Every scenario passed and the command exited with status 0.
+The full suite was executed with `go run ./bench` at the default `120x40` PTY size on 2026-12-19. Every scenario passed and the command exited with status 0.
 
 ### A.1 Environment
 
@@ -102,12 +102,12 @@ The full suite was executed with `go run ./bench` at the default `120x40` PTY si
 
 | Scenario | Result | Selected metrics |
 |---|---|---|
-| flood | PASS | 1,448,716 lines/s, 150,177 B/s, key latency under flood p50 1.55 ms and p95 2.65 ms, idle key latency p50 0.93 ms, 40/40 keys |
-| animation | PASS | 172 updates, 57.3 FPS, frame interval p50 17.44 ms and p95 18.22 ms, 7 dropped counter jumps, 6.7% of one CPU core, 1,747,694 B/s, 30,486 B/update, 0 screen clears |
+| flood | PASS | 1,424,076 lines/s, 147,881 B/s, key latency under flood p50 1.56 ms and p95 2.42 ms, idle key latency p50 0.91 ms, 40/40 keys |
+| animation | PASS | 172 updates, 57.3 FPS, frame interval p50 17.37 ms and p95 18.53 ms, 7 dropped counter jumps, 7.7% of one CPU core, 1,746,220 B/s, 30,463 B/update, 0 screen clears |
 | diff | PASS | single-cell change: 1 cell and 7 bytes; full frame: 4,681 changed cells and 4,895 bytes; ratio 0.00143; 1.05 bytes per changed cell on a full frame |
 | unicode | PASS | box width 64; right border at column 63 on all seven content rows; left border, corners, containment, row content, and panic checks passed |
-| latency | PASS | idle key latency p50 0.44 ms, p95 1.07 ms; 1,000-key burst settled in 10.66 ms, 93,804 keys/s; post-burst latency 0.52 ms; 1,021/1,021 final keys |
-| resize | PASS | 60 storm steps in 230.5 ms, settle time 71.12 ms, 61 screen clears, final size rendered at 120x40 with intact full-viewport border |
-| memory | PASS | 512.0 MiB dataset, 64-byte records, 8,388,608 records, time to first frame 6.92 ms, RSS 10.3 MiB before and after jump, RSS delta 0.1 MiB, jump latency 2.29 ms |
+| latency | PASS | idle key latency p50 0.41 ms, p95 0.69 ms; 1,000-key burst settled in 10.60 ms, 94,366 keys/s; post-burst latency 0.52 ms; 1,021/1,021 final keys |
+| resize | PASS | 60 storm steps in 228.5 ms, settle time 70.67 ms, 61 screen clears, final size rendered at 120x40 with intact full-viewport border |
+| memory | PASS | 512.0 MiB dataset, 64-byte records, 8,388,608 records, time to first frame 7.20 ms, RSS 10.3 MiB before and after jump, RSS delta 0.1 MiB, jump latency 0.95 ms |
 
 All scenario-specific correctness checks passed, including key delivery, resize border integrity, Unicode row content, dataset navigation, RSS growth under 64 MiB, and the absence of panic markers in child output. These values are a single-run reference for the machine above and are not universal baselines; repeated runs on the same machine are required for statistical comparison.
