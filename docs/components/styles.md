@@ -27,14 +27,14 @@ Content placement uses these types:
 
 - `JustifyStart` (zero), `JustifyCenter`, `JustifyEnd`, and `JustifySpaceBetween` (also named `JustifyBetween`).
 
-The table column `Align` field takes an `element.TableAlign` from `pkg/element`: `element.TableAlignLeft` (also `ranch.AlignLeft`, the zero value), `element.TableAlignRight` (also `ranch.AlignRight`), and `element.TableAlignCenter`.
+The table column `Align` field takes a `ranch.TableAlign`: `ranch.TableAlignLeft` (the zero value), `ranch.TableAlignRight`, and `ranch.TableAlignCenter`.
 
-The `Alignment` field on `TextStyle`, `InputStyle`, and `ImageStyle` takes an `element.Alignment` from `pkg/element`. Horizontal and vertical bits combine with `|`:
+The `Alignment` field on `TextStyle`, `InputStyle`, and `ImageStyle` takes a `ranch.Alignment`. Horizontal and vertical bits combine with `|`:
 
-- Horizontal: `element.AlignmentLeft`, `element.AlignmentRight`, and `element.AlignmentCenter`.
-- Vertical: `element.AlignmentTop`, `element.AlignmentBottom`, and `element.AlignmentMiddle`.
+- Horizontal: `ranch.AlignmentLeft`, `ranch.AlignmentRight`, and `ranch.AlignmentCenter`.
+- Vertical: `ranch.AlignmentTop`, `ranch.AlignmentBottom`, and `ranch.AlignmentMiddle`.
 - The zero value places content at the top left.
-- `element.AlignmentCenter | element.AlignmentBottom` places content at the bottom center.
+- `ranch.AlignmentCenter | ranch.AlignmentBottom` places content at the bottom center.
 
 ## TextStyle
 

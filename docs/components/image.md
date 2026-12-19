@@ -49,7 +49,7 @@ The first `Resolve` runs on the render goroutine, so a slow fetch delays that fr
   - `BlendModeMultiply` multiplies each channel by the tint.
   - `BlendModeScreen` screens each channel with the tint.
   - `BlendModeOverlay` overlays the tint on the image.
-- `Alignment` places the picture in its rect. Its type is `element.Alignment` from `pkg/element`, with horizontal bits `element.AlignmentLeft`, `element.AlignmentRight`, and `element.AlignmentCenter`, and vertical bits `element.AlignmentTop`, `element.AlignmentBottom`, and `element.AlignmentMiddle`. Combine them with `|`. The zero value places the picture at the top left.
+- `Alignment` places the picture in its rect. Its type is `ranch.Alignment`, with horizontal bits `ranch.AlignmentLeft`, `ranch.AlignmentRight`, and `ranch.AlignmentCenter`, and vertical bits `ranch.AlignmentTop`, `ranch.AlignmentBottom`, and `ranch.AlignmentMiddle`. Combine them with `|`. The zero value places the picture at the top left.
 - `Repeat` tiles the picture at its natural cell size across the whole rect. A tile larger than the rect is scaled down to fit. The Kitty path does not tile, so `Repeat` draws half-block cells.
 - `Protocol` overrides the run's image path for this image. The values are `ImageProtocolAuto` (the zero value, which uses the run path), `ImageProtocolHalfBlock`, `ImageProtocolKitty`, and `ImageProtocolNone`, which draws nothing. A per-image `ImageProtocolKitty` cannot create the Kitty sink, so it draws half-block cells when the run resolved half-block cells or none. A tint that changes pixels, which means a non-default `Color` with a `BlendMode` other than `BlendModeNormal`, also falls back to half-block cells. `Repeat` does the same. Neither fallback overrides `ImageProtocolNone`.
 

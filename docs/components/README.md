@@ -1,6 +1,6 @@
 # Components
 
-Each page covers one element, its fields, and the styles it uses. The root `ranch` package re-exports the common element types, so most applications build a tree with one import. `Alignment` and `TableAlign` constants come from `pkg/element`.
+Each page covers one element, its fields, and the styles it uses. The root `ranch` package re-exports the common element types and constants, so most applications build a tree with one import. Helper functions such as `element.WrapText` and `element.NewPainterIn` stay in `pkg/element`.
 
 - [Box](box.md) groups children, draws borders and backgrounds, lays out rows and columns with flex sizing, and handles pointer presses, clicks, and edge drags.
 - [Text and Spans](text.md) draws a wrapped string, styled runs, and overflow rules.

@@ -42,7 +42,7 @@ ranch.Text{
 - `MaxLine` limits the visible lines when positive. Extra lines are dropped, and `Overflow` marks the last visible line when it clips.
 - `SoftWrap` wraps words before overflow applies. With a clipping overflow and `SoftWrap` false, lines break only at newlines and each line is clipped to the rect width.
 
-`TextStyle.Alignment` places each wrapped line inside the rect. Its type is `element.Alignment` from `pkg/element`, with constants such as `element.AlignmentCenter`.
+`TextStyle.Alignment` places each wrapped line inside the rect. Its type is `ranch.Alignment`, with values such as `ranch.AlignmentCenter`.
 
 ## Wrapping rules
 

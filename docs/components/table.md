@@ -19,7 +19,7 @@ ranch.Table[Task]{
 		{
 			Title: "DONE",
 			Width: 5,
-			Align: ranch.AlignRight,
+			Align: ranch.TableAlignRight,
 			Cell: func(task Task, _ int) ranch.Element {
 				if task.Done {
 					return ranch.Text{Child: "yes"}
@@ -50,7 +50,7 @@ ranch.Table[Task]{
 - `Width int` and `Height int` fix the table size when positive. Zero fits the columns and rows.
 - `RowHeight int` fixes each data row's extent in cells. Zero measures every row to compute the scroll extent, so set `RowHeight` for a long table.
 - `Scroll ranch.ScrollStyle` sets the viewport for the data rows. The rows scroll inside a viewport sized to the table height minus the header, rules, and footer. `Scroll.Height` caps that viewport when positive, and the other `ScrollStyle` fields draw the bar and set its physics. The zero value sizes the viewport to the table height and draws no bar.
-- `Offset element.IntStore` is the optional data-row scroll position. The interface is `Get() int` and `Set(int)` from `pkg/element`, and a `*ranch.Store[int]` satisfies it. A nil value lets the engine keep the offset by painted path.
+- `Offset ranch.IntStore` is the optional data-row scroll position. The interface is `Get() int` and `Set(int)`, and a `*ranch.Store[int]` satisfies it. A nil value lets the engine keep the offset by painted path.
 - `OnResize func(size ranch.Size)` runs while the pointer drags an enabled edge. It receives the resolved size.
 - `Resize ranch.ResizeEdges` selects the edges the pointer can drag. Zero disables resizing.
 
@@ -77,7 +77,7 @@ The wheel moves the data rows when the pointer is over the table, and the scroll
 
 - `Title string` is the header text and the default width.
 - `Width int` sets the preferred content width when positive. Zero fits the widest title or cell. A fixed column still shrinks when the table must fit the parent width, down to one cell.
-- `Align element.TableAlign` places a cell in the column. Values are `ranch.AlignLeft` (zero) and `ranch.AlignRight`, or `element.TableAlignCenter` from `pkg/element`.
+- `Align ranch.TableAlign` places a cell in the column. Values are `ranch.TableAlignLeft` (zero), `ranch.TableAlignRight`, and `ranch.TableAlignCenter`.
 - `Cell func(row T, index int) ranch.Element` returns the element for one row. A nil result, or a nil `Cell`, draws an empty cell.
 
 ## TableStyle

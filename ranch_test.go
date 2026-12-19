@@ -58,7 +58,7 @@ func TestTableAlias(t *testing.T) {
 				{
 					Title: "NAME",
 					Width: 4,
-					Align: ranch.AlignRight,
+					Align: ranch.TableAlignRight,
 					Cell: func(r row, _ int) ranch.Element {
 						return ranch.Text{Child: r.name}
 					},

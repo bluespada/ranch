@@ -73,9 +73,15 @@ type (
 	ScrollPhysics = element.ScrollPhysics
 	// ScrollBarStyle selects the scrollbar a ScrollView draws.
 	ScrollBarStyle = element.ScrollBarStyle
-	// Align places a cell inside a table column and Box children across the
-	// cross axis.
+	// Align places Box children across the cross axis.
 	Align = element.Align
+	// Alignment places content inside a rect, such as a wrapped text line or an
+	// image.
+	Alignment = element.Alignment
+	// TableAlign places a table cell inside its column.
+	TableAlign = element.TableAlign
+	// IntStore is a mutable integer. A *Store[int] satisfies it.
+	IntStore = element.IntStore
 	// Justify distributes Box children along the main axis.
 	Justify = element.Justify
 	// ResizeEdges selects the Box edges a pointer drag can move.
@@ -195,22 +201,45 @@ const (
 	TableVariantGrid = element.TableVariantGrid
 )
 
-// Alignments. AlignLeft, AlignCenter, and AlignRight place table cells in a
-// column; AlignStretch, AlignStart, AlignCenter, and AlignEnd place Box children
-// across the cross axis.
+// Box alignment values. AlignStretch, AlignStart, AlignCenter, and AlignEnd place
+// children across the cross axis of a Box.
 const (
-	// AlignLeft places a cell at the start of its column and is the zero value.
-	AlignLeft = element.TableAlignLeft
-	// AlignRight places a cell at the end of its column.
-	AlignRight = element.TableAlignRight
-	// AlignCenter centers a cell in its column or a Box child on its cross axis.
-	AlignCenter = element.AlignCenter
 	// AlignStretch gives a Box child the full cross axis and is the zero value.
 	AlignStretch = element.AlignStretch
 	// AlignStart places a Box child at the start of the cross axis.
 	AlignStart = element.AlignStart
+	// AlignCenter centers a Box child on the cross axis.
+	AlignCenter = element.AlignCenter
 	// AlignEnd places a Box child at the end of the cross axis.
 	AlignEnd = element.AlignEnd
+)
+
+// Table column alignment values. TableAlignLeft is the zero value.
+const (
+	// TableAlignLeft places a cell at the start of its column.
+	TableAlignLeft TableAlign = element.TableAlignLeft
+	// TableAlignRight places a cell at the end of its column.
+	TableAlignRight TableAlign = element.TableAlignRight
+	// TableAlignCenter centers a cell in its column.
+	TableAlignCenter TableAlign = element.TableAlignCenter
+)
+
+// Alignment values place content inside a rect. Horizontal and vertical bits
+// combine with |, so AlignmentCenter|AlignmentBottom places content at the bottom
+// center. The zero value places content at the top left.
+const (
+	// AlignmentLeft places content at the left edge.
+	AlignmentLeft Alignment = element.AlignmentLeft
+	// AlignmentRight places content at the right edge.
+	AlignmentRight Alignment = element.AlignmentRight
+	// AlignmentCenter centers content horizontally.
+	AlignmentCenter Alignment = element.AlignmentCenter
+	// AlignmentTop places content at the top edge.
+	AlignmentTop Alignment = element.AlignmentTop
+	// AlignmentBottom places content at the bottom edge.
+	AlignmentBottom Alignment = element.AlignmentBottom
+	// AlignmentMiddle centers content vertically.
+	AlignmentMiddle Alignment = element.AlignmentMiddle
 )
 
 // Box justification values.
