@@ -102,12 +102,12 @@ The full suite was executed with `go run ./bench` at the default `120x40` PTY si
 
 | Scenario | Result | Selected metrics |
 |---|---|---|
-| flood | PASS | 1,424,076 lines/s, 147,881 B/s, key latency under flood p50 1.56 ms and p95 2.42 ms, idle key latency p50 0.91 ms, 40/40 keys |
-| animation | PASS | 172 updates, 57.3 FPS, frame interval p50 17.37 ms and p95 18.53 ms, 7 dropped counter jumps, 7.7% of one CPU core, 1,746,220 B/s, 30,463 B/update, 0 screen clears |
+| flood | PASS | 1,850,768 lines/s, 150,646 B/s, key latency under flood p50 1.30 ms and p95 1.96 ms, idle key latency p50 0.76 ms, 40/40 keys |
+| animation | PASS | 172 updates, 57.3 FPS, frame interval p50 17.37 ms and p95 18.19 ms, 7 dropped counter jumps, 6.3% of one CPU core, 1,742,199 B/s, 30,391 B/update, 0 screen clears |
 | diff | PASS | single-cell change: 1 cell and 7 bytes; full frame: 4,681 changed cells and 4,895 bytes; ratio 0.00143; 1.05 bytes per changed cell on a full frame |
 | unicode | PASS | box width 64; right border at column 63 on all seven content rows; left border, corners, containment, row content, and panic checks passed |
-| latency | PASS | idle key latency p50 0.41 ms, p95 0.69 ms; 1,000-key burst settled in 10.60 ms, 94,366 keys/s; post-burst latency 0.52 ms; 1,021/1,021 final keys |
-| resize | PASS | 60 storm steps in 228.5 ms, settle time 70.67 ms, 61 screen clears, final size rendered at 120x40 with intact full-viewport border |
-| memory | PASS | 512.0 MiB dataset, 64-byte records, 8,388,608 records, time to first frame 7.20 ms, RSS 10.3 MiB before and after jump, RSS delta 0.1 MiB, jump latency 0.95 ms |
+| latency | PASS | idle key latency p50 0.16 ms, p95 0.34 ms; 1,000-key burst settled in 11.15 ms, 89,714 keys/s; post-burst latency 0.60 ms; 1,021/1,021 final keys |
+| resize | PASS | 60 storm steps in 199.1 ms, settle time 45.25 ms, 61 screen clears, final size rendered at 120x40 with intact full-viewport border |
+| memory | PASS | 512.0 MiB dataset, 64-byte records, 8,388,608 records, time to first frame 5.77 ms, RSS 10.4 MiB before and after jump, RSS delta 0.1 MiB, jump latency 0.69 ms |
 
 All scenario-specific correctness checks passed, including key delivery, resize border integrity, Unicode row content, dataset navigation, RSS growth under 64 MiB, and the absence of panic markers in child output. These values are a single-run reference for the machine above and are not universal baselines; repeated runs on the same machine are required for statistical comparison.

@@ -378,7 +378,6 @@ func (b *Builder) paintChild(id BuilderNodeID, rect Rect, p *Painter) {
 	sub := p.newChild(absolute, clip, env)
 	sub.parent = p
 	sub.childIndex = len(p.children)
-	sub.path = appendScrollPath(p.inputPath(), sub.childIndex)
 	b.paintNode(id, sub)
 	ink := sub.ink
 	if len(sub.children) == 0 {

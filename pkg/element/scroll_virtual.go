@@ -76,51 +76,41 @@ type PathOffsetStore interface {
 	NowAt() time.Time
 }
 
-// scrollSource is the environment entry that carries the offset source through
-// layout and paint without exposing it to applications.
-type scrollSource struct {
-	offset PathOffsetStore
-	path   []int
-	store  ScrollOffsetStore
-}
-
 // WithScrollOffset returns env with source attached, which supplies engine-owned
 // offsets to scrollable elements that do not carry an application store.
 func WithScrollOffset(env Env, source PathOffsetStore) Env {
 	if source == nil {
 		return env
 	}
-	env.scroll = &scrollSource{offset: source}
+	env.scrollOffset = source
 	return env
 }
 
 // ScrollOffsetAt reports the engine-owned offset for p's painted path.
 func ScrollOffsetAt(p *Painter) int {
-	if p == nil || p.env.scroll == nil {
+	if p == nil {
 		return 0
 	}
-	source := p.env.scroll
-	if source.store != nil {
-		return source.store.ScrollOffsetValue()
+	if p.scrollStore != nil {
+		return p.scrollStore.ScrollOffsetValue()
 	}
-	if source.offset == nil {
+	if p.env.scrollOffset == nil {
 		return 0
 	}
-	return source.offset.OffsetAt(source.path)
+	return p.env.scrollOffset.OffsetAt(p.inputPath())
 }
 
 // SetScrollOffset writes the engine-owned offset for p's painted path.
 func SetScrollOffset(p *Painter, offset int) {
-	if p == nil || p.env.scroll == nil {
+	if p == nil {
 		return
 	}
-	source := p.env.scroll
-	if source.store != nil {
-		source.store.ScrollOffsetSet(offset)
+	if p.scrollStore != nil {
+		p.scrollStore.ScrollOffsetSet(offset)
 		return
 	}
-	if source.offset != nil {
-		source.offset.SetOffset(source.path, offset)
+	if p.env.scrollOffset != nil {
+		p.env.scrollOffset.SetOffset(p.inputPath(), offset)
 	}
 }
 
@@ -132,49 +122,37 @@ func SetScrollOffsetStore(p *Painter, store ScrollOffsetStore) {
 	if p == nil {
 		return
 	}
-	if store == nil {
-		if p.env.scroll != nil {
-			p.env.scroll.store = nil
-		}
-		return
-	}
-	if p.env.scroll == nil {
-		p.env.scroll = &scrollSource{store: store}
-		return
-	}
-	source := p.env.scroll
-	source.store = store
+	p.scrollStore = store
 }
 
 // nowFor reports the engine clock when present, otherwise time.Now.
 func nowFor(p *Painter) time.Time {
-	if p != nil && p.env.scroll != nil && p.env.scroll.offset != nil {
-		return p.env.scroll.offset.NowAt()
+	if p != nil && p.env.scrollOffset != nil {
+		return p.env.scrollOffset.NowAt()
 	}
 	return time.Now()
 }
 
 // SetScrollProgress records a pending scrollbar fraction for p's painted path.
 func SetScrollProgress(p *Painter, fraction float64) {
-	if p == nil || p.env.scroll == nil || p.env.scroll.offset == nil {
+	if p == nil || p.env.scrollOffset == nil {
 		return
 	}
-	source := p.env.scroll
-	source.offset.SetProgress(source.path, fraction)
+	p.env.scrollOffset.SetProgress(p.inputPath(), fraction)
 }
 
 // ClearScrollProgress removes the pending scrollbar fraction for p's path.
 func ClearScrollProgress(p *Painter) {
-	if p == nil || p.env.scroll == nil || p.env.scroll.offset == nil {
+	if p == nil || p.env.scrollOffset == nil {
 		return
 	}
-	clear, ok := p.env.scroll.offset.(interface {
+	clear, ok := p.env.scrollOffset.(interface {
 		ClearProgress(path []int)
 	})
 	if !ok {
 		return
 	}
-	clear.ClearProgress(p.env.scroll.path)
+	clear.ClearProgress(p.inputPath())
 }
 
 // ScrollProgressAt reports the pending scrollbar fraction for p's painted path.
@@ -186,14 +164,15 @@ func ScrollProgressAt(p *Painter) float64 {
 // ScrollProgressPending reports the pending fraction and whether one is set,
 // so a pending zero still scrolls to the top.
 func ScrollProgressPending(p *Painter) (float64, bool) {
-	if p == nil || p.env.scroll == nil || p.env.scroll.offset == nil {
+	if p == nil || p.env.scrollOffset == nil {
 		return 0, false
 	}
-	progress := p.env.scroll.offset
+	progress := p.env.scrollOffset
+	path := p.inputPath()
 	if pending, ok := progress.(PendingPathProgress); ok {
-		return pending.ProgressPending(p.env.scroll.path)
+		return pending.ProgressPending(path)
 	}
-	fraction := progress.ProgressAt(p.env.scroll.path)
+	fraction := progress.ProgressAt(path)
 	if math.IsNaN(fraction) {
 		return 0, true
 	}
@@ -202,9 +181,8 @@ func ScrollProgressPending(p *Painter) (float64, bool) {
 
 // ScrollActivityAt reports the last scroll activity for p's painted path.
 func ScrollActivityAt(p *Painter) time.Time {
-	if p == nil || p.env.scroll == nil || p.env.scroll.offset == nil {
+	if p == nil || p.env.scrollOffset == nil {
 		return time.Time{}
 	}
-	source := p.env.scroll
-	return source.offset.ActivityAt(source.path)
+	return p.env.scrollOffset.ActivityAt(p.inputPath())
 }

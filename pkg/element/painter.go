@@ -44,12 +44,15 @@ type Painter struct {
 	// Blocks are never reused within or between frames.
 	arena *painterArena
 	// parent and childIndex locate this painter in the painted node tree, so an
-	// Input can resolve its engine-owned caret by painted child index. path carries
-	// scroll paths, which are painted child indices too.
+	// Input can resolve its engine-owned caret by painted child index. The path
+	// list is built lazily and doubles as the painted path for scroll offsets.
 	parent          *Painter
 	childIndex      int
-	path            []int
 	cachedInputPath []int
+	// scrollStore is the application-owned offset store attached to this
+	// painter by SetScrollOffsetStore. Child painters start without it, so a
+	// nested view never inherits the outer store.
+	scrollStore ScrollOffsetStore
 }
 
 const painterBlockSize = 8
@@ -278,23 +281,16 @@ func (p *Painter) Child(child Element, rect Rect) {
 		return
 	}
 	env := Env{
-		Terminal:    p.env.Terminal,
-		Element:     absolute.Size(),
-		Parent:      p.rect.Size(),
-		Graphics:    p.env.Graphics,
-		layout:      p.env.layout,
-		clock:       p.env.clock,
-		inputCursor: p.env.inputCursor,
-		scroll:      p.env.scroll,
+		Terminal:     p.env.Terminal,
+		Element:      absolute.Size(),
+		Parent:       p.rect.Size(),
+		Graphics:     p.env.Graphics,
+		layout:       p.env.layout,
+		clock:        p.env.clock,
+		inputCursor:  p.env.inputCursor,
+		scrollOffset: p.env.scrollOffset,
 	}
 	sub := p.newChild(absolute, clip, env)
-	sub.path = appendScrollPath(p.inputPath(), sub.childIndex)
-	if p.env.scroll != nil {
-		parent := p.env.scroll
-		sub.env.scroll = &scrollSource{
-			offset: parent.offset, path: sub.path,
-		}
-	}
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,
@@ -303,15 +299,6 @@ func (p *Painter) Child(child Element, rect Rect) {
 		Env:      env,
 		Children: sub.children,
 	})
-}
-
-// appendScrollPath returns a child path without reusing the parent's backing
-// array, so sibling painters keep distinct offsets.
-func appendScrollPath(parent []int, index int) []int {
-	path := make([]int, len(parent)+1)
-	copy(path, parent)
-	path[len(parent)] = index
-	return path
 }
 
 // newChild returns a zeroed painter from the frame arena, initialized with the
@@ -371,23 +358,16 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		return
 	}
 	env := Env{
-		Terminal:    p.env.Terminal,
-		Element:     absolute.Size(),
-		Parent:      p.rect.Size(),
-		Graphics:    p.env.Graphics,
-		layout:      p.env.layout,
-		clock:       p.env.clock,
-		inputCursor: p.env.inputCursor,
-		scroll:      p.env.scroll,
+		Terminal:     p.env.Terminal,
+		Element:      absolute.Size(),
+		Parent:       p.rect.Size(),
+		Graphics:     p.env.Graphics,
+		layout:       p.env.layout,
+		clock:        p.env.clock,
+		inputCursor:  p.env.inputCursor,
+		scrollOffset: p.env.scrollOffset,
 	}
 	sub := p.newChild(absolute, clipAbsolute, env)
-	sub.path = appendScrollPath(p.inputPath(), sub.childIndex)
-	if p.env.scroll != nil {
-		parent := p.env.scroll
-		sub.env.scroll = &scrollSource{
-			offset: parent.offset, path: sub.path,
-		}
-	}
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,

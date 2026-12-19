@@ -58,8 +58,9 @@ type Env struct {
 	clock *AnimationClock
 	// inputCursor supplies the engine-owned caret for Inputs without a Cursor.
 	inputCursor InputCursorSource
-	// scroll carries the engine-owned offset source for scrollable elements.
-	scroll *scrollSource
+	// scrollOffset supplies the engine-owned offset source for scrollable
+	// elements that do not carry an application store.
+	scrollOffset PathOffsetStore
 }
 
 // Element is one node of the interface tree.
