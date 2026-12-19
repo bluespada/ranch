@@ -2,27 +2,13 @@
 
 `ranch.Image` draws a picture on one of two paths.
 
-Placeholder cells are ordinary text cells that a terminal replaces with pixels
-from a transmitted image. On a terminal that resolves them, the runtime sends the
-picture once at full resolution, then draws cells carrying the `U+10EEEE`
-placeholder. The image id travels in the cell foreground color, and each row
-starts with a combining diacritic.
+Placeholder cells are ordinary text cells that a terminal replaces with pixels from a transmitted image. On a terminal that resolves them, the runtime sends the picture once at full resolution and then draws cells carrying the `U+10EEEE` placeholder. Elsewhere `Image` samples pixels into half-block cells: one cell holds two pixel rows with the upper pixel in the foreground of `▀` and the lower pixel in the background.
 
-Elsewhere `Image` samples pixels into half-block cells. One cell holds two
-pixels: the upper pixel in the foreground of `▀` and the lower pixel in the
-background.
-
-Both paths are ordinary cells. They scroll and clip with the text around them.
-
-With automatic detection, full resolution is available on Kitty and Ghostty.
-Force it for the run with `Options.ImageProtocol` set to `ImageProtocolKitty`, or
-with `RANCH_IMAGE_PROTOCOL=kitty`. Force it only on a terminal known to resolve
-placeholder cells. A terminal that speaks Kitty graphics without that support
-paints the codepoint as text.
+Both paths produce ordinary cells that scroll and clip with the text around them.
 
 ```go
 ranch.Image{
-	Source: ranch.ImageNetwork("https://example.com/picture.png"),
+	Source: ranch.ImageFile("sheep.png"),
 	Width:  40,
 	Height: 12,
 	Style: ranch.ImageStyle{
@@ -34,144 +20,41 @@ ranch.Image{
 
 ## Fields
 
-- `Source ranch.ImageSource` supplies the picture. `ranch.ImageNetwork(url)`
-  fetches an http or https URL, and a `data:` URL decodes from its base64 payload.
-  `ranch.ImageBinary(data)` decodes base64 with or without padding and accepts a
-  data URL prefix. `Resolve() (image.Image, error)` caches the picture or its
-  error.
-- `Width int` fixes the outer width in cells. Zero fits the height or the content.
-- `Height int` fixes the outer height in cells. Zero fits the width or the content.
-- `Style ranch.ImageStyle` sets the tint, blend mode, alignment, repeat, and
-  protocol.
+- `Source ranch.ImageSource` supplies the picture. Use `ranch.ImageFile(path)` for a local file, an HTTP or HTTPS URL, or a `data:` URL with base64 payload. Use `ranch.ImageBytes(data)` for raw decoded bytes. `ranch.ImageNetwork(url)` and `ranch.ImageBinary(data)` remain available for URL and base64 sources.
+- `Width int` and `Height int` fix the outer size in cells. Zero fits the other axis or the content.
+- `Style ranch.ImageStyle` sets the tint, blend mode, alignment, repeat, and protocol.
+
+`ImageSource.Resolve() (image.Image, error)` caches the picture or its error on first use. A network fetch runs on the render goroutine, so call `Resolve` from `OnMount` when the first frame must not wait for it.
 
 ## Sizing
 
-The natural cell size is one pixel per column and two pixel rows per cell. An
-800x600 picture asks for 800 columns and 300 rows. `Width` and `Height` keep the
-aspect ratio and clamp to the parent constraints. A fixed size larger than the
-natural size enlarges the picture to fit. An image with no fixed size is not
-enlarged when a stretched parent gives it extra room. When both `Width` and
-`Height` are set, the picture keeps its aspect ratio inside that box, so one axis
-can keep unused space.
-
-The first `Resolve` may fetch a network image. It runs on the render goroutine,
-caches the result, and later frames use the cache. Call `Resolve` from `OnMount`
-when the first frame must not wait on the network. Detection and the picture fetch
-are separate steps. Detection only reads the environment. The fetch is what can
-block.
+The natural cell size is one pixel per column and two pixel rows per cell. `Width` and `Height` keep the aspect ratio and clamp to parent constraints. A fixed size larger than the natural size enlarges the picture. An image with no fixed size is not enlarged when a stretched parent gives it extra room. With both sizes set, the picture keeps its aspect ratio inside the box.
 
 ## ImageStyle
 
-- `Color` is the tint. `ColorDefault` leaves the pixels as they are.
-- `BlendMode` combines the tint with each pixel:
-  - `BlendModeNormal` (zero) draws the picture unchanged and ignores `Color`.
-  - `BlendModeMultiply` multiplies each channel by the tint.
-  - `BlendModeScreen` screens each channel with the tint.
-  - `BlendModeOverlay` overlays the tint on the image.
-- `Alignment` places the picture in its rect. Horizontal bits are
-  `AlignmentLeft`, `AlignmentRight`, and `AlignmentCenter`. Vertical bits are
-  `AlignmentTop`, `AlignmentBottom`, and `AlignmentMiddle`. Combine them with `|`.
-  The zero value places the picture at the top left.
-- `Repeat` tiles the picture at its natural cell size across the whole rect. A
-  tile larger than the rect is scaled down to fit. The Kitty path does not tile,
-  so `Repeat` draws half-block cells.
-- `Protocol` overrides the run's image path for this image. The values are
-  `ImageProtocolAuto` (the zero value, which uses the run's path),
-  `ImageProtocolHalfBlock`, `ImageProtocolKitty`, and `ImageProtocolNone`, which
-  draws nothing. A per-image `ImageProtocolKitty` cannot create the Kitty sink, so
-  it draws half-block cells when the run resolved half-block cells or none. A tint
-  that changes pixels, which means a non-default `Color` with a `BlendMode` other than
-  `BlendModeNormal`, also falls back to half-block cells. `Repeat` does the same,
-  as described above. Neither fallback overrides `ImageProtocolNone`.
+- `Color` is the tint. `ranch.ColorDefault` leaves pixels unchanged.
+- `BlendMode` is `BlendModeNormal` (zero), `BlendModeMultiply`, `BlendModeScreen`, or `BlendModeOverlay`. Normal ignores `Color`.
+- `Alignment` places the picture in its rect. Horizontal bits are `AlignmentLeft`, `AlignmentRight`, and `AlignmentCenter`; vertical bits are `AlignmentTop`, `AlignmentBottom`, and `AlignmentMiddle`. Combine them with `|`; zero is top left.
+- `Repeat` tiles the picture at its natural cell size across the rect. The placeholder path does not tile, so `Repeat` draws half-block cells.
+- `Protocol` overrides the run's image path for this image: `ImageProtocolAuto` (zero, use the run's path), `ImageProtocolHalfBlock`, `ImageProtocolKitty`, or `ImageProtocolNone`. A tint that changes pixels or `Repeat` also falls back to half-block cells. A per-image `ImageProtocolKitty` cannot create the placeholder sink, so it draws half-block cells when the run resolved that path. `ImageProtocolNone` draws nothing.
 
 ## Color and alpha
 
-On the half-block path `Image` reads the image through `color.NRGBAModel`, so a
-semi-transparent pixel keeps its color before the terminal composites it. A half
-below 128 alpha counts as transparent and is left unpainted. The Kitty path sends
-the picture data as PNG and leaves alpha compositing to the terminal.
-
-## Supported formats
-
-The standard library decoders for PNG, JPEG, and GIF are linked in. A network
-response is limited to 32 MiB and the request times out after 10 seconds.
+The half-block path reads pixels through `color.NRGBAModel`, so a semi-transparent pixel keeps its color. A half below 128 alpha counts as transparent and is left unpainted. The placeholder path sends the picture as PNG and leaves compositing to the terminal. The standard library decoders for PNG, JPEG, and GIF are linked in, and a network response is limited to 32 MiB.
 
 ## Errors
 
-`ImageSource.Resolve` returns errors that `errors.Is` can classify. The common
-ones are:
+`ImageSource.Resolve` returns errors `errors.Is` can classify:
 
-- `ranch.ErrImageFetch` when the request could not be made.
-- `ranch.ErrImageRead` when the response body could not be read.
-- `ranch.ErrImageResponseTooLarge` when the body exceeds 32 MiB.
-- `ranch.ErrImageHTTPStatus` for a non-2xx response. The concrete error is
-  `*ranch.ImageHTTPError`, which carries `StatusCode` and `Status`.
+- `ranch.ErrImageFetch`, `ranch.ErrImageRead`, and `ranch.ErrImageResponseTooLarge`.
+- `ranch.ErrImageHTTPStatus`, with the concrete `*ranch.ImageHTTPError` carrying `StatusCode` and `Status`.
 - `ranch.ErrImageDecode` when no linked decoder recognizes the body.
-- `ranch.ErrImageMalformedDataURL`, `ranch.ErrImageDataURLNotBase64`, and
-  `ranch.ErrImageInvalidBase64` for a bad data URL or base64 payload.
-
-The transmission errors `ranch.ErrImageEmptyBox`, `ranch.ErrImageBoxTooLarge`,
-`ranch.ErrImageTransmissionTooLarge`, and `ranch.ErrImageEncode` stay inside the
-Kitty path. `Image` falls back to half-block cells instead of returning them.
+- `ranch.ErrImageMalformedDataURL`, `ranch.ErrImageDataURLNotBase64`, and `ranch.ErrImageInvalidBase64` for a bad data URL or base64 payload.
 
 ## Protocol images
 
-The runtime resolves the image path once at startup. It reads these environment
-keys and no others: `RANCH_IMAGE_PROTOCOL`, `KITTY_WINDOW_ID`,
-`GHOSTTY_RESOURCES_DIR`, `WEZTERM_PANE`, `WARP_SESSION_ID`, `TERM_PROGRAM`,
-`TERM`, and `TMUX`. Detection does not query the terminal, so it cannot stall
-startup.
+The runtime resolves the image path once at startup, reading the environment only. `RANCH_IMAGE_PROTOCOL` overrides detection; leave it unset to detect. An unknown value, including `auto`, resolves to none. Detection checks tmux and screen first, then Kitty and Ghostty markers such as `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR`, `TERM_PROGRAM`, and `TERM`. Other terminals draw half-block cells.
 
-The resolution order is:
+The resolution order is `ImageStyle.Protocol`, `Options.ImageProtocol`, `RANCH_IMAGE_PROTOCOL`, then detection. Force the placeholder path only on a terminal known to resolve placeholder cells; a terminal that speaks Kitty graphics without that support paints the codepoint as text.
 
-1. `ImageStyle.Protocol`, when it is not `ImageProtocolAuto`.
-2. `Options.ImageProtocol`, when it is not `ImageProtocolAuto`.
-3. `RANCH_IMAGE_PROTOCOL`.
-4. Detection.
-
-There is no auto value for `RANCH_IMAGE_PROTOCOL`. Leave it unset to detect. An
-unknown value, including `auto`, resolves to `none`.
-
-Detection checks tmux and screen first, so `TMUX` wins over any Kitty marker. On
-an ordinary terminal, `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR`,
-`TERM_PROGRAM=kitty`, `TERM_PROGRAM=ghostty`, `TERM=xterm-kitty`, or
-`TERM=xterm-ghostty` selects the placeholder path. The remaining terminals draw
-half-block cells.
-
-Kitty and Ghostty take the placeholder path. The picture is transmitted once with
-`U=1`, which asks for a virtual placement: nothing appears until a placeholder
-cell references the image. The `U+10EEEE` cells hold the id in their foreground
-color. The first cell of each row adds the row and column diacritics; the rest
-inherit the column from the left neighbor. The transmission is written before the
-frame cells that reference it.
-
-The half-block path sends no terminal state, so it needs no cleanup. The Kitty
-path deletes pictures the tree stops drawing. On exit, pictures stay in the
-terminal by default so placeholder cells left on screen or in scrollback keep
-drawing. Set `Options.ClearOnExit` to delete every picture the run transmitted
-when the loop ends. A killed process cannot send that delete.
-
-With automatic detection, WezTerm and Warp speak the Kitty graphics protocol but
-do not resolve placeholder cells, so they draw half-block cells. If Kitty is
-forced at run level, they receive placeholder cells and paint the codepoint as
-text. tmux and screen also fall back to half-block cells because a transmission
-needs passthrough configuration this process cannot detect. The iTerm2
-inline-image protocol is not implemented, so iTerm2 draws half-block cells.
-
-Inside a custom element, `Painter.Env().Graphics` reports the resolved protocol
-and whether placeholder cells work. See [custom elements](../custom-elements.md).
-
-Override the run path with the `ImageProtocol` field of `ranch.Options` or the
-`RANCH_IMAGE_PROTOCOL` environment variable:
-
-```sh
-RANCH_IMAGE_PROTOCOL=kitty go run ./example/unsplash-sheep-image
-RANCH_IMAGE_PROTOCOL=blocks go run ./example/unsplash-sheep-image
-```
-
-`ImageProtocolKitty` and `kitty` select the placeholder path. Force them only on
-a terminal known to resolve placeholder cells. `ImageProtocolHalfBlock` and
-`blocks` force half-block cells. `ImageProtocolNone` and `none` draw no image. A
-pixel-changing tint or `Repeat` still falls back to half-block cells, and
-`ImageProtocolNone` still draws nothing. An unknown `Options.ImageProtocol` value
-draws half-block cells.
+The placeholder path transmits the picture once with `U=1` and deletes pictures the tree stops drawing. Pictures stay in the terminal on exit so placeholder cells left in scrollback keep drawing; `ranch.Options.ClearOnExit` deletes every transmitted picture when the loop ends. Inside a custom element, `p.Env().Graphics` reports the resolved protocol and whether placeholder cells work.
