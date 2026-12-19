@@ -56,6 +56,13 @@ type Options struct {
 	// restored by the terminal, but transmitted images are still deleted when
 	// ClearOnExit is set.
 	ClearOnExit bool
+	// Debug prints a report when the render loop recovers a panic from
+	// application code. Render restores the terminal first, then writes the panic
+	// message, the source line that raised it, and the call stack to Out, so the
+	// report stays in the scrollback like ordinary command output. Nothing is
+	// printed when Out is not a terminal, and Render returns the *PanicError as
+	// usual either way.
+	Debug bool
 	// Mouse asks the terminal to report pointer events so OnClick runs. It is off by
 	// default because reporting takes the mouse from the terminal: while it is on,
 	// dragging over text selects inside the application instead of in the terminal.
@@ -141,6 +148,7 @@ func New(opts Options) (*Runtime, error) {
 		MaxFPS:        opts.MaxFPS,
 		CtrlCExit:     opts.CtrlCExit,
 		ClearOnExit:   opts.ClearOnExit,
+		Debug:         opts.Debug,
 		Mouse:         opts.Mouse,
 		Hover:         opts.Hover,
 		WheelLines:    opts.WheelLines,
@@ -158,6 +166,11 @@ func New(opts Options) (*Runtime, error) {
 }
 
 // Render draws frames until the user quits and then restores the terminal.
+//
+// A panic from application code on the render goroutine is recovered: the
+// terminal is restored and Render returns a *PanicError that wraps ErrPanic with
+// the panic value and stack. A panic on a goroutine the application started is
+// not recovered.
 //
 // The argument is a Component, a static Element, or a func() Element. A Component
 // is the usual choice because its tree is rebuilt on every frame. A Component that

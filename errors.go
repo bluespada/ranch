@@ -3,9 +3,15 @@ package ranch
 import (
 	"errors"
 
+	"github.com/bluespada/ranch/internal/engine"
 	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/screen"
 )
+
+// PanicError is the error Runtime.Render returns after it recovers a panic from
+// application code. Value is the argument panic was called with and Stack is
+// the stack of the panicking goroutine at recovery.
+type PanicError = engine.PanicError
 
 // ImageHTTPError is a non-2xx response from ImageNetwork.
 type ImageHTTPError = element.ImageHTTPError
@@ -43,6 +49,12 @@ var (
 	// ErrRouteRemoved reports a route that was removed from the stack by
 	// NavPushAndRemove before it closed on its own.
 	ErrRouteRemoved = errors.New("ranch: route removed from the stack")
+
+	// ErrPanic reports that Runtime.Render recovered from a panic raised by
+	// application code (Render, a scope build, a state mutation, an element, or a
+	// lifecycle handler). The terminal is restored and Render returns a
+	// *PanicError that wraps ErrPanic.
+	ErrPanic = engine.ErrPanic
 
 	// Image errors.
 	ErrImageEmptyBox             = element.ErrImageEmptyBox

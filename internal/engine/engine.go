@@ -17,6 +17,7 @@ import (
 	"github.com/bluespada/ranch/internal/state"
 	"github.com/bluespada/ranch/pkg/element"
 	pkginput "github.com/bluespada/ranch/pkg/input"
+	prettyerrors "github.com/bluespada/ranch/pkg/pretty-errors"
 	"github.com/bluespada/ranch/pkg/screen"
 )
 
@@ -106,12 +107,17 @@ type PrepareResult struct {
 }
 
 // RequestQuit asks the loop to stop after the current frame, the same way a
-// quit key does. It is safe to call from any goroutine.
+// quit key does. It is safe to call from any goroutine, including while Run is
+// still starting, so it reads the state Run installs through an atomic pointer.
 func (e *Engine) RequestQuit() {
-	if e == nil || e.state == nil {
+	if e == nil {
 		return
 	}
-	e.state.RequestQuit()
+	loopState := e.statePtr.Load()
+	if loopState == nil {
+		return
+	}
+	loopState.RequestQuit()
 	if e.wake != nil {
 		select {
 		case e.wake <- struct{}{}:
@@ -150,6 +156,10 @@ type Config struct {
 	// images stay in the terminal so placeholder cells keep drawing from the
 	// visible frame or scrollback.
 	ClearOnExit bool
+	// Debug prints the recovered panic report to Out after the terminal is
+	// restored, so it stays in the scrollback like ordinary command output.
+	// Nothing is printed when Out is not a terminal.
+	Debug bool
 	// Mouse asks the terminal to report pointer events, which is what makes OnClick
 	// run. It is off by default because reporting takes the mouse away from the
 	// terminal: while it is on, dragging over text selects it inside the application
@@ -182,6 +192,12 @@ type Engine struct {
 	reader *input.Reader
 	// events collects input between the reader goroutine and the frame loop.
 	events *eventQueue
+	// readerPanic holds a panic recovered on the input reader goroutine, so Run
+	// stops and returns it instead of the process dying on that goroutine.
+	readerPanic atomic.Pointer[PanicError]
+	// statePtr mirrors state for RequestQuit, which other goroutines call while
+	// start may still be installing the state.
+	statePtr atomic.Pointer[state.Runtime]
 	// reports carries the cursor rows a terminal answers a position report with.
 	reports chan int
 	// colors carries the selection highlight colors a terminal reports when it
@@ -406,7 +422,7 @@ func (e *Engine) EnableWake() {
 // Run reads keys on a goroutine for as long as the input stream blocks, so a
 // stream that never returns leaves that goroutine behind when Run ends. A
 // terminal returns as soon as the next key arrives.
-func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
+func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) {
 	if root == nil {
 		return ErrNilRoot
 	}
@@ -414,25 +430,49 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 		e.stop()
 		return err
 	}
+	// Registered before e.stop so it runs after the terminal is restored.
+	defer func() {
+		if panicErr, ok := err.(*PanicError); ok && e.config.Debug && e.output {
+			_ = prettyerrors.Write(e.config.Out, prettyerrors.FromPanic(panicErr.Value, panicErr.Stack))
+		}
+	}()
 	defer e.stop()
 	e.running.Store(true)
 	defer e.running.Store(false)
-	if hooks.Unmount != nil {
-		defer hooks.Unmount()
-	}
-	if hooks.Mount != nil {
-		hooks.Mount()
-	}
-
 	interval := frameInterval(e.config.MaxFPS)
 	e.events = newEventQueue()
+	e.readerPanic.Store(nil)
 	if e.reader != nil {
 		done := make(chan struct{})
 		e.readerDone = done
 		go func() {
 			defer close(done)
-			readEventsWithColors(e.reader, e.events, e.reports, e.colors)
+			if readerErr := guard(func() {
+				readEventsWithColors(e.reader, e.events, e.reports, e.colors)
+			}); readerErr != nil {
+				e.readerPanic.Store(readerErr)
+				e.RequestQuit()
+			}
 		}()
+	}
+	if hooks.Unmount != nil {
+		defer func() {
+			if unmountErr := guard(hooks.Unmount); unmountErr != nil && err == nil {
+				err = unmountErr
+			}
+		}()
+	}
+	// A panic in Render, a scope build, a state mutation, an element, or an input
+	// handler becomes the error Run returns after e.stop restores the terminal.
+	defer func() {
+		if value := recover(); value != nil {
+			err = recoverPanic(value)
+		}
+	}()
+	if hooks.Mount != nil {
+		if mountErr := guard(hooks.Mount); mountErr != nil {
+			return mountErr
+		}
 	}
 	if e.state.Mode() == screen.Inline && e.output {
 		if err := e.placeInline(); err != nil {
@@ -570,6 +610,9 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) error {
 			}
 		}
 	}
+	if readerErr := e.readerPanic.Load(); readerErr != nil {
+		return readerErr
+	}
 	return nil
 }
 
@@ -633,6 +676,7 @@ func (e *Engine) start() error {
 	size, _ := e.term.Size()
 	mode := screen.Resolve(e.config.Mode, e.output)
 	e.state = state.New(mode, size.Width, size.Height)
+	e.statePtr.Store(e.state)
 	e.drawn = false
 	e.viewRevision = 0
 	e.drawnViewRevision = 0

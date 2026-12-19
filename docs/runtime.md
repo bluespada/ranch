@@ -24,6 +24,7 @@ The sheep engine stays sparse at two levels. The scope graph decides which scope
 - `MaxFPS` caps scheduled frame draws per second. The default is 30, and values above 240 are clamped to 240. Input and resize events draw immediately instead of waiting for the frame timer.
 - `CtrlCExit` makes `Ctrl+C` stop the loop. It is off by default, and no key quits unless the option is set or the application binds a quit key with `ranch.Quit`.
 - `ClearOnExit` erases the visible inline block and deletes the images the run transmitted when the loop ends, so the shell prompt returns to that row and the terminal reclaims picture memory. Rows that already scrolled into the terminal scrollback stay there. Without it, the inline block stays on screen and transmitted pictures stay in the terminal so placeholder cells in the frame or scrollback keep drawing. The alternate screen is restored by the terminal on its own; `ClearOnExit` still releases transmitted images on that path.
+- `Debug` prints an error report when the render loop recovers a panic from application code; see [Panics](#panics) and [Choosing when debug is on](#choosing-when-debug-is-on). `Render` restores the terminal, writes the report to `Out` when `Out` is a terminal, and returns the `*ranch.PanicError` as it does without `Debug`.
 - `Mouse` asks the terminal to report pointer events so `OnClick`, `OnSelect`, and `OnResize` run. It defaults to false. With it off, ranch writes no mouse reporting sequences and terminal native selection keeps working.
 - `Hover` reports pointer motion without a button, which lets the pointer shape change over resizable edges. It requires `Mouse` and defaults to false because terminals send more motion input in this mode.
 - `WheelLines` sets a fixed row count per wheel event when positive. Zero selects the wheel accelerator described under [Scrolling](#scrolling).
@@ -51,6 +52,80 @@ A component can implement these optional interfaces:
 - `StateLookup` with `LookupState(key string) (WakeBinder, bool)` is also implemented by `ranch.StateSet`. It resolves a keyed store for `ranch.UseStore`.
 
 See [State and stores](state.md) for the mutation queue, store registration, and wake rules.
+
+## Panics
+
+`Render` recovers a panic raised on the render goroutine by application code: a `Component.Render` or route build, a scope build callback, a state mutation applied before a frame, an element's `Measure` or `Paint`, a key or pointer handler, `OnMount`, or `OnUnmount`. It restores the terminal through the same deferred cleanup as a normal exit and returns a `*ranch.PanicError` whose `Value` is the panic argument and whose `Stack` is the stack captured when the panic was recovered. The stack starts at the call that panicked and continues through its callers. The error matches `ranch.ErrPanic` with `errors.Is`, and unwraps to the panic value when that value is an error. Recovering ends the loop; call `Render` again only after the fault is understood.
+
+Panics are recovered only on the render goroutine, including a panic raised inside ranch's own render code. A goroutine the application starts has to recover its own panics. Hooks belong to the render goroutine, so a worker reads the state value directly, outside the hooks, instead of calling `UseState`, `UseField`, or `UseStore`. A hook called from another goroutine during a frame returns the current value and records into the frame whose build is running at that moment under a lock. The lock keeps the call from racing the build, and the dependency it records is not a substitute for reading from the render goroutine.
+
+With `Options.Debug` set, a recovered panic is printed inline after `Render` restores the terminal and before `Render` returns. The report shows an `ERROR` badge and the panic message, the `file:line` of the panic site, the source lines around it with the panic line highlighted, and the call stack. It writes to `Out` like ordinary command output, so it stays in the scrollback and needs no key press or click to dismiss. Tabs in the source lines become spaces so the highlighted line paints as one span, and traceback argument values are trimmed from the stack rows. The report reads the source file named in the stack; when that file cannot be read, as with a binary built on another machine or with `-trimpath`, the source block is omitted and the location and stack remain. The report is skipped when `Out` is not a terminal, so tests and piped runs get the `*ranch.PanicError` with nothing extra written. `Options.Debug` adds nothing to normal frames; the report is built only after a panic is recovered.
+
+`pkg/pretty-errors` builds and prints the report. `prettyerrors.FromPanic(value any, stack []byte) Report` turns a panic value and a stack in the format `runtime/debug.Stack` returns, such as `PanicError.Stack`, into a report. `prettyerrors.Write(w io.Writer, report Report) error` prints it as styled terminal text. `example/fatal-error-example` demonstrates several panics with `Debug` on, and takes `-alt` to draw on the alternate screen.
+
+## Choosing when debug is on
+
+`Options.Debug` is a switch the application owns. A zero `Options` has `Debug` false, so the report prints only when the code that builds `Options` sets the field to true. Pick the mechanism that matches how the project ships.
+
+Set it directly:
+
+```go
+render, err := ranch.New(ranch.Options{Debug: true})
+```
+
+With a build tag, keep the flag in one file per tag.
+
+```go
+//go:build debug
+package main
+
+const debug = true
+```
+
+```go
+//go:build !debug
+package main
+
+const debug = false
+```
+
+Then pass the constant:
+
+```go
+render, err := ranch.New(ranch.Options{Debug: debug})
+```
+
+`go run -tags debug ./cmd/app` prints the report on a panic, and `go build ./cmd/app` leaves it off.
+
+With `-ldflags "-X"`, the variable has to be a string, because `-X` sets string variables only.
+
+```go
+// Set at build time with -ldflags "-X main.debugFlag=true".
+var debugFlag = "false"
+
+func debugOption() bool {
+	debug, _ := strconv.ParseBool(debugFlag)
+	return debug
+}
+```
+
+The tag constant and `debugFlag` are separate names on purpose. `-X main.debug=true` cannot set a constant.
+
+`runtime/debug.ReadBuildInfo` can infer whether the binary came from a working tree. It reports `Main.Version` as `"(devel)"` or a pseudo-version ending in `+dirty`, and `Settings` lists `vcs.modified=true`, `-race=true`, and other build flags.
+
+```go
+func debugDefault() bool {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	return info.Main.Version == "(devel)" || strings.Contains(info.Main.Version, "+dirty")
+}
+```
+
+The inference only gives a starting value. `go install ./cmd/app` from a checkout and test binaries also report a development version, and a module built without VCS data has no `vcs.*` settings. Keep `Options.Debug` as the final switch: the application computes its value from the build tag, the flag, or this inference, and passes it to `ranch.New`.
+
+Two runtime rules limit the cost of leaving the switch on. The report prints only when `Out` is a terminal, so a pipe or a test gets the `*PanicError` with nothing extra written. A recovered panic ends the loop, so the report prints at most once per `Render` call.
 
 ## Runtime methods
 
