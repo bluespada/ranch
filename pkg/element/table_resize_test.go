@@ -10,7 +10,8 @@ func TestTableResize(t *testing.T) {
 	t.Run("should_report_the_table_edge_handler", func(t *testing.T) {
 		var got element.Size
 		table := variantTable(element.TableStyle{Padding: -1})
-		table.OnResize = func(delta element.Size) { got = delta }
+		table.OnResize = func(total element.Size) { got = total }
+		table.Resize = element.ResizeRight
 		rect := element.Rect{X: 0, Y: 0, Width: 5, Height: 5}
 		node := element.Node{Rect: rect, Ink: rect, Element: table}
 
@@ -19,11 +20,22 @@ func TestTableResize(t *testing.T) {
 			t.Fatalf("ResizeAt() = %v, %v, want a handler", edges, ok)
 		}
 		if edges != element.ResizeRight {
-			t.Fatalf("edges = %v, want ResizeRight by default", edges)
+			t.Fatalf("edges = %v, want ResizeRight", edges)
 		}
-		handler(element.Size{Width: 2})
-		if got.Width != 2 {
-			t.Fatalf("handler delta = %v, want width 2", got)
+		handler(element.Size{Width: 9, Height: 5})
+		if got != (element.Size{Width: 9, Height: 5}) {
+			t.Fatalf("handler size = %v, want the resolved total size", got)
+		}
+	})
+
+	t.Run("should_report_no_handler_when_not_resizable", func(t *testing.T) {
+		table := variantTable(element.TableStyle{Padding: -1})
+		table.OnResize = func(element.Size) {}
+		// Resize zero (ResizeNone) means not resizable.
+		rect := element.Rect{X: 0, Y: 0, Width: 5, Height: 5}
+		node := element.Node{Rect: rect, Ink: rect, Element: table}
+		if _, _, ok := node.ResizeAt(element.Point{X: 4, Y: 2}); ok {
+			t.Fatalf("ResizeAt() = true, want false with ResizeNone")
 		}
 	})
 
@@ -42,10 +54,19 @@ func TestTableResize(t *testing.T) {
 
 	t.Run("should_report_no_handler_without_OnResize", func(t *testing.T) {
 		table := variantTable(element.TableStyle{Padding: -1})
+		table.Resize = element.ResizeBoth
 		rect := element.Rect{X: 0, Y: 0, Width: 5, Height: 5}
 		node := element.Node{Rect: rect, Ink: rect, Element: table}
 		if _, _, ok := node.ResizeAt(element.Point{X: 4, Y: 4}); ok {
 			t.Fatalf("ResizeAt() = true, want false without OnResize")
+		}
+	})
+
+	t.Run("should_report_unbounded_limits", func(t *testing.T) {
+		table := variantTable(element.TableStyle{Padding: -1})
+		min, max := table.ResizeLimits()
+		if min != (element.Size{}) || max != (element.Size{}) {
+			t.Fatalf("Table ResizeLimits() = %v..%v, want zero (unbounded)", min, max)
 		}
 	})
 

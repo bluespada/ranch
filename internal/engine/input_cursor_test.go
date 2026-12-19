@@ -405,84 +405,82 @@ func TestInputCurPosHandler(t *testing.T) {
 	})
 }
 
-type engineFocusEvent struct {
-	value   string
-	focused bool
-}
+// TestApplyFocusedInputTracksCaret pins the focus-tracking contract after the
+// FocusedInput hook was removed: applyFocusedInput records the focused path,
+// seeds the engine-owned caret, and reports no change to the caller.
+func TestApplyFocusedInputTracksCaret(t *testing.T) {
+	t.Run("tracks focus and seeds caret on focus", func(t *testing.T) {
+		var out strings.Builder
+		engine := inputEngine(&out, Config{})
 
-func TestEngineFocusedInputHook(t *testing.T) {
-	var out strings.Builder
-	engine := inputEngine(&out, Config{})
-	var events []engineFocusEvent
-	hooks := Hooks{FocusedInput: func(field element.Input, focused bool) {
-		events = append(events, engineFocusEvent{value: field.Value, focused: focused})
-	}}
-
-	drawInputField(t, engine, element.Input{Value: "first", Focused: true})
-	if !engine.applyFocusedInput(hooks) {
-		t.Fatalf("first frame did not report focused input")
-	}
-	if len(events) != 1 || events[0] != (engineFocusEvent{value: "first", focused: true}) {
-		t.Fatalf("events = %v, want [{first true}]", events)
-	}
-	if engine.applyFocusedInput(hooks) {
-		t.Fatalf("unchanged focus reported a change")
-	}
-
-	drawInputField(t, engine, element.Input{Value: "first"})
-	if !engine.applyFocusedInput(hooks) {
-		t.Fatalf("lost focus was not reported")
-	}
-	if len(events) != 2 || events[1] != (engineFocusEvent{value: "first", focused: false}) {
-		t.Fatalf("events = %v, want blur of first", events)
-	}
-
-	drawInputField(t, engine, element.Input{Value: "second", Focused: true})
-	if !engine.applyFocusedInput(hooks) {
-		t.Fatalf("new focus was not reported")
-	}
-	if len(events) != 3 || events[2] != (engineFocusEvent{value: "second", focused: true}) {
-		t.Fatalf("events = %v, want focus of second", events)
-	}
-}
-
-func TestEngineFocusedInputSwitch(t *testing.T) {
-	var out strings.Builder
-	engine := inputEngine(&out, Config{})
-	var events []engineFocusEvent
-	hooks := Hooks{FocusedInput: func(field element.Input, focused bool) {
-		events = append(events, engineFocusEvent{value: field.Value, focused: focused})
-	}}
-	draw := func(firstFocused bool) {
-		t.Helper()
-		tree := element.Box{Children: []element.Element{
-			element.Input{Value: "a", Focused: firstFocused},
-			element.Input{Value: "b", Focused: !firstFocused},
-		}}
-		if err := engine.draw(func(Frame) element.Element { return tree }); err != nil {
-			t.Fatalf("draw() error = %v", err)
+		drawInputField(t, engine, element.Input{Value: "first", Focused: true})
+		if changed := engine.applyFocusedInput(Hooks{}); changed {
+			t.Fatalf("applyFocusedInput() = true, want false; the hook was removed")
 		}
-	}
-
-	draw(true)
-	if !engine.applyFocusedInput(hooks) {
-		t.Fatalf("first focus was not reported")
-	}
-	draw(false)
-	if !engine.applyFocusedInput(hooks) {
-		t.Fatalf("focus switch was not reported")
-	}
-	want := []engineFocusEvent{
-		{value: "a", focused: true},
-		{value: "a", focused: false},
-		{value: "b", focused: true},
-	}
-	if len(events) != len(want) {
-		t.Fatalf("events = %v, want %v", events, want)
-	}
-	for i := range want {
-		if events[i] != want[i] {
-			t.Fatalf("events[%d] = %v, want %v", i, events[i], want[i])
+		if !engine.focusKnown || !engine.focusActive || !engine.defaultCursorActive {
+			t.Fatalf("focus state = known %v active %v cursorActive %v, want all true",
+				engine.focusKnown, engine.focusActive, engine.defaultCursorActive)
 		}
-	}
+		if engine.defaultCursorValue != "first" {
+			t.Fatalf("defaultCursorValue = %q, want first", engine.defaultCursorValue)
+		}
+		if changed := engine.applyFocusedInput(Hooks{}); changed {
+			t.Fatalf("unchanged focus: applyFocusedInput() = true, want false")
+		}
+	})
+
+	t.Run("clears caret when focus is lost", func(t *testing.T) {
+		var out strings.Builder
+		engine := inputEngine(&out, Config{})
+
+		drawInputField(t, engine, element.Input{Value: "first", Focused: true})
+		engine.applyFocusedInput(Hooks{})
+		drawInputField(t, engine, element.Input{Value: "first"})
+		if changed := engine.applyFocusedInput(Hooks{}); changed {
+			t.Fatalf("applyFocusedInput() = true, want false")
+		}
+		if engine.focusActive || engine.defaultCursorActive || engine.defaultCursorValue != "" {
+			t.Fatalf("after blur: active %v cursorActive %v value %q, want false false empty",
+				engine.focusActive, engine.defaultCursorActive, engine.defaultCursorValue)
+		}
+	})
+
+	t.Run("moves focus between inputs", func(t *testing.T) {
+		var out strings.Builder
+		engine := inputEngine(&out, Config{})
+		draw := func(firstFocused bool) {
+			t.Helper()
+			tree := element.Box{Children: []element.Element{
+				element.Input{Value: "a", Focused: firstFocused},
+				element.Input{Value: "b", Focused: !firstFocused},
+			}}
+			if err := engine.draw(func(Frame) element.Element { return tree }); err != nil {
+				t.Fatalf("draw() error = %v", err)
+			}
+		}
+
+		draw(true)
+		engine.applyFocusedInput(Hooks{})
+		firstPath := append([]int(nil), engine.focusPath...)
+		if engine.defaultCursorValue != "a" {
+			t.Fatalf("defaultCursorValue = %q, want a", engine.defaultCursorValue)
+		}
+		draw(false)
+		engine.applyFocusedInput(Hooks{})
+		if len(engine.focusPath) != len(firstPath) {
+			t.Fatalf("focusPath = %v, want a switch to the sibling input", engine.focusPath)
+		}
+		same := true
+		for i := range firstPath {
+			if firstPath[i] != engine.focusPath[i] {
+				same = false
+			}
+		}
+		if same {
+			t.Fatalf("focusPath %v did not change on switch", engine.focusPath)
+		}
+		if engine.defaultCursorValue != "b" {
+			t.Fatalf("defaultCursorValue = %q, want b after switch", engine.defaultCursorValue)
+		}
+	})
 }

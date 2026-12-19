@@ -121,7 +121,7 @@ func TestTablePaint(t *testing.T) {
 				{
 					Title: "S",
 					Width: 7,
-					Align: element.AlignCenter,
+					Align: element.TableAlignCenter,
 					Cell: func(row tableRowData, _ int) element.Element {
 						return element.Text{Child: row.State}
 					},
@@ -160,7 +160,7 @@ func TestTablePaint(t *testing.T) {
 				{
 					Title: "S",
 					Width: 7,
-					Align: element.AlignCenter,
+					Align: element.TableAlignCenter,
 					Cell: func(row tableRowData, _ int) element.Element {
 						return element.Text{Child: row.State}
 					},
@@ -354,7 +354,7 @@ func TestTableClick(t *testing.T) {
 		frame := newFrameRecorder(20, 3)
 		painter := element.NewPainter(frame, element.Rect{Width: 20, Height: 3})
 		table.Paint(painter)
-		root := element.Node{Children: painter.Nodes()}
+		root := element.Node{Children: painter.Advanced().Nodes()}
 
 		if !root.ClickAt(element.Point{X: 2, Y: 2}) {
 			t.Fatalf("ClickAt({2,2}) = false, want the row handler to run")
@@ -370,7 +370,7 @@ func TestTableClick(t *testing.T) {
 		frame := newFrameRecorder(20, 3)
 		painter := element.NewPainter(frame, element.Rect{Width: 20, Height: 3})
 		table.Paint(painter)
-		root := element.Node{Children: painter.Nodes()}
+		root := element.Node{Children: painter.Advanced().Nodes()}
 
 		if !root.ClickAt(element.Point{X: 18, Y: 1}) {
 			t.Fatalf("ClickAt({18,1}) = false, want the row handler to run")
@@ -386,7 +386,7 @@ func TestTableClick(t *testing.T) {
 		frame := newFrameRecorder(20, 4)
 		painter := element.NewPainter(frame, element.Rect{Width: 20, Height: 4})
 		table.Paint(painter)
-		root := element.Node{Children: painter.Nodes()}
+		root := element.Node{Children: painter.Advanced().Nodes()}
 
 		if root.ClickAt(element.Point{X: 2, Y: 0}) {
 			t.Fatalf("ClickAt({2,0}) = true, want no handler on the header")

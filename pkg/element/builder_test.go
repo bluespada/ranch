@@ -51,13 +51,13 @@ func TestBuilderShouldPaintBoxTextLikeElementPath(t *testing.T) {
 func TestBuilderShouldApplyPaddingAndJustifyLikeBox(t *testing.T) {
 	builder := element.NewBuilder(8)
 	builder.OpenBox(element.BoxStyle{
-		Padding: element.StylePadding{Left: 1, Right: 1},
+		Padding: element.Padding{Left: 1, Right: 1},
 		Justify: element.JustifyCenter,
 	})
 	builder.AddText(element.BuilderTextConfig{Text: "ab"})
 	builder.Close()
 	box := element.Box{
-		Style:    element.BoxStyle{Padding: element.StylePadding{Left: 1, Right: 1}, Justify: element.JustifyCenter},
+		Style:    element.BoxStyle{Padding: element.Padding{Left: 1, Right: 1}, Justify: element.JustifyCenter},
 		Children: []element.Element{element.Text{Child: "ab"}},
 	}
 	got := paintBuilder(builder, 10, 1).Lines()
@@ -149,9 +149,9 @@ func (c measureCountingChild) Paint(p *element.Painter) {
 func TestScrollViewShouldMeasureFreshChildForEveryPaint(t *testing.T) {
 	measures := 0
 	view := element.ScrollView{
-		Style:  element.ScrollStyle{ScrollBar: element.ScrollBarThin},
-		Child:  measureCountingChild{count: &measures},
-		Offset: 2,
+		Style: element.ScrollStyle{ScrollBar: element.ScrollBarThin},
+		Child: measureCountingChild{count: &measures},
+		Store: element.AsScrollOffsetStore(&intStore{value: 2}),
 	}
 	buffer := renderer.NewBuffer(10, 3)
 	rect := element.Rect{Width: 9, Height: 3}
@@ -181,9 +181,9 @@ func TestScrollViewShouldMeasureFreshChildForEveryPaint(t *testing.T) {
 func TestScrollViewShouldMeasureChildWhenWidthIsNotReserved(t *testing.T) {
 	measures := 0
 	view := element.ScrollView{
-		Style:  element.ScrollStyle{ScrollBar: element.ScrollBarThin},
-		Child:  measureCountingChild{count: &measures},
-		Offset: 2,
+		Style: element.ScrollStyle{ScrollBar: element.ScrollBarThin},
+		Child: measureCountingChild{count: &measures},
+		Store: element.AsScrollOffsetStore(&intStore{value: 2}),
 	}
 	buffer := renderer.NewBuffer(10, 3)
 	rect := element.Rect{Width: 10, Height: 3}
@@ -269,7 +269,7 @@ func buildBuilder500(b *element.Builder, text string) {
 	for group := 0; group < 50; group++ {
 		b.OpenBox(element.BoxStyle{
 			Border:  element.BorderOutline{},
-			Padding: element.StylePadding{Left: 1, Right: 1},
+			Padding: element.Padding{Left: 1, Right: 1},
 			Gap:     1,
 		})
 		for row := 0; row < 9; row++ {

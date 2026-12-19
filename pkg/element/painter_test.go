@@ -11,7 +11,7 @@ func TestPainterOverlay(t *testing.T) {
 	t.Run("should_fill_a_color_the_cell_leaves_unset", func(t *testing.T) {
 		frame := newFrameRecorder(4, 1)
 		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 1})
-		painter.SetOverlay(style.Style{Fg: style.Red, Bg: style.Blue, Attrs: style.Bold})
+		painter.Advanced().SetOverlay(style.Style{Fg: style.Red, Bg: style.Blue, Attrs: style.Bold})
 
 		painter.Text(0, 0, "a", style.Style{})
 
@@ -27,7 +27,7 @@ func TestPainterOverlay(t *testing.T) {
 	t.Run("should_keep_a_color_the_cell_sets", func(t *testing.T) {
 		frame := newFrameRecorder(4, 1)
 		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 1})
-		painter.SetOverlay(style.Style{Fg: style.Red, Bg: style.Blue})
+		painter.Advanced().SetOverlay(style.Style{Fg: style.Red, Bg: style.Blue})
 
 		painter.Text(0, 0, "a", style.Style{Fg: style.Green, Bg: style.Yellow})
 
@@ -40,7 +40,7 @@ func TestPainterOverlay(t *testing.T) {
 	t.Run("should_apply_to_children_painted_through_the_painter", func(t *testing.T) {
 		frame := newFrameRecorder(4, 1)
 		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 1})
-		painter.SetOverlay(style.Style{Bg: style.Blue})
+		painter.Advanced().SetOverlay(style.Style{Bg: style.Blue})
 
 		painter.Child(element.Text{Child: "a"}, element.Rect{Width: 1, Height: 1})
 
@@ -53,8 +53,8 @@ func TestPainterOverlay(t *testing.T) {
 	t.Run("should_clear_the_overlay_when_a_zero_style_is_set", func(t *testing.T) {
 		frame := newFrameRecorder(4, 1)
 		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 1})
-		painter.SetOverlay(style.Style{Bg: style.Blue})
-		painter.SetOverlay(style.Style{})
+		painter.Advanced().SetOverlay(style.Style{Bg: style.Blue})
+		painter.Advanced().SetOverlay(style.Style{})
 
 		painter.Text(0, 0, "a", style.Style{})
 

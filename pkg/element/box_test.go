@@ -12,7 +12,7 @@ func TestBoxMeasure(t *testing.T) {
 		box := element.Box{
 			Style: element.BoxStyle{
 				Border:  element.BorderOutline{},
-				Padding: element.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+				Padding: element.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			},
 			Children: []element.Element{
 				element.Text{Child: "hello"},
@@ -221,7 +221,7 @@ func TestBoxPaint(t *testing.T) {
 		box := element.Box{
 			Style: element.BoxStyle{
 				Border:  element.BorderOutline{},
-				Padding: element.StylePadding{Top: 1, Left: 1},
+				Padding: element.Padding{Top: 1, Left: 1},
 			},
 			Children: []element.Element{element.Text{Child: "hi"}},
 		}
@@ -333,7 +333,7 @@ func TestBoxBackgroundInheritance(t *testing.T) {
 		box := element.Box{
 			Style: element.BoxStyle{Background: style.Blue},
 			Children: []element.Element{element.Box{
-				Style:    element.BoxStyle{Padding: element.StylePadding{Top: 1}},
+				Style:    element.BoxStyle{Padding: element.Padding{Top: 1}},
 				Children: []element.Element{element.Text{Child: "ab"}},
 			}},
 		}
@@ -367,7 +367,7 @@ func TestBoxBackgroundInheritance(t *testing.T) {
 	t.Run("should_keep_the_overlay_a_parent_installed", func(t *testing.T) {
 		frame := newFrameRecorder(4, 1)
 		painter := element.NewPainter(frame, element.Rect{Width: 4, Height: 1})
-		painter.SetOverlay(style.Style{Fg: style.Green, Bg: style.Red})
+		painter.Advanced().SetOverlay(style.Style{Fg: style.Green, Bg: style.Red})
 		box := element.Box{
 			Style:    element.BoxStyle{Background: style.Blue},
 			Children: []element.Element{element.Text{Child: "a"}},
@@ -384,7 +384,7 @@ func TestBoxBackgroundInheritance(t *testing.T) {
 func TestBoxMargin(t *testing.T) {
 	t.Run("should_add_margin_to_the_measured_size", func(t *testing.T) {
 		box := element.Box{
-			Style:    element.BoxStyle{Margin: element.StylePadding{Top: 1, Bottom: 2, Left: 3, Right: 4}},
+			Style:    element.BoxStyle{Margin: element.Padding{Top: 1, Bottom: 2, Left: 3, Right: 4}},
 			Children: []element.Element{element.Text{Child: "hi"}},
 		}
 		size := box.Measure(element.Constraints{MaxWidth: 40})
@@ -397,7 +397,7 @@ func TestBoxMargin(t *testing.T) {
 		box := element.Box{
 			Style: element.BoxStyle{
 				Width:  4,
-				Margin: element.StylePadding{Left: 2, Right: 2},
+				Margin: element.Padding{Left: 2, Right: 2},
 			},
 		}
 		size := box.Measure(element.Constraints{MaxWidth: 40})
@@ -411,7 +411,7 @@ func TestBoxMargin(t *testing.T) {
 		painter := element.NewPainter(frame, element.Rect{Width: 7, Height: 3})
 		box := element.Box{
 			Style: element.BoxStyle{
-				Margin:     element.StylePadding{Top: 1, Left: 2},
+				Margin:     element.Padding{Top: 1, Left: 2},
 				Background: style.Blue,
 			},
 			Children: []element.Element{element.Text{Child: "hi"}},
@@ -436,7 +436,7 @@ func TestBoxMargin(t *testing.T) {
 		box := element.Box{
 			Style: element.BoxStyle{
 				Border: element.BorderOutline{},
-				Margin: element.StylePadding{Top: 1, Left: 2},
+				Margin: element.Padding{Top: 1, Left: 2},
 			},
 		}
 
@@ -452,7 +452,7 @@ func TestBoxMargin(t *testing.T) {
 
 	t.Run("should_keep_the_text_width_inside_the_margin", func(t *testing.T) {
 		box := element.Box{
-			Style:    element.BoxStyle{Margin: element.StylePadding{Left: 2, Right: 2}},
+			Style:    element.BoxStyle{Margin: element.Padding{Left: 2, Right: 2}},
 			Children: []element.Element{element.Text{Child: "abcdefghij"}},
 		}
 		size := box.Measure(element.Constraints{MaxWidth: 12})

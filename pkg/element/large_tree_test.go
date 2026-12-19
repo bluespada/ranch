@@ -32,8 +32,8 @@ func TestScrollViewSkipsClippedChildren(t *testing.T) {
 		children[i] = spies[i]
 	}
 	view := element.ScrollView{
-		Style:  element.ScrollStyle{Width: 20, Height: visible},
-		Offset: 50,
+		Style: element.ScrollStyle{Width: 20, Height: visible},
+		Store: element.AsScrollOffsetStore(&intStore{value: 50}),
 		Child: element.Box{
 			Style:    element.BoxStyle{Flex: element.StyleFlexCol},
 			Children: children,
@@ -55,7 +55,7 @@ func TestScrollViewSkipsClippedChildren(t *testing.T) {
 	if painted != visible {
 		t.Fatalf("painted %d children, want %d visible children", painted, visible)
 	}
-	nodes := painter.Nodes()
+	nodes := painter.Advanced().Nodes()
 	if len(nodes) != 1 || len(nodes[0].Children) != visible {
 		t.Fatalf("node tree = %+v, want one scroll node with %d visible children", nodes, visible)
 	}

@@ -22,7 +22,7 @@ func resizableBox(t *testing.T, resize element.ResizeEdges, onResize func(elemen
 		Resize:   resize,
 	}
 	painter.Child(box, element.Rect{Width: 8, Height: 4})
-	nodes := painter.Nodes()
+	nodes := painter.Advanced().Nodes()
 	if len(nodes) != 1 {
 		t.Fatalf("Nodes() returned %d nodes, want 1", len(nodes))
 	}
@@ -32,8 +32,15 @@ func resizableBox(t *testing.T, resize element.ResizeEdges, onResize func(elemen
 func TestNodeResizeAt(t *testing.T) {
 	noop := func(element.Size) {}
 
-	t.Run("should_report_the_right_edge_by_default", func(t *testing.T) {
-		node := resizableBox(t, 0, noop)
+	t.Run("should_report_no_handler_when_not_resizable", func(t *testing.T) {
+		node := resizableBox(t, element.ResizeNone, noop)
+		if _, _, ok := node.ResizeAt(element.Point{X: 7, Y: 1}); ok {
+			t.Fatalf("ResizeAt({7,1}) = true, want false with ResizeNone")
+		}
+	})
+
+	t.Run("should_report_the_right_edge", func(t *testing.T) {
+		node := resizableBox(t, element.ResizeRight, noop)
 
 		handler, edges, ok := node.ResizeAt(element.Point{X: 7, Y: 1})
 
@@ -45,8 +52,8 @@ func TestNodeResizeAt(t *testing.T) {
 		}
 	})
 
-	t.Run("should_report_the_bottom_edge_by_default", func(t *testing.T) {
-		node := resizableBox(t, 0, noop)
+	t.Run("should_report_the_bottom_edge", func(t *testing.T) {
+		node := resizableBox(t, element.ResizeBottom, noop)
 
 		_, edges, ok := node.ResizeAt(element.Point{X: 3, Y: 3})
 
@@ -56,7 +63,7 @@ func TestNodeResizeAt(t *testing.T) {
 	})
 
 	t.Run("should_report_both_edges_at_a_corner", func(t *testing.T) {
-		node := resizableBox(t, 0, noop)
+		node := resizableBox(t, element.ResizeBoth, noop)
 
 		_, edges, ok := node.ResizeAt(element.Point{X: 7, Y: 3})
 
@@ -66,10 +73,17 @@ func TestNodeResizeAt(t *testing.T) {
 	})
 
 	t.Run("should_ignore_the_inside_of_the_box", func(t *testing.T) {
-		node := resizableBox(t, 0, noop)
+		node := resizableBox(t, element.ResizeBoth, noop)
 
 		if _, _, ok := node.ResizeAt(element.Point{X: 3, Y: 1}); ok {
 			t.Fatalf("ResizeAt({3,1}) = true, want false inside the box")
+		}
+	})
+
+	t.Run("should_ignore_a_point_outside_the_rect", func(t *testing.T) {
+		node := resizableBox(t, element.ResizeBoth, noop)
+		if _, _, ok := node.ResizeAt(element.Point{X: 8, Y: 1}); ok {
+			t.Fatalf("ResizeAt({8,1}) = true, want false outside the rect")
 		}
 	})
 
@@ -85,6 +99,28 @@ func TestNodeResizeAt(t *testing.T) {
 		}
 	})
 
+	t.Run("should_hit_a_rect_edge_regardless_of_ink", func(t *testing.T) {
+		// ResizeAt hits rect edges: a transparent edge still drags.
+		var got element.Size
+		rect := element.Rect{X: 0, Y: 0, Width: 5, Height: 5}
+		node := element.Node{
+			Rect: rect,
+			Element: element.Box{
+				Resize:   element.ResizeRight,
+				OnResize: func(s element.Size) { got = s },
+			},
+		}
+		handler, edges, ok := node.ResizeAt(element.Point{X: 4, Y: 2})
+		if !ok || edges != element.ResizeRight || handler == nil {
+			t.Fatalf("ResizeAt() = edges %v ok %v handler %v, want ResizeRight without ink", edges, ok, handler != nil)
+		}
+		// The handler receives the resolved total size of the box.
+		handler(element.Size{Width: 9, Height: 5})
+		if got != (element.Size{Width: 9, Height: 5}) {
+			t.Fatalf("handler size = %v, want the resolved total size", got)
+		}
+	})
+
 	t.Run("should_find_a_handler_through_a_transparent_parent", func(t *testing.T) {
 		frame := newFrameRecorder(10, 3)
 		painter := element.NewPainter(frame, element.Rect{Width: 10, Height: 3})
@@ -97,7 +133,7 @@ func TestNodeResizeAt(t *testing.T) {
 			Style:    element.BoxStyle{Flex: element.StyleFlexRow},
 			Children: []element.Element{inner},
 		}, element.Rect{Width: 10, Height: 3})
-		nodes := painter.Nodes()
+		nodes := painter.Advanced().Nodes()
 		if len(nodes) != 1 {
 			t.Fatalf("Nodes() returned %d nodes, want 1", len(nodes))
 		}
@@ -110,10 +146,50 @@ func TestNodeResizeAt(t *testing.T) {
 	})
 
 	t.Run("should_report_no_handler_without_a_callback", func(t *testing.T) {
-		node := resizableBox(t, 0, nil)
+		node := resizableBox(t, element.ResizeBoth, nil)
 
 		if _, _, ok := node.ResizeAt(element.Point{X: 7, Y: 1}); ok {
 			t.Fatalf("ResizeAt({7,1}) = true, want false without OnResize")
+		}
+	})
+
+	t.Run("should_report_no_handler_without_a_resizable_element", func(t *testing.T) {
+		node := element.Node{
+			Rect:    element.Rect{Width: 5, Height: 5},
+			Element: element.Text{Child: "hi"},
+		}
+		if _, _, ok := node.ResizeAt(element.Point{X: 4, Y: 2}); ok {
+			t.Fatalf("ResizeAt() = true, want false for a non-resizable element")
+		}
+	})
+}
+
+func TestResizeLimits(t *testing.T) {
+	t.Run("should_report_the_style_min_and_max_bounds", func(t *testing.T) {
+		box := element.Box{Style: element.BoxStyle{MinWidth: 3, MaxWidth: 9, MinHeight: 2, MaxHeight: 7}}
+		limits, ok := any(box).(element.ResizeLimits)
+		if !ok {
+			t.Fatalf("Box does not implement ResizeLimits")
+		}
+		min, max := limits.ResizeLimits()
+		if min != (element.Size{Width: 3, Height: 2}) || max != (element.Size{Width: 9, Height: 7}) {
+			t.Fatalf("ResizeLimits() = %v..%v, want 3x2..9x7", min, max)
+		}
+	})
+
+	t.Run("should_report_unbounded_for_an_unstyled_box", func(t *testing.T) {
+		limits := element.Box{}
+		min, max := limits.ResizeLimits()
+		if min != (element.Size{}) || max != (element.Size{}) {
+			t.Fatalf("ResizeLimits() = %v..%v, want zero (unbounded)", min, max)
+		}
+	})
+
+	t.Run("should_clamp_negative_bounds_to_zero", func(t *testing.T) {
+		box := element.Box{Style: element.BoxStyle{MinWidth: -4, MaxHeight: -2}}
+		min, max := box.ResizeLimits()
+		if min.Width != 0 || max.Height != 0 {
+			t.Fatalf("ResizeLimits() = %v..%v, want negative bounds clamped to 0", min, max)
 		}
 	})
 }
@@ -146,14 +222,14 @@ func TestNodeResizeAtCustomElement(t *testing.T) {
 		painter := element.NewPainter(frame, element.Rect{Width: 12, Height: 6})
 		painter.Child(customDivider{
 			edges: element.ResizeRight,
-			onResize: func(delta element.Size) {
-				if delta.Width != 2 {
-					t.Fatalf("delta.Width = %d, want 2", delta.Width)
+			onResize: func(total element.Size) {
+				if total.Width != 2 {
+					t.Fatalf("total.Width = %d, want the resolved total size 2", total.Width)
 				}
 				called = true
 			},
 		}, element.Rect{Width: 1, Height: 6})
-		nodes := painter.Nodes()
+		nodes := painter.Advanced().Nodes()
 		if len(nodes) != 1 {
 			t.Fatalf("Nodes() returned %d nodes, want 1", len(nodes))
 		}
@@ -167,13 +243,14 @@ func TestNodeResizeAtCustomElement(t *testing.T) {
 		}
 	})
 
-	t.Run("should_report_no_handle_when_a_custom_element_paints_nothing", func(t *testing.T) {
+	t.Run("should_hit_the_edge_even_when_the_element_painted_nothing", func(t *testing.T) {
+		// ResizeAt matches rect edges, so ink no longer gates the handle.
 		node := element.Node{
 			Element: customDivider{edges: element.ResizeRight, onResize: func(element.Size) {}},
 			Rect:    element.Rect{Width: 1, Height: 6},
 		}
-		if _, _, ok := node.ResizeAt(element.Point{X: 0, Y: 3}); ok {
-			t.Fatal("ResizeAt = true, want false without ink")
+		if _, _, ok := node.ResizeAt(element.Point{X: 0, Y: 3}); !ok {
+			t.Fatal("ResizeAt = false, want true on the rect edge without ink")
 		}
 	})
 }

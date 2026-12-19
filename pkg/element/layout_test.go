@@ -15,13 +15,13 @@ func TestPainterNodes(t *testing.T) {
 		painter := element.NewPainter(frame, element.Rect{Width: 10, Height: 4})
 		text := element.Text{Child: "hi"}
 		box := element.Box{
-			Style:    element.BoxStyle{Padding: element.StylePadding{Top: 1, Left: 1}},
+			Style:    element.BoxStyle{Padding: element.Padding{Top: 1, Left: 1}},
 			Children: []element.Element{text},
 		}
 
 		box.Paint(painter)
 
-		nodes := painter.Nodes()
+		nodes := painter.Advanced().Nodes()
 		if len(nodes) != 1 {
 			t.Fatalf("Nodes() returned %d nodes, want 1", len(nodes))
 		}
@@ -44,7 +44,7 @@ func TestPainterNodes(t *testing.T) {
 
 		outer.Paint(painter)
 
-		nodes := painter.Nodes()
+		nodes := painter.Advanced().Nodes()
 		if len(nodes) != 1 || len(nodes[0].Children) != 1 {
 			t.Fatalf("Nodes() = %+v, want one node with one child", nodes)
 		}
@@ -61,7 +61,7 @@ func TestPainterNodes(t *testing.T) {
 
 		box.Paint(painter)
 
-		if got := len(painter.Nodes()); got != 0 {
+		if got := len(painter.Advanced().Nodes()); got != 0 {
 			t.Fatalf("Nodes() returned %d nodes, want 0", got)
 		}
 	})
@@ -74,7 +74,7 @@ func TestPainterNodes(t *testing.T) {
 
 		painter.Child(text, element.Rect{Width: 5, Height: 1})
 
-		nodes := painter.Nodes()
+		nodes := painter.Advanced().Nodes()
 		if len(nodes) != 1 {
 			t.Fatalf("Nodes() returned %d nodes, want 1", len(nodes))
 		}

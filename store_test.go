@@ -1,180 +1,324 @@
 package ranch
 
 import (
-	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
-
-	"github.com/bluespada/ranch/internal/engine"
 )
 
-func TestNewStore(t *testing.T) {
-	t.Run("should_reject_an_empty_key", func(t *testing.T) {
-		_, err := NewStore("", 1)
-
-		if !errors.Is(err, ErrEmptyStoreKey) {
-			t.Fatalf("NewStore error = %v, want ErrEmptyStoreKey", err)
+func TestStoreBasics(t *testing.T) {
+	t.Run("get returns the initial value with a zero version", func(t *testing.T) {
+		store := NewStore(3)
+		if got := store.Get(); got != 3 {
+			t.Fatalf("Get() = %d, want 3", got)
+		}
+		if got := store.Version(); got != 0 {
+			t.Fatalf("Version() = %d, want 0", got)
 		}
 	})
 
-	t.Run("should_reject_creation_during_render", func(t *testing.T) {
-		beginFrame(Env{})
-		defer endFrame()
-
-		_, err := NewStore("todos", 1)
-
-		if !errors.Is(err, ErrStoreInRender) {
-			t.Fatalf("NewStore error = %v, want ErrStoreInRender", err)
+	t.Run("set replaces the value and bumps the version", func(t *testing.T) {
+		store := NewStore(1)
+		store.Set(7)
+		if got := store.Get(); got != 7 {
+			t.Fatalf("Get() = %d, want 7", got)
+		}
+		if got := store.Version(); got != 1 {
+			t.Fatalf("Version() = %d, want 1", got)
+		}
+		store.Set(8)
+		if got := store.Version(); got != 2 {
+			t.Fatalf("Version() after second Set = %d, want 2", got)
 		}
 	})
 
-	t.Run("should_return_a_store_with_the_key_and_zero_version", func(t *testing.T) {
-		store, err := NewStore("todos", 3)
-
-		if err != nil {
-			t.Fatalf("NewStore error = %v, want nil", err)
+	t.Run("update mutates in place and bumps the version", func(t *testing.T) {
+		store := NewStore(1)
+		store.Update(func(v *int) { *v++ })
+		if got := store.Get(); got != 2 {
+			t.Fatalf("Get() = %d, want 2", got)
 		}
-		if store.Key() != "todos" {
-			t.Fatalf("Key() = %q, want %q", store.Key(), "todos")
-		}
-		if store.Version() != 0 {
-			t.Fatalf("Version() = %d, want 0", store.Version())
-		}
-	})
-}
-
-func TestStoreUpdate(t *testing.T) {
-	t.Run("should_reject_a_nil_store", func(t *testing.T) {
-		var store *Store[int]
-
-		err := store.Update(func(*int) {})
-
-		if !errors.Is(err, ErrNilStore) {
-			t.Fatalf("Update error = %v, want ErrNilStore", err)
+		if got := store.Version(); got != 1 {
+			t.Fatalf("Version() = %d, want 1", got)
 		}
 	})
 
-	t.Run("should_reject_a_nil_mutation", func(t *testing.T) {
-		store, _ := NewStore("todos", 1)
-
-		err := store.Update(nil)
-
-		if !errors.Is(err, ErrNilMutation) {
-			t.Fatalf("Update error = %v, want ErrNilMutation", err)
-		}
-	})
-
-	t.Run("should_queue_the_change_and_increment_the_version_on_apply", func(t *testing.T) {
-		store, _ := NewStore("todos", 1)
-		var wakes int
-		store.BindWake(func() { wakes++ })
-
-		err := store.Update(func(value *int) { *value = 7 })
-
-		if err != nil {
-			t.Fatalf("Update error = %v, want nil", err)
-		}
-		if wakes != 1 {
-			t.Fatalf("wakes = %d, want 1", wakes)
-		}
-		if store.value != 1 {
-			t.Fatalf("value = %d, want 1 before Apply", store.value)
-		}
-		if store.Version() != 0 {
-			t.Fatalf("Version() = %d, want 0 before Apply", store.Version())
-		}
-
-		store.Apply()
-
-		if store.value != 7 {
-			t.Fatalf("value = %d, want 7 after Apply", store.value)
-		}
-		if store.Version() != 1 {
-			t.Fatalf("Version() = %d, want 1 after Apply", store.Version())
+	t.Run("update with a nil closure is a no-op", func(t *testing.T) {
+		store := NewStore(5)
+		store.Update(nil)
+		if store.Get() != 5 || store.Version() != 0 {
+			t.Fatalf("Get()=%d Version()=%d, want 5 and 0", store.Get(), store.Version())
 		}
 	})
 }
 
-type storeComponent struct {
-	StateSet
-	got int
-}
+func TestStoreNilReceiverSafety(t *testing.T) {
+	var store *Store[int]
 
-func (c *storeComponent) Render() Element {
-	c.got = UseStore[int]("count")
-	return nil
-}
-
-func TestRuntimeFrameUsesKeyedStore(t *testing.T) {
-	store, err := NewStore("count", 5)
-	if err != nil {
-		t.Fatalf("NewStore error = %v, want nil", err)
+	if got := store.Get(); got != 0 {
+		t.Fatalf("nil Get() = %d, want 0", got)
 	}
-	component := &storeComponent{}
-	component.Use(store)
-	var runtime Runtime
-	builder := runtime.frameOf(component)
+	if got := store.Version(); got != 0 {
+		t.Fatalf("nil Version() = %d, want 0", got)
+	}
+	if got := store.Use(); got != 0 {
+		t.Fatalf("nil Use() = %d, want 0", got)
+	}
+	// None of these may panic.
+	store.Set(1)
+	store.Update(func(v *int) { *v++ })
+	cancel := store.Subscribe(func() {})
+	done := make(chan struct{})
+	go func() { cancel(); close(done) }()
+	<-done
 
-	_ = builder(engine.Frame{
-		Viewport: Size{Width: 80, Height: 24},
-		Rect:     Rect{Width: 80, Height: 24},
-	})
-
-	if component.got != 5 {
-		t.Fatalf("UseStore() = %d, want 5", component.got)
+	if got := Use(store, func(v *int) int { return *v }); got != 0 {
+		t.Fatalf("nil Use(selector) = %d, want 0", got)
+	}
+	if got := UseEqual(store, func(v *int) int { return *v }, nil); got != 0 {
+		t.Fatalf("nil UseEqual = %d, want 0", got)
 	}
 }
 
-func TestUseStore(t *testing.T) {
-	t.Run("should_return_the_value_registered_by_the_component", func(t *testing.T) {
-		store, _ := NewStore("todos", 3)
-		var set StateSet
-		set.Use(store)
-		session := beginFrame(Env{}, &set)
+func TestStoreSubscribe(t *testing.T) {
+	t.Run("subscribers run after set and update", func(t *testing.T) {
+		store := NewStore(0)
+		var calls atomic.Int32
+		cancel := store.Subscribe(func() { calls.Add(1) })
+		defer cancel()
+
+		store.Set(1)
+		store.Update(func(v *int) { *v++ })
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("subscriber calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("cancel stops notifications and is idempotent", func(t *testing.T) {
+		store := NewStore(0)
+		var calls atomic.Int32
+		cancel := store.Subscribe(func() { calls.Add(1) })
+		cancel()
+		cancel() // second call must not panic or double-remove
+		store.Set(1)
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("subscriber calls after cancel = %d, want 0", got)
+		}
+	})
+
+	t.Run("nil subscriber still returns a usable cancel", func(t *testing.T) {
+		store := NewStore(0)
+		cancel := store.Subscribe(nil)
+		cancel()
+		store.Set(1) // no panic
+	})
+
+	t.Run("each subscriber runs once per change", func(t *testing.T) {
+		store := NewStore(0)
+		var a, b atomic.Int32
+		store.Subscribe(func() { a.Add(1) })
+		cancelB := store.Subscribe(func() { b.Add(1) })
+		store.Set(1)
+		cancelB()
+		store.Set(2)
+		if a.Load() != 2 {
+			t.Fatalf("a calls = %d, want 2", a.Load())
+		}
+		if b.Load() != 1 {
+			t.Fatalf("b calls = %d, want 1", b.Load())
+		}
+	})
+}
+
+func TestStoreConcurrentAccess(t *testing.T) {
+	store := NewStore(0)
+	const writers = 100
+	var wg sync.WaitGroup
+	wg.Add(writers)
+	for range writers {
+		go func() {
+			defer wg.Done()
+			store.Update(func(v *int) { *v++ })
+		}()
+	}
+	wg.Wait()
+	if got := store.Get(); got != writers {
+		t.Fatalf("value = %d, want %d", got, writers)
+	}
+	if got := store.Version(); got != writers {
+		t.Fatalf("Version() = %d, want %d", got, writers)
+	}
+
+	// Concurrent readers and writers.
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = store.Get()
+					_ = store.Version()
+				}
+			}
+		}()
+	}
+	for range 50 {
+		store.Update(func(v *int) { *v++ })
+	}
+	close(stop)
+	readers.Wait()
+	if got := store.Get(); got != writers+50 {
+		t.Fatalf("final value = %d, want %d", got, writers+50)
+	}
+}
+
+func TestStoreIndependence(t *testing.T) {
+	a := NewStore(1)
+	b := NewStore(2)
+	a.Set(10)
+	if a.Get() != 10 || b.Get() != 2 {
+		t.Fatalf("a=%d b=%d, want 10 and 2", a.Get(), b.Get())
+	}
+	if b.Version() != 0 {
+		t.Fatalf("b Version() = %d, want 0", b.Version())
+	}
+}
+
+func TestStoreSelectorReads(t *testing.T) {
+	type state struct {
+		Count int
+		Name  string
+	}
+	store := NewStore(state{Count: 3, Name: "hi"})
+
+	t.Run("Use inside a frame records a dependency", func(t *testing.T) {
+		session := beginFrame(Env{})
 		defer endFrame()
-
-		got := UseStore[int]("todos")
-
+		got := Use(store, func(s *state) int { return s.Count })
 		if got != 3 {
-			t.Fatalf("UseStore() = %d, want 3", got)
+			t.Fatalf("Use selector = %d, want 3", got)
 		}
 		if len(session.stores) != 1 {
 			t.Fatalf("recorded stores = %d, want 1", len(session.stores))
 		}
-		if session.stores[0].store != store {
-			t.Fatalf("recorded store = %v, want the registered store", session.stores[0].store)
+		if session.needsFrame() {
+			t.Fatal("needsFrame() = true before any change, want false")
 		}
-		if session.stores[0].version != 0 {
-			t.Fatalf("recorded version = %d, want 0", session.stores[0].version)
+		store.Update(func(s *state) { s.Name = "changed but unselected" })
+		if session.needsFrame() {
+			t.Fatal("needsFrame() = true when only an unselected field changed, want false")
 		}
-	})
-
-	t.Run("should_record_the_new_version_after_the_store_changes", func(t *testing.T) {
-		store, _ := NewStore("todos", 3)
-		var set StateSet
-		set.Use(store)
-		_ = store.Update(func(value *int) { *value = 8 })
-		store.Apply()
-		session := beginFrame(Env{}, &set)
-		defer endFrame()
-
-		got := UseStore[int]("todos")
-
-		if got != 8 {
-			t.Fatalf("UseStore() = %d, want 8", got)
-		}
-		if session.stores[0].version != 1 {
-			t.Fatalf("recorded version = %d, want 1", session.stores[0].version)
+		store.Update(func(s *state) { s.Count = 4 })
+		if !session.needsFrame() {
+			t.Fatal("needsFrame() = false after the selected field changed, want true")
 		}
 	})
 
-	t.Run("should_return_zero_when_the_key_is_not_registered", func(t *testing.T) {
-		beginFrame(Env{})
+	t.Run("whole-state Use rebuilds on any version bump", func(t *testing.T) {
+		session := beginFrame(Env{})
 		defer endFrame()
+		got := store.Use()
+		if got.Count != 4 {
+			t.Fatalf("Use() = %+v, want Count 4", got)
+		}
+		store.Update(func(s *state) { s.Name = "again" })
+		if !session.needsFrame() {
+			t.Fatal("whole-state Use must rebuild on any change")
+		}
+	})
 
-		got := UseStore[int]("missing")
+	t.Run("reads outside a frame return values without recording", func(t *testing.T) {
+		// No frame is open here.
+		if got := Use(store, func(s *state) string { return s.Name }); got != "again" {
+			t.Fatalf("Use outside frame = %q, want again", got)
+		}
+		if got := store.Use().Count; got != 4 {
+			t.Fatalf("Use() outside frame Count = %d, want 4", got)
+		}
+	})
+}
 
-		if got != 0 {
-			t.Fatalf("UseStore() = %d, want 0", got)
+func TestStoreUseEqual(t *testing.T) {
+	type state struct{ Items []int }
+	store := NewStore(state{Items: []int{1, 2, 3}})
+
+	t.Run("custom equality suppresses rebuilds", func(t *testing.T) {
+		session := beginFrame(Env{})
+		defer endFrame()
+		got := UseEqual(store,
+			func(s *state) int { return len(s.Items) },
+			func(a, b int) bool { return a == b })
+		if got != 3 {
+			t.Fatalf("UseEqual = %d, want 3", got)
+		}
+		store.Update(func(s *state) { s.Items = []int{9, 9, 9} })
+		if session.needsFrame() {
+			t.Fatal("needsFrame() = true when the selected length is equal, want false")
+		}
+		store.Update(func(s *state) { s.Items = append(s.Items, 4) })
+		if !session.needsFrame() {
+			t.Fatal("needsFrame() = false after the selected length changed, want true")
+		}
+	})
+
+	t.Run("set to an equal value still bumps the version", func(t *testing.T) {
+		before := store.Version()
+		store.Set(state{Items: []int{1}})
+		if store.Version() != before+1 {
+			t.Fatalf("Version() = %d, want %d", store.Version(), before+1)
+		}
+	})
+}
+
+func TestStoreWakeBinding(t *testing.T) {
+	t.Run("Use binds the wake so Set wakes the loop", func(t *testing.T) {
+		store := NewStore(0)
+		var wakes atomic.Int32
+		session := beginFrame(Env{})
+		session.wake = func() { wakes.Add(1) }
+		_ = store.Use()
+		endFrame()
+
+		store.Set(1)
+		if got := wakes.Load(); got != 1 {
+			t.Fatalf("wakes after Set = %d, want 1", got)
+		}
+		store.Update(func(v *int) { *v++ })
+		if got := wakes.Load(); got != 2 {
+			t.Fatalf("wakes after Update = %d, want 2", got)
+		}
+	})
+
+	t.Run("selector Use also binds the wake", func(t *testing.T) {
+		store := NewStore(0)
+		var wakes atomic.Int32
+		session := beginFrame(Env{})
+		session.wake = func() { wakes.Add(1) }
+		_ = Use(store, func(v *int) int { return *v })
+		endFrame()
+
+		store.Set(1)
+		if got := wakes.Load(); got != 1 {
+			t.Fatalf("wakes = %d, want 1", got)
+		}
+	})
+
+	t.Run("Get does not bind a wake", func(t *testing.T) {
+		store := NewStore(0)
+		var wakes atomic.Int32
+		session := beginFrame(Env{})
+		session.wake = func() { wakes.Add(1) }
+		_ = store.Get()
+		endFrame()
+
+		store.Set(1)
+		if got := wakes.Load(); got != 0 {
+			t.Fatalf("wakes = %d, want 0; Get must not bind", got)
 		}
 	})
 }

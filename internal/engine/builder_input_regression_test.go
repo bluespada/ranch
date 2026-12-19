@@ -20,7 +20,7 @@ func TestBuilderInputFocusAndCaret(t *testing.T) {
 	buffer.Prepare(nil, 10, 1)
 	painter := element.NewPainterIn(buffer, element.Rect{Width: 10, Height: 1}, env)
 	root.Paint(painter)
-	tree := element.Node{Element: root, Rect: element.Rect{Width: 10, Height: 1}, Children: painter.Nodes()}
+	tree := element.Node{Element: root, Rect: element.Rect{Width: 10, Height: 1}, Children: painter.Advanced().Nodes()}
 
 	field, _, ok := focusedInputPath(tree, nil)
 	if !ok || !field.Focused || field.Value != "hi" {

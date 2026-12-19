@@ -19,12 +19,12 @@ func TestInputBlocker(t *testing.T) {
 	lower := element.Node{
 		Rect:    element.Rect{X: 0, Y: 0, Width: 10, Height: 4},
 		Ink:     element.Rect{X: 0, Y: 0, Width: 10, Height: 4},
-		Element: element.Box{OnClick: func() {}, OnSelect: func(string) {}, OnResize: func(element.Size) {}},
+		Element: element.Box{OnClick: func() {}, OnSelect: func(string) {}, Resize: element.ResizeRight, OnResize: func(element.Size) {}},
 	}
 	scroll := element.Node{
 		Rect:    element.Rect{X: 0, Y: 0, Width: 10, Height: 4},
 		Ink:     element.Rect{X: 0, Y: 0, Width: 10, Height: 4},
-		Element: element.ScrollView{OnScroll: func(int) {}},
+		Element: element.ScrollView{Child: columnOf("s")},
 	}
 	upper := element.Node{
 		Rect:    element.Rect{X: 0, Y: 0, Width: 10, Height: 4},

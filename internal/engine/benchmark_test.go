@@ -64,7 +64,7 @@ func benchRoot(dynamic bool) func(Frame) element.Element {
 		return element.Box{
 			Style: element.BoxStyle{
 				Flex:    element.StyleFlexCol,
-				Padding: element.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+				Padding: element.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 				Border:  element.BorderOutline{},
 			},
 			Children: children,

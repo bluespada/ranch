@@ -1,132 +1,99 @@
 package ranch
 
 import (
-	"sync"
 	"testing"
 )
 
-type isolatedState struct {
-	Tasks []int
-}
-
-type localCounterState struct {
-	State
-	count int
-}
-
-func TestStoreIsolation(t *testing.T) {
-	t.Run("should_mutate_only_the_updated_store", func(t *testing.T) {
-		todos, _ := NewStore("todos", isolatedState{Tasks: []int{1}})
-		other, _ := NewStore("other", isolatedState{Tasks: []int{9}})
-		var local localCounterState
-		local.count = 3
-
-		_ = todos.Update(func(state *isolatedState) {
-			state.Tasks = append(state.Tasks, 2)
-		})
-		todos.Apply()
-
-		if got := len(todos.value.Tasks); got != 2 {
-			t.Fatalf("todos tasks = %d, want 2", got)
-		}
-		if got := other.value.Tasks; len(got) != 1 || got[0] != 9 {
-			t.Fatalf("other store = %v, want its own value", got)
-		}
-		if other.Version() != 0 {
-			t.Fatalf("other version = %d, want 0", other.Version())
-		}
-		if local.count != 3 {
-			t.Fatalf("local count = %d, want 3", local.count)
-		}
-	})
-
-	t.Run("should_keep_each_store_in_its_own_queue", func(t *testing.T) {
-		todos, _ := NewStore("todos", 1)
-		other, _ := NewStore("other", 2)
-
-		_ = todos.Update(func(value *int) { *value = 10 })
-		_ = other.Update(func(value *int) { *value = 20 })
-
-		todos.Apply()
-
-		if todos.value != 10 || todos.Version() != 1 {
-			t.Fatalf("todos = %d version %d, want 10 and 1", todos.value, todos.Version())
-		}
-		if other.value != 2 || other.Version() != 0 {
-			t.Fatalf("other = %d version %d, want 2 and 0 before its own Apply", other.value, other.Version())
-		}
-
-		other.Apply()
-
-		if other.value != 20 || other.Version() != 1 {
-			t.Fatalf("other = %d version %d, want 20 and 1", other.value, other.Version())
-		}
-		if todos.value != 10 || todos.Version() != 1 {
-			t.Fatalf("todos = %d version %d after other Apply, want 10 and 1", todos.value, todos.Version())
-		}
-	})
-
-	t.Run("should_apply_concurrent_updates_once_without_loss", func(t *testing.T) {
-		store, _ := NewStore("count", 0)
-		const writers = 100
-		var start sync.WaitGroup
-		start.Add(1)
-		var done sync.WaitGroup
-		done.Add(writers)
-		for range writers {
-			go func() {
-				defer done.Done()
-				start.Wait()
-				_ = store.Update(func(value *int) { *value++ })
-			}()
-		}
-		start.Done()
-		done.Wait()
-
-		if store.value != 0 {
-			t.Fatalf("value = %d before Apply, want 0", store.value)
-		}
-
-		store.Apply()
-
-		if got := store.value; got != writers {
-			t.Fatalf("value = %d, want %d", got, writers)
-		}
-		if got := store.Version(); got != writers {
-			t.Fatalf("Version() = %d, want %d", got, writers)
-		}
-	})
-}
-
-func TestStoreVersionFrameSkip(t *testing.T) {
-	t.Run("should_draw_when_a_mutation_leaves_the_value_equal", func(t *testing.T) {
-		store, _ := NewStore("count", 5)
-		var set StateSet
-		set.Use(store)
-		session := beginFrame(Env{}, &set)
-		if got := UseStore[int]("count"); got != 5 {
-			t.Fatalf("UseStore() = %d, want 5", got)
-		}
-		endFrame()
-
-		_ = store.Update(func(value *int) { *value = 5 })
-		store.Apply()
-
+// TestStoreSelectorGranularity pins frame-skip granularity: whole-state Use
+// rebuilds on any bump, while a selector rebuilds only when its slice changes.
+func TestStoreSelectorGranularity(t *testing.T) {
+	t.Run("whole-state Use rebuilds when an unread field changes", func(t *testing.T) {
+		type s struct{ A, B int }
+		store := NewStore(s{A: 1, B: 1})
+		session := beginFrame(Env{})
+		defer endFrame()
+		_ = store.Use()
+		store.Update(func(v *s) { v.B = 2 })
 		if !session.needsFrame() {
-			t.Fatalf("needsFrame() = false, want true because the store version changed")
+			t.Fatal("whole-state read must rebuild on a B-only change")
 		}
 	})
 
-	t.Run("should_skip_when_the_store_version_is_unchanged", func(t *testing.T) {
-		store, _ := NewStore("count", 5)
-		var set StateSet
-		set.Use(store)
-		session := beginFrame(Env{}, &set)
-		_ = UseStore[int]("count")
-		endFrame()
-
+	t.Run("selector skips when only the other field changes", func(t *testing.T) {
+		type s struct{ A, B int }
+		store := NewStore(s{A: 1, B: 1})
+		session := beginFrame(Env{})
+		defer endFrame()
+		_ = Use(store, func(v *s) int { return v.A })
+		store.Update(func(v *s) { v.B = 99 })
 		if session.needsFrame() {
-			t.Fatalf("needsFrame() = true, want false for an unchanged store")
+			t.Fatal("selector on A must skip a B-only change")
+		}
+		store.Update(func(v *s) { v.A = 2 })
+		if !session.needsFrame() {
+			t.Fatal("selector on A must rebuild when A changes")
+		}
+	})
+
+	t.Run("selector writing the same value skips", func(t *testing.T) {
+		store := NewStore(5)
+		session := beginFrame(Env{})
+		defer endFrame()
+		_ = Use(store, func(v *int) int { return *v })
+		store.Set(5)
+		if session.needsFrame() {
+			t.Fatal("setting the same selected value must skip")
+		}
+	})
+
+	t.Run("whole-state Use rebuilds even when set to an equal value", func(t *testing.T) {
+		store := NewStore(5)
+		session := beginFrame(Env{})
+		defer endFrame()
+		_ = store.Use()
+		store.Set(5)
+		if !session.needsFrame() {
+			t.Fatal("whole-state Use is version-based and rebuilds on any bump")
+		}
+	})
+
+	t.Run("slice selector detects in-place growth", func(t *testing.T) {
+		type s struct{ Items []string }
+		store := NewStore(s{Items: []string{"a"}})
+		session := beginFrame(Env{})
+		defer endFrame()
+		_ = Use(store, func(v *s) []string { return v.Items })
+		store.Update(func(v *s) { v.Items = append(v.Items, "b") })
+		if !session.needsFrame() {
+			t.Fatal("growing the selected slice must rebuild")
+		}
+	})
+}
+
+func TestDepIndexStoreSelection(t *testing.T) {
+	t.Run("unchanged store keeps the scope clean", func(t *testing.T) {
+		store := NewStore(1)
+		index := newDepIndex()
+		version := store.Version()
+		session := beginFrame(Env{})
+		defer endFrame()
+		_ = Use(store, func(v *int) int { return *v })
+		// Move the session reads into the index the way noteStore does,
+		// including the comparator it extracts from the selection.
+		for _, read := range session.stores {
+			d := dependency{store: read.store, version: read.version, selected: read.selected, read: read.read, volatile: read.volatile}
+			if compare, ok := read.selected.(interface{ changed(any) bool }); ok {
+				d.changed = compare.changed
+			}
+			index.add(d)
+		}
+		_ = version
+		if index.changed() {
+			t.Fatal("index changed with no mutation")
+		}
+		store.Set(2)
+		if !index.changed() {
+			t.Fatal("index did not detect the mutation")
 		}
 	})
 }

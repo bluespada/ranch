@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bluespada/ranch"
+	"github.com/bluespada/ranch/pkg/element"
 )
 
 func TestNew(t *testing.T) {
@@ -53,7 +54,7 @@ func TestTableAlias(t *testing.T) {
 	t.Run("should_build_a_table_from_the_root_package", func(t *testing.T) {
 		type row struct{ name string }
 		table := ranch.Table[row]{
-			Columns: []ranch.Column[row]{
+			Columns: []element.Column[row]{
 				{
 					Title: "NAME",
 					Width: 4,

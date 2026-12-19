@@ -113,7 +113,7 @@ func TestBoxJustify(t *testing.T) {
 }
 
 func TestBoxAlign(t *testing.T) {
-	columnBox := func(align element.BoxAlign) element.Box {
+	columnBox := func(align element.Align) element.Box {
 		return element.Box{
 			Style: element.BoxStyle{Width: 10, Height: 1, Align: align},
 			Children: []element.Element{
@@ -129,19 +129,19 @@ func TestBoxAlign(t *testing.T) {
 	}
 
 	t.Run("should_place_a_child_at_the_cross_axis_start", func(t *testing.T) {
-		if got := paintRow(columnBox(element.BoxAlignStart)); got != "hi        " {
+		if got := paintRow(columnBox(element.AlignStart)); got != "hi        " {
 			t.Fatalf("row = %q, want %q", got, "hi        ")
 		}
 	})
 
 	t.Run("should_center_a_child_on_the_cross_axis", func(t *testing.T) {
-		if got := paintRow(columnBox(element.BoxAlignCenter)); got != "    hi    " {
+		if got := paintRow(columnBox(element.AlignCenter)); got != "    hi    " {
 			t.Fatalf("row = %q, want %q", got, "    hi    ")
 		}
 	})
 
 	t.Run("should_place_a_child_at_the_cross_axis_end", func(t *testing.T) {
-		if got := paintRow(columnBox(element.BoxAlignEnd)); got != "        hi" {
+		if got := paintRow(columnBox(element.AlignEnd)); got != "        hi" {
 			t.Fatalf("row = %q, want %q", got, "        hi")
 		}
 	})
@@ -152,7 +152,7 @@ func TestBoxAlign(t *testing.T) {
 				Flex:   element.StyleFlexRow,
 				Width:  4,
 				Height: 5,
-				Align:  element.BoxAlignCenter,
+				Align:  element.AlignCenter,
 			},
 			Children: []element.Element{element.Text{Child: "x"}},
 		}
@@ -169,13 +169,13 @@ func TestBoxAlign(t *testing.T) {
 	})
 
 	t.Run("should_stretch_a_child_across_the_cross_axis_by_default", func(t *testing.T) {
-		box := columnBox(element.BoxAlignStretch)
+		box := columnBox(element.AlignStretch)
 		frame := newFrameRecorder(10, 1)
 		painter := element.NewPainter(frame, element.Rect{Width: 10, Height: 1})
 
 		box.Paint(painter)
 
-		nodes := painter.Nodes()
+		nodes := painter.Advanced().Nodes()
 		if len(nodes) != 1 {
 			t.Fatalf("Nodes() returned %d nodes, want 1", len(nodes))
 		}

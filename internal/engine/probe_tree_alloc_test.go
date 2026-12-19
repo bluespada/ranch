@@ -8,6 +8,11 @@ import (
 	"github.com/bluespada/ranch/pkg/element"
 )
 
+type probeOffsetStore struct{ offset int }
+
+func (s *probeOffsetStore) ScrollOffsetValue() int { return s.offset }
+func (s *probeOffsetStore) ScrollOffsetSet(v int)  { s.offset = v }
+
 // probeScrollTree builds a ScrollView whose child is a tall column of Text rows.
 // The viewport is only 120x40, but the whole child tree is measured and painted.
 func probeScrollTree(rows int) element.Element {
@@ -20,8 +25,8 @@ func probeScrollTree(rows int) element.Element {
 		children[i] = element.Text{Child: fmt.Sprintf("row %07d %s", i, tail)}
 	}
 	return element.ScrollView{
-		Style:  element.ScrollStyle{Width: 120, Height: 40},
-		Offset: rows / 2,
+		Style: element.ScrollStyle{Width: 120, Height: 40},
+		Store: &probeOffsetStore{offset: rows / 2},
 		Child: element.Box{
 			Style:    element.BoxStyle{Flex: element.StyleFlexCol},
 			Children: children,

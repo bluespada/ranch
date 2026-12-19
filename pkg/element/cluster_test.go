@@ -105,7 +105,7 @@ func TestTextKeepsClusters(t *testing.T) {
 	})
 
 	t.Run("should_keep_clusters_when_clipping_and_fading", func(t *testing.T) {
-		clip := element.Text{Child: "👍🏽👍🏽", Overflow: element.TextOverflowClip}
+		clip := element.Text{Child: "👍🏽👍🏽", Style: element.TextStyle{Wrap: element.WrapStyle{Overflow: element.TextOverflowClip}}}
 		frame := paintText(t, clip, 2, 1)
 		if got := frame.cells[point{0, 0}]; got.rune != '👍' || got.marks != "🏽" {
 			t.Fatalf("clip cell = %q marks %q, want the thumbs up cluster", got.rune, got.marks)
@@ -113,7 +113,7 @@ func TestTextKeepsClusters(t *testing.T) {
 		if frame.drew(1, 0) {
 			t.Fatalf("clip drew into the continuation cell of the wide cluster")
 		}
-		fade := element.Text{Child: "ab👍🏽👍🏽", Overflow: element.TextOverflowFade}
+		fade := element.Text{Child: "ab👍🏽👍🏽", Style: element.TextStyle{Wrap: element.WrapStyle{Overflow: element.TextOverflowFade}}}
 		frame = paintText(t, fade, 4, 1)
 		if got := frame.cells[point{2, 0}]; got.rune != '👍' || got.marks != "🏽" || got.style.Attrs&style.Dim == 0 {
 			t.Fatalf("fade cell = %q marks %q dim %t, want a dim cluster", got.rune, got.marks, got.style.Attrs&style.Dim != 0)

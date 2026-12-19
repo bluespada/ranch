@@ -5,9 +5,10 @@ import (
 	"testing"
 
 	"github.com/bluespada/ranch/pkg/element"
+	"github.com/bluespada/ranch/pkg/style"
 )
 
-func boxResizeRoot(deltas *[]element.Size, selected *string) func(Frame) element.Element {
+func boxResizeRoot(sizes *[]element.Size, selected *string) func(Frame) element.Element {
 	return func(Frame) element.Element {
 		return element.Box{
 			Style: element.BoxStyle{
@@ -15,151 +16,220 @@ func boxResizeRoot(deltas *[]element.Size, selected *string) func(Frame) element
 				Height: 3,
 				Border: element.BorderOutline{},
 			},
-			OnResize: func(delta element.Size) {
-				*deltas = append(*deltas, delta)
-			},
-			OnSelect: func(text string) {
-				*selected = text
-			},
+			Resize:   element.ResizeBoth,
+			OnResize: func(size element.Size) { *sizes = append(*sizes, size) },
+			OnSelect: func(text string) { *selected = text },
 		}
 	}
 }
 
 func TestMouseBoxResize(t *testing.T) {
-	t.Run("should_report_the_width_delta_when_the_right_edge_drags", func(t *testing.T) {
+	t.Run("reports the resolved width when the right edge drags", func(t *testing.T) {
 		var out strings.Builder
-		var deltas []element.Size
+		var sizes []element.Size
 		var selected string
-		engine := selectionEngine(&out, Config{})
-		drawErr := engine.draw(boxResizeRoot(&deltas, &selected))
+		eng := selectionEngine(&out, Config{})
+		drawErr := eng.draw(boxResizeRoot(&sizes, &selected))
 
-		engine.dispatch(press(11, 1), Hooks{})
-		engine.dispatch(motion(9, 1), Hooks{})
-		engine.dispatch(release(9, 1), Hooks{})
+		eng.dispatch(press(11, 1), Hooks{})
+		eng.dispatch(motion(9, 1), Hooks{})
+		eng.dispatch(release(9, 1), Hooks{})
 
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
 		}
-		want := element.Size{Width: -2}
-		if len(deltas) != 1 || deltas[0] != want {
-			t.Fatalf("deltas = %v, want [%v]", deltas, want)
+		want := element.Size{Width: 10, Height: 3}
+		if len(sizes) != 1 || sizes[0] != want {
+			t.Fatalf("sizes = %v, want [%v]", sizes, want)
 		}
 		if selected != "" {
 			t.Fatalf("selection = %q, want no selection during a resize", selected)
 		}
 	})
 
-	t.Run("should_report_the_height_delta_when_the_bottom_edge_drags", func(t *testing.T) {
+	t.Run("reports the resolved height when the bottom edge drags", func(t *testing.T) {
 		var out strings.Builder
-		var deltas []element.Size
+		var sizes []element.Size
 		var selected string
-		engine := selectionEngine(&out, Config{})
-		drawErr := engine.draw(boxResizeRoot(&deltas, &selected))
+		eng := selectionEngine(&out, Config{})
+		drawErr := eng.draw(boxResizeRoot(&sizes, &selected))
 
-		engine.dispatch(press(5, 2), Hooks{})
-		engine.dispatch(motion(5, 1), Hooks{})
-		engine.dispatch(release(5, 1), Hooks{})
+		eng.dispatch(press(5, 2), Hooks{})
+		eng.dispatch(motion(5, 1), Hooks{})
+		eng.dispatch(release(5, 1), Hooks{})
 
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
 		}
-		want := element.Size{Height: -1}
-		if len(deltas) != 1 || deltas[0] != want {
-			t.Fatalf("deltas = %v, want [%v]", deltas, want)
+		want := element.Size{Width: 12, Height: 2}
+		if len(sizes) != 1 || sizes[0] != want {
+			t.Fatalf("sizes = %v, want [%v]", sizes, want)
 		}
 	})
 
-	t.Run("should_report_both_deltas_when_a_corner_drags", func(t *testing.T) {
+	t.Run("reports both dimensions when a corner drags", func(t *testing.T) {
 		var out strings.Builder
-		var deltas []element.Size
+		var sizes []element.Size
 		var selected string
-		engine := selectionEngine(&out, Config{})
-		drawErr := engine.draw(boxResizeRoot(&deltas, &selected))
+		eng := selectionEngine(&out, Config{})
+		drawErr := eng.draw(boxResizeRoot(&sizes, &selected))
 
-		engine.dispatch(press(11, 2), Hooks{})
-		engine.dispatch(motion(10, 1), Hooks{})
-		engine.dispatch(release(10, 1), Hooks{})
+		eng.dispatch(press(11, 2), Hooks{})
+		eng.dispatch(motion(10, 1), Hooks{})
+		eng.dispatch(release(10, 1), Hooks{})
 
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
 		}
-		want := element.Size{Width: -1, Height: -1}
-		if len(deltas) != 1 || deltas[0] != want {
-			t.Fatalf("deltas = %v, want [%v]", deltas, want)
+		want := element.Size{Width: 11, Height: 2}
+		if len(sizes) != 1 || sizes[0] != want {
+			t.Fatalf("sizes = %v, want [%v]", sizes, want)
 		}
 	})
 
-	t.Run("should_reverse_the_delta_when_the_left_or_top_edge_drags", func(t *testing.T) {
+	t.Run("accumulates from the press origin, not per motion step", func(t *testing.T) {
 		var out strings.Builder
-		var deltas []element.Size
-		engine := selectionEngine(&out, Config{})
-		drawErr := engine.draw(func(Frame) element.Element {
+		var sizes []element.Size
+		var selected string
+		eng := selectionEngine(&out, Config{})
+		if err := eng.draw(boxResizeRoot(&sizes, &selected)); err != nil {
+			t.Fatalf("draw() error = %v", err)
+		}
+
+		eng.dispatch(press(11, 1), Hooks{})
+		eng.dispatch(motion(10, 1), Hooks{})
+		eng.dispatch(motion(8, 1), Hooks{})
+		eng.dispatch(release(8, 1), Hooks{})
+
+		want := []element.Size{{Width: 11, Height: 3}, {Width: 9, Height: 3}}
+		if len(sizes) != len(want) {
+			t.Fatalf("sizes = %v, want %v", sizes, want)
+		}
+		for i := range want {
+			if sizes[i] != want[i] {
+				t.Fatalf("sizes[%d] = %v, want %v (all %v)", i, sizes[i], want[i], sizes)
+			}
+		}
+	})
+
+	t.Run("reverses when the left or top edge drags", func(t *testing.T) {
+		var out strings.Builder
+		var sizes []element.Size
+		eng := selectionEngine(&out, Config{})
+		drawErr := eng.draw(func(Frame) element.Element {
 			return element.Box{
 				Style: element.BoxStyle{
 					Width:  12,
 					Height: 3,
 					Border: element.BorderOutline{},
 				},
-				Resize: element.ResizeLeft | element.ResizeTop,
-				OnResize: func(delta element.Size) {
-					deltas = append(deltas, delta)
-				},
+				Resize:   element.ResizeLeft | element.ResizeTop,
+				OnResize: func(size element.Size) { sizes = append(sizes, size) },
 			}
 		})
 
-		engine.dispatch(press(0, 0), Hooks{})
-		engine.dispatch(motion(1, 1), Hooks{})
-		engine.dispatch(release(1, 1), Hooks{})
+		eng.dispatch(press(0, 0), Hooks{})
+		eng.dispatch(motion(1, 1), Hooks{})
+		eng.dispatch(release(1, 1), Hooks{})
 
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
 		}
-		want := element.Size{Width: -1, Height: -1}
-		if len(deltas) != 1 || deltas[0] != want {
-			t.Fatalf("deltas = %v, want [%v]", deltas, want)
+		want := element.Size{Width: 11, Height: 2}
+		if len(sizes) != 1 || sizes[0] != want {
+			t.Fatalf("sizes = %v, want [%v]", sizes, want)
 		}
 	})
 
-	t.Run("should_stop_reporting_after_the_release", func(t *testing.T) {
+	t.Run("clamps the resolved size to the box min and max", func(t *testing.T) {
 		var out strings.Builder
-		var deltas []element.Size
-		var selected string
-		engine := selectionEngine(&out, Config{})
-		drawErr := engine.draw(boxResizeRoot(&deltas, &selected))
+		var sizes []element.Size
+		eng := selectionEngine(&out, Config{})
+		drawErr := eng.draw(func(Frame) element.Element {
+			return element.Box{
+				Style: element.BoxStyle{
+					Width: 12, Height: 3,
+					MinWidth: 10, MaxWidth: 13,
+					Border: element.BorderOutline{},
+				},
+				Resize:   element.ResizeRight,
+				OnResize: func(size element.Size) { sizes = append(sizes, size) },
+			}
+		})
 
-		engine.dispatch(press(11, 1), Hooks{})
-		engine.dispatch(release(11, 1), Hooks{})
-		engine.dispatch(motion(9, 1), Hooks{})
+		eng.dispatch(press(11, 1), Hooks{})
+		eng.dispatch(motion(0, 1), Hooks{})
+		eng.dispatch(motion(11, 1), Hooks{})
+		eng.dispatch(release(11, 1), Hooks{})
 
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
 		}
-		if len(deltas) != 0 {
-			t.Fatalf("deltas = %v, want none after release", deltas)
+		if len(sizes) != 2 || sizes[0].Width != 10 || sizes[1].Width != 12 {
+			t.Fatalf("sizes = %v, want widths [10 12]", sizes)
 		}
 	})
 
-	t.Run("should_keep_click_behavior_outside_an_edge", func(t *testing.T) {
+	t.Run("a press inside the box does not start a resize", func(t *testing.T) {
 		var out strings.Builder
-		var deltas []element.Size
+		var sizes []element.Size
 		var selected string
-		engine := selectionEngine(&out, Config{})
+		eng := selectionEngine(&out, Config{})
+		drawErr := eng.draw(boxResizeRoot(&sizes, &selected))
+
+		eng.dispatch(press(5, 1), Hooks{})
+		eng.dispatch(motion(9, 1), Hooks{})
+		eng.dispatch(release(9, 1), Hooks{})
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if len(sizes) != 0 {
+			t.Fatalf("sizes = %v, want none from an interior press", sizes)
+		}
+	})
+
+	t.Run("stops reporting after the release", func(t *testing.T) {
+		var out strings.Builder
+		var sizes []element.Size
+		var selected string
+		eng := selectionEngine(&out, Config{})
+		drawErr := eng.draw(boxResizeRoot(&sizes, &selected))
+
+		eng.dispatch(press(11, 1), Hooks{})
+		eng.dispatch(release(11, 1), Hooks{})
+		eng.dispatch(motion(9, 1), Hooks{})
+
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+		if len(sizes) != 0 {
+			t.Fatalf("sizes = %v, want none after release", sizes)
+		}
+	})
+
+	t.Run("keeps click behavior outside an edge", func(t *testing.T) {
+		var out strings.Builder
+		var sizes []element.Size
+		var selected string
+		eng := selectionEngine(&out, Config{})
 		clicks := 0
-		drawErr := engine.draw(func(Frame) element.Element {
+		drawErr := eng.draw(func(Frame) element.Element {
 			return element.Box{
 				Style: element.BoxStyle{
 					Width:  12,
 					Height: 3,
 					Border: element.BorderOutline{},
 				},
-				OnResize: func(delta element.Size) { deltas = append(deltas, delta) },
+				Resize:   element.ResizeBoth,
+				OnResize: func(size element.Size) { sizes = append(sizes, size) },
 				OnClick:  func() { clicks++ },
 				OnSelect: func(string) { selected = "selected" },
 			}
 		})
 
-		engine.dispatch(press(5, 1), Hooks{})
-		engine.dispatch(release(5, 1), Hooks{})
+		eng.dispatch(press(5, 1), Hooks{})
+		eng.dispatch(release(5, 1), Hooks{})
 
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
@@ -167,11 +237,59 @@ func TestMouseBoxResize(t *testing.T) {
 		if clicks != 1 {
 			t.Fatalf("clicks = %d, want 1", clicks)
 		}
-		if len(deltas) != 0 {
-			t.Fatalf("deltas = %v, want none", deltas)
+		if len(sizes) != 0 {
+			t.Fatalf("sizes = %v, want none", sizes)
 		}
 		if selected != "" {
 			t.Fatalf("selection = %q, want none", selected)
+		}
+	})
+
+	t.Run("OnPress fires at press and OnClick at release", func(t *testing.T) {
+		var out strings.Builder
+		eng := selectionEngine(&out, Config{})
+		var order []string
+		drawErr := eng.draw(func(Frame) element.Element {
+			return element.Box{
+				Style:   element.BoxStyle{Width: 6, Height: 2, Background: style.Blue},
+				OnPress: func() { order = append(order, "press") },
+				OnClick: func() { order = append(order, "click") },
+			}
+		})
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+
+		eng.dispatch(press(2, 0), Hooks{})
+		if len(order) != 1 || order[0] != "press" {
+			t.Fatalf("after press order = %v, want [press]", order)
+		}
+		eng.dispatch(release(2, 0), Hooks{})
+		if len(order) != 2 || order[1] != "click" {
+			t.Fatalf("after release order = %v, want [press click]", order)
+		}
+	})
+
+	t.Run("a drag suppresses OnClick", func(t *testing.T) {
+		var out strings.Builder
+		eng := selectionEngine(&out, Config{})
+		clicks := 0
+		drawErr := eng.draw(func(Frame) element.Element {
+			return element.Box{
+				Style:   element.BoxStyle{Width: 6, Height: 2},
+				OnClick: func() { clicks++ },
+			}
+		})
+		if drawErr != nil {
+			t.Fatalf("draw() error = %v, want nil", drawErr)
+		}
+
+		eng.dispatch(press(2, 0), Hooks{})
+		eng.dispatch(motion(4, 0), Hooks{})
+		eng.dispatch(release(4, 0), Hooks{})
+
+		if clicks != 0 {
+			t.Fatalf("clicks = %d, want 0 after a drag", clicks)
 		}
 	})
 }

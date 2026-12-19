@@ -2,135 +2,99 @@ package ranch
 
 import "testing"
 
-func TestUseState(t *testing.T) {
-	t.Run("should_return_value_when_no_frame_is_open", func(t *testing.T) {
-		count := 7
-
-		got := UseState(&count)
-
-		if got != 7 {
-			t.Fatalf("UseState(&count) = %d, want 7", got)
-		}
-	})
-
-	t.Run("should_record_read_when_frame_is_open", func(t *testing.T) {
-		count := 3
-		session := beginFrame(Env{Terminal: Size{Width: 80, Height: 24}})
-
-		got := UseState(&count)
-		endFrame()
-
-		if got != 3 {
-			t.Fatalf("UseState(&count) = %d, want 3", got)
-		}
-		if session.reads != 1 {
-			t.Fatalf("session.reads = %d, want 1", session.reads)
-		}
-	})
-
-	t.Run("should_count_each_read_when_a_frame_reads_state_twice", func(t *testing.T) {
-		first := 1
-		second := 2
-		session := beginFrame(Env{})
-
-		UseState(&first)
-		UseState(&second)
-		endFrame()
-
-		if session.reads != 2 {
-			t.Fatalf("session.reads = %d, want 2", session.reads)
-		}
-	})
-
-	t.Run("should_clear_session_when_frame_ends", func(t *testing.T) {
-		session := beginFrame(Env{})
-		endFrame()
-
-		count := 5
-		UseState(&count)
-
-		if session.reads != 0 {
-			t.Fatalf("session.reads = %d, want 0 after endFrame", session.reads)
-		}
-	})
-}
-
-func TestTerminalSize(t *testing.T) {
-	t.Run("should_report_viewport_when_frame_is_open", func(t *testing.T) {
+func TestTerminalSizeHook(t *testing.T) {
+	t.Run("reports the viewport while a frame is open", func(t *testing.T) {
 		beginFrame(Env{Terminal: Size{Width: 120, Height: 40}})
-
-		got := TerminalSize()
-		endFrame()
-
-		want := Size{Width: 120, Height: 40}
-		if got != want {
-			t.Fatalf("TerminalSize() = %v, want %v", got, want)
+		defer endFrame()
+		if got := TerminalSize(); got != (Size{Width: 120, Height: 40}) {
+			t.Fatalf("TerminalSize() = %v, want {120 40}", got)
 		}
 	})
 
-	t.Run("should_report_zero_when_no_frame_is_open", func(t *testing.T) {
-		got := TerminalSize()
-
-		if got != (Size{}) {
+	t.Run("reports zero outside a frame", func(t *testing.T) {
+		if got := TerminalSize(); got != (Size{}) {
 			t.Fatalf("TerminalSize() = %v, want zero", got)
 		}
 	})
+}
 
-	t.Run("should_report_new_viewport_when_a_later_frame_is_open", func(t *testing.T) {
-		beginFrame(Env{Terminal: Size{Width: 80, Height: 24}})
+func TestElementAndParentSizeHooks(t *testing.T) {
+	beginFrame(Env{Element: Size{Width: 40, Height: 10}, Parent: Size{Width: 100, Height: 30}})
+	defer endFrame()
+	if got := ElementSize(); got != (Size{Width: 40, Height: 10}) {
+		t.Fatalf("ElementSize() = %v, want {40 10}", got)
+	}
+	if got := ParentSize(); got != (Size{Width: 100, Height: 30}) {
+		t.Fatalf("ParentSize() = %v, want {100 30}", got)
+	}
+}
+
+func TestScopeSessionInheritsFrame(t *testing.T) {
+	t.Run("child scope inherits wake and payload", func(t *testing.T) {
+		frame := beginFrame(Env{Terminal: Size{Width: 10, Height: 5}})
+		frame.wake = func() {}
+		frame.setPayload("root-payload")
+		scope := &Scope{}
+		child := beginScopeSession(scope, Env{})
+		if child.wake == nil {
+			t.Fatal("child session did not inherit the frame wake")
+		}
+		if got := child.payloadValue(); got != "root-payload" {
+			t.Fatalf("child payload = %v, want root-payload", got)
+		}
+		endScopeSession(child)
+		if currentSession() != frame {
+			t.Fatal("endScopeSession did not restore the frame session")
+		}
 		endFrame()
-		beginFrame(Env{Terminal: Size{Width: 60, Height: 20}})
+	})
 
-		got := TerminalSize()
-		endFrame()
-
-		want := Size{Width: 60, Height: 20}
-		if got != want {
-			t.Fatalf("TerminalSize() = %v, want %v after resize", got, want)
+	t.Run("scope reads are captured by takeScopeReads", func(t *testing.T) {
+		beginFrame(Env{})
+		defer endFrame()
+		scope := &Scope{}
+		child := beginScopeSession(scope, Env{})
+		store := NewStore(7)
+		_ = store.Use()
+		deps, _ := child.takeScopeReads()
+		endScopeSession(child)
+		if deps == nil || len(deps.deps) != 1 {
+			t.Fatalf("deps = %v, want one recorded dependency", deps)
+		}
+		store.Set(8)
+		if !deps.changed() {
+			t.Fatal("scope dependency did not detect the store change")
 		}
 	})
 }
 
-func TestElementSize(t *testing.T) {
-	t.Run("should_report_assigned_size_when_frame_is_open", func(t *testing.T) {
-		beginFrame(Env{Element: Size{Width: 40, Height: 10}})
-
-		got := ElementSize()
+func TestFrameSkipSemantics(t *testing.T) {
+	t.Run("no recorded reads means a frame is needed", func(t *testing.T) {
+		session := beginFrame(Env{})
 		endFrame()
-
-		want := Size{Width: 40, Height: 10}
-		if got != want {
-			t.Fatalf("ElementSize() = %v, want %v", got, want)
+		if !session.needsFrame() {
+			t.Fatal("a frame with no reads must not be skipped")
 		}
 	})
 
-	t.Run("should_report_zero_when_no_frame_is_open", func(t *testing.T) {
-		got := ElementSize()
-
-		if got != (Size{}) {
-			t.Fatalf("ElementSize() = %v, want zero", got)
-		}
-	})
-}
-
-func TestParentSize(t *testing.T) {
-	t.Run("should_report_parent_size_when_frame_is_open", func(t *testing.T) {
-		beginFrame(Env{Parent: Size{Width: 100, Height: 30}})
-
-		got := ParentSize()
+	t.Run("unchanged selector read skips", func(t *testing.T) {
+		store := NewStore(3)
+		session := beginFrame(Env{})
+		_ = Use(store, func(v *int) int { return *v })
 		endFrame()
-
-		want := Size{Width: 100, Height: 30}
-		if got != want {
-			t.Fatalf("ParentSize() = %v, want %v", got, want)
+		if session.needsFrame() {
+			t.Fatal("unchanged read must skip")
 		}
 	})
 
-	t.Run("should_report_zero_when_no_frame_is_open", func(t *testing.T) {
-		got := ParentSize()
-
-		if got != (Size{}) {
-			t.Fatalf("ParentSize() = %v, want zero", got)
+	t.Run("changed selector read needs a frame", func(t *testing.T) {
+		store := NewStore(3)
+		session := beginFrame(Env{})
+		_ = Use(store, func(v *int) int { return *v })
+		endFrame()
+		store.Set(4)
+		if !session.needsFrame() {
+			t.Fatal("changed read must need a frame")
 		}
 	})
 }

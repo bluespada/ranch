@@ -89,7 +89,7 @@ func benchTree() element.Element {
 	return element.Box{
 		Style: element.BoxStyle{
 			Flex:    element.StyleFlexCol,
-			Padding: element.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Padding: element.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:  element.BorderOutline{},
 		},
 		Children: children,
@@ -108,7 +108,7 @@ func BenchmarkBuilder500PaintReused(b *testing.B) {
 	for group := 0; group < 50; group++ {
 		builder.OpenBox(element.BoxStyle{
 			Border:  element.BorderOutline{},
-			Padding: element.StylePadding{Left: 1, Right: 1},
+			Padding: element.Padding{Left: 1, Right: 1},
 			Gap:     1,
 		})
 		for row := 0; row < 9; row++ {
@@ -126,7 +126,7 @@ func BenchmarkBuilder500PaintReused(b *testing.B) {
 		for group := 0; group < 50; group++ {
 			builder.OpenBox(element.BoxStyle{
 				Border:  element.BorderOutline{},
-				Padding: element.StylePadding{Left: 1, Right: 1},
+				Padding: element.Padding{Left: 1, Right: 1},
 				Gap:     1,
 			})
 			for row := 0; row < 9; row++ {
@@ -134,7 +134,7 @@ func BenchmarkBuilder500PaintReused(b *testing.B) {
 			}
 			builder.Close()
 		}
-		painter.ResetPainters()
+		painter.Advanced().ResetPainters()
 		root.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
 		root.Paint(painter)
 	}

@@ -38,7 +38,7 @@ func TestInlineRepeatedWidthResizeKeepsBlankCells(t *testing.T) {
 				Width:   10,
 				Height:  3,
 				Border:  element.BorderOutline{},
-				Padding: element.StylePadding{Left: 1, Right: 1},
+				Padding: element.Padding{Left: 1, Right: 1},
 			},
 			Children: []element.Element{element.Text{Child: "ab"}},
 		}

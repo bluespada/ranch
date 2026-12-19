@@ -49,7 +49,7 @@ func TestFrameInterval(t *testing.T) {
 	t.Run("should_use_default_rate_when_fps_is_not_positive", func(t *testing.T) {
 		got := frameInterval(0)
 
-		want := 33333333 * time.Nanosecond
+		want := 16666666 * time.Nanosecond
 		if got != want {
 			t.Fatalf("frameInterval(0) = %v, want %v", got, want)
 		}

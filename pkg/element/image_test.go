@@ -424,10 +424,10 @@ func TestAlignmentStyles(t *testing.T) {
 		}
 	})
 
-	t.Run("should_align_box_children_with_the_alignment_field", func(t *testing.T) {
+	t.Run("should_align_box_children_with_the_align_field", func(t *testing.T) {
 		frame := newFrameRecorder(6, 1)
 		box := element.Box{
-			Style:    element.BoxStyle{Alignment: element.AlignmentRight},
+			Style:    element.BoxStyle{Align: element.AlignEnd},
 			Children: []element.Element{element.Text{Child: "hi"}},
 		}
 		painter := element.NewPainterIn(frame, element.Rect{Width: 6, Height: 1}, element.Env{Terminal: element.Size{Width: 6, Height: 1}})

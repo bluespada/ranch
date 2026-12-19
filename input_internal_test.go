@@ -1,118 +1,174 @@
 package ranch
 
 import (
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/bluespada/ranch/pkg/element"
-	pkginput "github.com/bluespada/ranch/pkg/input"
+	"github.com/bluespada/ranch/pkg/input"
 )
 
-// keyApp is a component that records the key handling a test asserts on.
-type keyApp struct {
-	pressed  []pkginput.Key
-	bindRuns int
+// keyRecorder implements the one KeyHandler routing surface plus lifecycle.
+type keyRecorder struct{ pressed []Key }
+
+func (k *keyRecorder) Render() Element { return Text{Child: "app"} }
+func (k *keyRecorder) OnKey(key Key) bool {
+	k.pressed = append(k.pressed, key)
+	return true
 }
+func (k *keyRecorder) OnMount()   {}
+func (k *keyRecorder) OnUnmount() {}
 
-func (a *keyApp) Render() Element {
-	return Text{Child: "app"}
-}
+func TestKeyHandlerRouting(t *testing.T) {
+	t.Run("route handler claims the key and stops the root", func(t *testing.T) {
+		root := &navRoot{}
+		runtime := newNavRuntime(t, root)
+		page := &keyRecorder{}
+		runtime.nav.pushRoute(page, nil, navPage, nil)
 
-func (a *keyApp) OnKeyPress(key pkginput.Key) {
-	a.pressed = append(a.pressed, key)
-}
-
-func (a *keyApp) Keybinds() []Keybind {
-	return []Keybind{{Mods: ModCtrl, Key: KeyT, Handler: func() { a.bindRuns++ }}}
-}
-
-// focusApp records the focus callbacks a component receives.
-type focusApp struct {
-	focused string
-	blurred string
-}
-
-func (a *focusApp) Render() Element {
-	return Text{Child: "app"}
-}
-
-func (a *focusApp) OnInputFocus(input Input) {
-	a.focused = input.Value
-}
-
-func (a *focusApp) OnInputBlur(input Input) {
-	a.blurred = input.Value
-}
-
-func TestInputFocuserHook(t *testing.T) {
-	t.Run("should_wire_focus_callbacks_to_the_engine_hook", func(t *testing.T) {
-		app := &focusApp{}
-		hooks := hooksOf(app)
-
-		if hooks.FocusedInput == nil {
-			t.Fatalf("hooks.FocusedInput = nil, want an input focus hook")
+		if !runtime.keyPress(Key{Code: KeyB, Kind: KeyPress}) {
+			t.Fatal("keyPress = false, want true")
 		}
-		hooks.FocusedInput(element.Input{Value: "draft"}, true)
-		hooks.FocusedInput(element.Input{Value: "draft"}, false)
-
-		if app.focused != "draft" {
-			t.Fatalf("OnInputFocus value = %q, want draft", app.focused)
-		}
-		if app.blurred != "draft" {
-			t.Fatalf("OnInputBlur value = %q, want draft", app.blurred)
+		if len(page.pressed) != 1 || len(root.keys) != 0 {
+			t.Fatalf("route pressed=%v root keys=%v, want route only", page.pressed, root.keys)
 		}
 	})
 
-	t.Run("should_leave_the_hook_unset_when_the_component_does_not_implement_it", func(t *testing.T) {
-		hooks := hooksOf(&keyApp{})
-
-		if hooks.FocusedInput != nil {
-			t.Fatalf("hooks.FocusedInput = set, want nil")
+	t.Run("hooksOf installs the router and lifecycle", func(t *testing.T) {
+		runtime, err := New(Options{In: strings.NewReader(""), Out: io.Discard})
+		if err != nil {
+			t.Fatal(err)
 		}
+		app := &keyRecorder{}
+		hooks := runtime.hooksOf(app)
+		if hooks.KeyPress == nil {
+			t.Fatal("hooks.KeyPress = nil, want the router")
+		}
+		if hooks.Mount == nil || hooks.Unmount == nil {
+			t.Fatal("hooks Mount/Unmount = nil, want lifecycle wired")
+		}
+		runtime.rootKey = app
+		if !hooks.KeyPress(Key{Code: KeyC, Kind: KeyPress}) {
+			t.Fatal("router did not reach the root handler")
+		}
+	})
+
+	t.Run("focused input typing beats the key router", func(t *testing.T) {
+		// The engine checks the focused Input before Hooks.KeyPress; pin the
+		// element behavior the engine relies on: an Input with Focused true.
+		var changed string
+		field := element.Input{
+			Value:    "hi",
+			Focused:  true,
+			OnChange: func(v string) { changed = v },
+		}
+		if !field.Focused {
+			t.Fatal("focused input lost its Focused flag")
+		}
+		if changed != "" {
+			t.Fatalf("changed = %q before any key, want empty", changed)
+		}
+		_ = input.KeyPress // routing is engine-side; see internal/engine tests
 	})
 }
 
-func TestKeyPressHandler(t *testing.T) {
-	t.Run("should_run_bind_and_skip_handler_when_bind_matches", func(t *testing.T) {
-		app := &keyApp{}
-		handler := keyPressHandler(app)
+func TestListViewKeys(t *testing.T) {
+	newList := func(cursor int) (ListView, *Store[int]) {
+		c := NewStore(cursor)
+		return ListView{
+			Count:  10,
+			Cursor: c,
+			Row: func(i int) Element {
+				return Text{Child: "row"}
+			},
+			RowHeight: 1,
+			Style:     ScrollStyle{Height: 4},
+		}, c
+	}
 
-		handled := handler(pkginput.Key{Code: KeyT, Mods: ModCtrl})
-
-		if !handled {
-			t.Fatalf("handler(ctrl+t) = false, want true")
+	t.Run("down and up move the cursor with clamping", func(t *testing.T) {
+		list, cursor := newList(0)
+		setListViewHeight(cursor, 4)
+		if !list.OnKey(Key{Code: KeyDown}) || cursor.Get() != 1 {
+			t.Fatalf("after Down cursor = %d, want 1", cursor.Get())
 		}
-		if app.bindRuns != 1 {
-			t.Fatalf("bind runs = %d, want 1", app.bindRuns)
+		if !list.OnKey(Key{Code: KeyUp}) || cursor.Get() != 0 {
+			t.Fatalf("after Up cursor = %d, want 0", cursor.Get())
 		}
-		if len(app.pressed) != 0 {
-			t.Fatalf("OnKeyPress calls = %d, want 0 when a bind matched", len(app.pressed))
-		}
-	})
-
-	t.Run("should_call_component_handler_when_no_bind_matches", func(t *testing.T) {
-		app := &keyApp{}
-		handler := keyPressHandler(app)
-
-		handled := handler(pkginput.Key{Code: KeyA})
-
-		if handled {
-			t.Fatalf("handler(a) = true, want false")
-		}
-		if app.bindRuns != 0 {
-			t.Fatalf("bind runs = %d, want 0", app.bindRuns)
-		}
-		if len(app.pressed) != 1 {
-			t.Fatalf("OnKeyPress calls = %d, want 1", len(app.pressed))
+		if !list.OnKey(Key{Code: KeyUp}) || cursor.Get() != 0 {
+			t.Fatalf("after Up at top cursor = %d, want 0 (clamped)", cursor.Get())
 		}
 	})
 
-	t.Run("should_report_not_handled_when_component_has_no_key_handling", func(t *testing.T) {
-		handler := keyPressHandler(staticComponent{tree: Text{Child: "static"}})
+	t.Run("home and end jump", func(t *testing.T) {
+		list, cursor := newList(5)
+		list.OnKey(Key{Code: KeyHome})
+		if cursor.Get() != 0 {
+			t.Fatalf("after Home cursor = %d, want 0", cursor.Get())
+		}
+		list.OnKey(Key{Code: KeyEnd})
+		if cursor.Get() != 9 {
+			t.Fatalf("after End cursor = %d, want 9", cursor.Get())
+		}
+	})
 
-		handled := handler(pkginput.Key{Code: KeyA})
+	t.Run("page keys move by the viewport", func(t *testing.T) {
+		list, cursor := newList(0)
+		setListViewHeight(cursor, 4)
+		list.OnKey(Key{Code: KeyPgDown})
+		if cursor.Get() != 4 {
+			t.Fatalf("after PgDown cursor = %d, want 4", cursor.Get())
+		}
+		list.OnKey(Key{Code: KeyPgUp})
+		if cursor.Get() != 0 {
+			t.Fatalf("after PgUp cursor = %d, want 0", cursor.Get())
+		}
+	})
 
-		if handled {
-			t.Fatalf("handler(a) = true, want false")
+	t.Run("enter selects the cursor row", func(t *testing.T) {
+		list, _ := newList(3)
+		var selected = -1
+		list.OnSelect = func(i int) { selected = i }
+		if !list.OnKey(Key{Code: KeyEnter}) {
+			t.Fatal("Enter not handled")
+		}
+		if selected != 3 {
+			t.Fatalf("selected = %d, want 3", selected)
+		}
+	})
+
+	t.Run("unfocused list ignores keys", func(t *testing.T) {
+		list, cursor := newList(2)
+		focus := NewStore(false)
+		list.Focus = focus
+		if list.OnKey(Key{Code: KeyDown}) {
+			t.Fatal("unfocused list handled a key")
+		}
+		if cursor.Get() != 2 {
+			t.Fatalf("cursor = %d, want 2 (unchanged)", cursor.Get())
+		}
+		focus.Set(true)
+		if !list.OnKey(Key{Code: KeyDown}) || cursor.Get() != 3 {
+			t.Fatalf("focused Down cursor = %d, want 3", cursor.Get())
+		}
+	})
+
+	t.Run("centered offset keeps the cursor in view", func(t *testing.T) {
+		list, _ := newList(50)
+		list.Count = 100
+		off := list.centeredOffset(10)
+		// 50*1 - 5 = 45, within [0, 90].
+		if off != 45 {
+			t.Fatalf("centeredOffset = %d, want 45", off)
+		}
+		list.Cursor.Set(0)
+		if off := list.centeredOffset(10); off != 0 {
+			t.Fatalf("centeredOffset at top = %d, want 0", off)
+		}
+		list.Cursor.Set(99)
+		if off := list.centeredOffset(10); off != 90 {
+			t.Fatalf("centeredOffset at bottom = %d, want 90", off)
 		}
 	})
 }

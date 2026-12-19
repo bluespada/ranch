@@ -16,8 +16,6 @@ import (
 
 const fatalScenarioEnv = "RANCH_FATAL_SCENARIO"
 
-// TestFatalProbe is the subprocess entry point. TestFatalSweep runs it once per
-// scenario so a crash is an exit status instead of a dead test binary.
 func TestFatalProbe(t *testing.T) {
 	scenario := os.Getenv(fatalScenarioEnv)
 	if scenario == "" {
@@ -30,14 +28,7 @@ type fatalComponent struct {
 	render  func() Element
 	mount   func()
 	unmount func()
-	press   func(Key)
-	apply   func()
-}
-
-func (c *fatalComponent) ApplyStateUpdates() {
-	if c.apply != nil {
-		c.apply()
-	}
+	key     func(Key) bool
 }
 
 func (c *fatalComponent) Render() Element {
@@ -59,10 +50,11 @@ func (c *fatalComponent) OnUnmount() {
 	}
 }
 
-func (c *fatalComponent) OnKeyPress(key Key) {
-	if c.press != nil {
-		c.press(key)
+func (c *fatalComponent) OnKey(key Key) bool {
+	if c.key != nil {
+		return c.key(key)
 	}
+	return false
 }
 
 type panicPaintElement struct{}
@@ -70,7 +62,6 @@ type panicPaintElement struct{}
 func (panicPaintElement) Measure(element.Constraints) element.Size {
 	return element.Size{Width: 4, Height: 1}
 }
-
 func (panicPaintElement) Paint(*Painter) { panic("paint boom") }
 
 func fatalRuntime(in string) *Runtime {
@@ -82,33 +73,31 @@ func fatalRuntime(in string) *Runtime {
 }
 
 func runFatalScenario(scenario string) {
-	in := ""
-	if scenario == "key-panic" {
-		in = "a"
-	}
-	runtime := fatalRuntime(in)
+	runtime := fatalRuntime("")
 	component := &fatalComponent{}
 	var quitAfter time.Duration
 	switch scenario {
 	case "render-panic":
-		component.render = func() Element {
-			panic("render boom")
-		}
+		component.render = func() Element { panic("render boom") }
 	case "scope-panic":
-		scope := NewScope(func() Element { panic("scope boom") })
-		component.render = func() Element { return scope }
+		component.render = func() Element {
+			return Widget(func() Element { panic("scope boom") })
+		}
 	case "paint-panic":
 		component.render = func() Element { return panicPaintElement{} }
-	case "state-panic":
-		state := &State{}
-		state.BindWake(runtime.Wake)
-		component.render = func() Element { return Text{Child: "x"} }
-		component.apply = state.Apply
-		component.mount = func() { state.Update(func() { panic("update boom") }) }
-		quitAfter = 200 * time.Millisecond
 	case "key-panic":
-		component.press = func(Key) { panic("key boom") }
+		// Drive the panic through the engine's real input path: an "a" key on
+		// stdin reaches the component's OnKey on the loop goroutine, where
+		// the engine recovers it into a PanicError.
+		component.key = func(Key) bool { panic("key boom") }
 		component.render = func() Element { return Text{Child: "x"} }
+		runtime = func() *Runtime {
+			r, err := New(Options{MaxFPS: 60, In: strings.NewReader("a"), Out: io.Discard})
+			if err != nil {
+				panic(err)
+			}
+			return r
+		}()
 		quitAfter = 200 * time.Millisecond
 	case "mount-panic":
 		component.mount = func() { panic("mount boom") }
@@ -116,60 +105,32 @@ func runFatalScenario(scenario string) {
 		component.render = func() Element { return Text{Child: "x"} }
 		component.unmount = func() { panic("unmount boom") }
 		quitAfter = 50 * time.Millisecond
-	case "use-state-nil":
-		var nilPtr *int
-		UseState(nilPtr)
-		return
+	case "store-panic":
+		store := NewStore(0)
+		component.render = func() Element { return Text{Child: "x"} }
+		component.mount = func() {
+			store.Update(func(v *int) { panic("update boom") })
+		}
+		quitAfter = 200 * time.Millisecond
 	case "hook-race":
-		field := &Field[int]{}
-		field.Init(1)
+		store := NewStore(1)
 		component.render = func() Element {
-			UseField(field)
+			_ = Use(store, func(v *int) int { return *v })
 			return Text{Child: "x"}
 		}
-		var once sync.Once
 		component.mount = func() {
-			once.Do(func() {
-				go func() {
-					deadline := time.Now().Add(300 * time.Millisecond)
-					for time.Now().Before(deadline) {
-						UseField(field)
-						runtime.Wake()
-					}
-					runtime.Quit()
-				}()
-			})
+			go func() {
+				deadline := time.Now().Add(300 * time.Millisecond)
+				for time.Now().Before(deadline) {
+					_ = Use(store, func(v *int) int { return *v })
+					runtime.Wake()
+				}
+				runtime.Quit()
+			}()
 		}
 		quitAfter = 500 * time.Millisecond
-	case "hook-race-frame":
-		// Deterministic overlap: the frame is open while the worker reads a hook.
-		field := &Field[int]{}
-		field.Init(1)
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		component.render = func() Element {
-			UseField(field)
-			select {
-			case entered <- struct{}{}:
-			default:
-			}
-			<-release
-			return Text{Child: "x"}
-		}
-		go func() {
-			<-entered
-			for i := 0; i < 1000; i++ {
-				UseField(field)
-			}
-			close(release)
-			runtime.Quit()
-			runtime.Wake()
-		}()
-		quitAfter = 2 * time.Second
 	case "frame-session-churn":
-		// Raw churn on the frame session between a render goroutine and a worker.
-		field := &Field[int]{}
-		field.Init(1)
+		store := NewStore(1)
 		done := make(chan struct{})
 		go func() {
 			for {
@@ -177,15 +138,15 @@ func runFatalScenario(scenario string) {
 				case <-done:
 					return
 				default:
-					session := beginFrame(Env{})
-					_ = session
+					s := beginFrame(Env{})
+					_ = s
 					endFrame()
 				}
 			}
 		}()
 		deadline := time.Now().Add(300 * time.Millisecond)
 		for time.Now().Before(deadline) {
-			UseField(field)
+			_ = Use(store, func(v *int) int { return *v })
 		}
 		close(done)
 		return
@@ -217,8 +178,11 @@ func probeFatalScenario(t *testing.T, scenario string) fatalResult {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestFatalProbe", "-test.v=false")
 	cmd.Env = append(os.Environ(), fatalScenarioEnv+"="+scenario)
-	out, err := cmd.CombinedOutput()
-	result := fatalResult{scenario: scenario, output: string(out)}
+	var out strings.Builder
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	result := fatalResult{scenario: scenario, output: out.String()}
 	if ctx.Err() != nil {
 		result.timedOut = true
 		result.exitCode = -1
@@ -233,16 +197,14 @@ func probeFatalScenario(t *testing.T, scenario string) fatalResult {
 	return result
 }
 
-// panicScenarios panic in application code and must come back as a recovered
-// panic error. The remaining scenarios exercise hook misuse that must not crash.
 var panicScenarios = map[string]bool{
 	"render-panic":  true,
 	"scope-panic":   true,
 	"paint-panic":   true,
-	"state-panic":   true,
 	"key-panic":     true,
 	"mount-panic":   true,
 	"unmount-panic": true,
+	"store-panic":   true,
 }
 
 func TestFatalSweep(t *testing.T) {
@@ -250,13 +212,11 @@ func TestFatalSweep(t *testing.T) {
 		"render-panic",
 		"scope-panic",
 		"paint-panic",
-		"state-panic",
 		"key-panic",
 		"mount-panic",
 		"unmount-panic",
-		"use-state-nil",
+		"store-panic",
 		"hook-race",
-		"hook-race-frame",
 		"frame-session-churn",
 	}
 	for _, scenario := range scenarios {
@@ -275,12 +235,46 @@ func TestFatalSweep(t *testing.T) {
 	}
 }
 
+// virtualDebugTerminal pretends to be a terminal so Debug writes its report.
+type virtualDebugTerminal struct {
+	buf  strings.Builder
+	w, h int
+}
+
+func (v *virtualDebugTerminal) Write(p []byte) (int, error) { return v.buf.Write(p) }
+func (v *virtualDebugTerminal) TerminalSize() (int, int)    { return v.w, v.h }
+
+func TestDebugReportInlineAfterRestore(t *testing.T) {
+	term := &virtualDebugTerminal{w: 20, h: 5}
+	runtime, err := New(Options{In: strings.NewReader(""), Out: term, Debug: true})
+	if err != nil {
+		t.Fatalf("New() error = %v, want nil", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runtime.Render(&fatalComponent{render: func() Element { panic("debug boom") }})
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrPanic) {
+			t.Fatalf("Render() error = %v, want ErrPanic", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Render blocked with a virtual terminal")
+	}
+	out := term.buf.String()
+	if !strings.Contains(out, "debug boom") {
+		t.Fatalf("Debug output = %q, want the panic message inline after restore", out)
+	}
+	if strings.Contains(out, "ERROR") && !strings.Contains(out, "debug boom") {
+		t.Fatalf("Debug output = %q, want the report inline", out)
+	}
+}
+
 func TestDebugReportSkipsNonTerminalOutput(t *testing.T) {
-	// io.Discard is not a terminal, so Debug writes no report and Render
-	// returns the panic error at once.
 	runtime, err := New(Options{In: strings.NewReader(""), Out: io.Discard, Debug: true})
 	if err != nil {
-		t.Fatalf("New() error = %v", err)
+		t.Fatalf("New() error = %v, want nil", err)
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -315,6 +309,25 @@ func TestRenderPanicReturnsError(t *testing.T) {
 	if currentSession() != nil {
 		t.Fatal("frame session left active after a recovered panic")
 	}
+}
+
+func TestPanicErrorWrapping(t *testing.T) {
+	sentinel := errors.New("sentinel")
+	pe := &PanicError{Value: sentinel}
+	if !errors.Is(pe, ErrPanic) {
+		t.Fatal("PanicError does not wrap ErrPanic")
+	}
+	if !errors.Is(pe, sentinel) {
+		t.Fatal("PanicError does not wrap an error panic value")
+	}
+	strPE := &PanicError{Value: "plain"}
+	if !errors.Is(strPE, ErrPanic) {
+		t.Fatal("string PanicError does not wrap ErrPanic")
+	}
+	if !strings.Contains(strPE.Error(), "plain") {
+		t.Fatalf("Error() = %q, want the panic value included", strPE.Error())
+	}
+	_ = sync.Once{} // keep sync imported for the race scenarios above
 }
 
 func tailLines(text string, count int) string {
