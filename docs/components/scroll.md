@@ -1,85 +1,122 @@
-# ScrollView
+# ScrollView and ListView
 
-`ranch.ScrollView` shows one clipped window of a child. Wheel events, scrollbar clicks and drags, clamping, and auto-hide are handled by the engine.
+`ranch.ScrollView` shows one window of a child tree. `ranch.ListView` builds rows on demand and shows the same window. The engine owns the wheel, scrollbar clicks, scrollbar drags, offset clamping, and the auto-hide timer for both. An application stores the offset only when it wants to read, reset, or share it.
+
+## ScrollView
 
 ```go
-offset := ranch.NewStore(0)
-
 ranch.ScrollView{
-	Style: ranch.ScrollStyle{
-		Height:    10,
-		ScrollBar: ranch.ScrollBarThin,
-	},
+	Style:  ranch.ScrollStyle{Height: 10, ScrollBar: ranch.ScrollBarThin},
+	Offset: app.Offset,
 	Child:  content,
-	Offset: offset,
 }
 ```
 
-## Fields
+### Fields
 
-- `Style ranch.ScrollStyle` sets size, axis, physics, and scrollbar behavior.
-- `Child ranch.Element` is the one content element, clipped to the viewport. When it implements `ranch.Virtual`, only items near the viewport are measured and painted.
-- `Offset *ranch.Store[int]` is optional. A nil store leaves the offset engine-owned and retained by painted node path across re-renders. A store lets callbacks read and reset the position. The engine writes clamped values through it.
-
-`ranch.ScrollView` implements `ranch.Scrollable`, so the wheel routes to the deepest scroll view under the pointer before the alternate-screen fallback.
+- `Style ranch.ScrollStyle` sets size, axis, scrollbar, physics, and auto-hide.
+- `Offset *ranch.Store[int]` is the scroll position in cells. Positive values scroll down or right. A nil store leaves the offset engine-owned, retained by painted node path across frames.
+- `Child ranch.Element` is the content, clipped to the viewport. A child implementing `ranch.Virtual` is virtualized automatically.
 
 ## ScrollStyle
 
-- `Width` and `Height` fix the viewport size. Zero takes the parent size, or the child size when the parent does not limit it.
-- `ShrinkWrap` takes the child height instead of filling the parent height, up to the height the parent allows.
-- `Axis` is `ranch.AxisVertical` (zero) or `ranch.AxisHorizontal`.
-- `Physics` is `ranch.ScrollClamping` (zero), `ranch.ScrollBounce`, or `ranch.ScrollNever`. Clamping stops at the content ends, bounce allows up to one viewport of overshoot, and never pins the offset to zero.
-- `ScrollBar` is `ranch.ScrollBarNone` (zero), `ScrollBarThin`, `ScrollBarBox`, or `ScrollBarRail`. The bar appears when content exceeds the viewport. `ScrollBarColor` colors the thumb and `ScrollBarTrackColor` colors the track; defaults reverse the thumb and dim the track.
-- `ScrollBarCustom{Paint, Width}` draws a custom bar in the view's painter coordinates. Its `Paint(p, rect, metrics)` receives `ranch.ScrollBarMetrics` with `ViewportHeight`, `ContentHeight`, `Offset`, and `MaxOffset`. It takes over from `ScrollBar` when `Paint` is set.
-- `HideAfter` hides the bar after a duration without wheel, click, or drag activity. The engine owns the timer. Zero keeps the bar visible.
+- `Width int` fixes the viewport width. Zero takes the parent width, or the child width when the parent does not limit it.
+- `Height int` fixes the viewport height. Zero fills the height the parent allows, or the child height when the parent does not limit it.
+- `ShrinkWrap bool` takes the child height up to the height the parent allows instead of filling it.
+- `Axis ranch.ScrollAxis` selects the axis. `AxisVertical` is the zero value. `AxisHorizontal` scrolls along the width extent with the same input handling, offset, and scrollbar.
+- `Physics ranch.ScrollPhysics` selects how an out-of-range offset is treated:
+  - `ScrollClamping` (zero) clamps the offset to the content.
+  - `ScrollBounce` lets the offset pass either end by up to one viewport.
+  - `ScrollNever` pins the offset to zero and draws from the start.
+- `ScrollBar ranch.ScrollBarStyle` draws a scrollbar on the trailing edge when the content exceeds the viewport, and narrows the content while the bar shows. Values are `ScrollBarNone` (zero), `ScrollBarThin`, `ScrollBarBox`, and `ScrollBarRail`.
+- `ScrollBarColor` colors the thumb, and `ScrollBarTrackColor` colors the track. The defaults reverse and dim.
+- `ScrollBarCustom` draws the bar with a callback and wins over `ScrollBar` when `Paint` is set. `Width` reserves columns (zero uses one). `Paint(p *ranch.Painter, rect ranch.Rect, metrics ranch.ScrollBarMetrics)` draws inside `rect` in the view's coordinates. `metrics` carries `ViewportHeight`, `ContentHeight`, `Offset`, and `MaxOffset`.
+- `HideAfter time.Duration` hides the bar after this long without wheel, click, or drag activity. Zero keeps the bar visible. The engine owns the timer, so the application starts no timer and reserves no state.
+
+The scrollbar styles are:
+
+- `ScrollBarNone` draws nothing.
+- `ScrollBarThin` draws a `│` track with a `┃` proportional thumb.
+- `ScrollBarBox` draws a `░` track with a `█` proportional thumb.
+- `ScrollBarRail` draws a two-column tick rail with an up chevron, one tick per page, and a down chevron. The active page is highlighted, and a chevron dims when there is no page past it.
+
+`ScrollBarCustom` is a field of `ScrollStyle`, not a `ScrollBarStyle` value. When `ScrollBarCustom.Paint` is set, it draws the bar instead of `ScrollBar`.
+
+```go
+ranch.ScrollView{
+	Style: ranch.ScrollStyle{
+		Height:      12,
+		ScrollBar:   ranch.ScrollBarThin,
+		ScrollBarColor: ranch.ColorHex("#7AA2F7"),
+		HideAfter:   800 * time.Millisecond,
+	},
+	Child: content,
+}
+```
+
+## Scrolling behavior
+
+The engine routes a wheel event to the deepest scrollable element under the pointer. It moves that element by the wheel row count and consumes the event. When no scrollable element is under the pointer, the wheel scrolls the alternate-screen viewport.
+
+A click or drag on a scrollbar moves the offset along the track. For a proportional bar the click maps to the matching position in the content. For `ScrollBarRail` a tick reports its page, the up chevron the previous page, and the down chevron the next page. A drag on the bar does not start a text selection.
+
+The offset is clamped to the content extent. A stored offset that is out of range is written back clamped on the next paint. The engine writes the store only when the clamped value differs from the stored one, so a store read with `ranch.Use` does not redraw in a loop.
 
 ## Virtual content
 
-A child implementing `ranch.Virtual` supplies `ItemCount()`, `Item(i)`, and `ItemExtent(i)`. `ScrollView` uses those methods to build only visible items and keeps their nodes in the painted tree for clicks and bar drags. A regular child is measured at full extent.
-
-## List view
-
-`ranch.ListView` is a virtual list with optional cursor keys:
+A `ScrollView` child that implements `ranch.Virtual` is virtualized without a flag:
 
 ```go
-offset := ranch.NewStore(0)
-cursor := ranch.NewStore(0)
+type Virtual interface {
+	ItemCount() int
+	Item(i int) Element
+	ItemExtent(i int) int
+}
+```
 
+The engine computes the full extent from `ItemExtent`. An item whose `ItemExtent` is zero is built and measured to find its height, so a `Virtual` with many items should report a positive extent for most of them. During paint only the items intersecting the visible window call `Item` and paint. `ListView` implements `Virtual` for its rows, and `Table` uses it internally for data rows. A child that does not implement `Virtual` is measured and painted at full extent.
+
+## ListView
+
+`ranch.ListView` builds rows on demand and scrolls them in a viewport.
+
+```go
 ranch.ListView{
 	Style:     ranch.ScrollStyle{Height: 12, ScrollBar: ranch.ScrollBarThin},
-	Count:     len(items),
-	Row:       func(i int) ranch.Element { return ranch.Label(items[i].Name, ranch.TextStyle{}) },
+	Count:     len(rows),
+	Row:       func(i int) ranch.Element { return rowView(rows[i]) },
 	RowHeight: 1,
-	Offset:    offset,
-	Cursor:    cursor,
-	OnSelect:  func(i int) { open(items[i]) },
+	Offset:    app.Offset,
+	Cursor:    app.Cursor,
+	Focus:     app.ListFocused,
+	CenterCursor: true,
+	OnSelect: func(i int) { app.open(rows[i]) },
 }
 ```
 
-- `Count` is the number of rows and `Row(i)` builds one on demand. `RowHeight` is a fixed extent in cells; zero measures rows lazily.
-- `Offset` and `Cursor` are optional stores. A nil cursor disables keys; a nil offset leaves scrolling engine-owned.
-- `Focus` is an optional `*ranch.Store[bool]`. With it set, cursor keys act only while it is true. With it nil, the list handles keys when it is the topmost painted key handler.
-- `CenterCursor` keeps the cursor row centered in the viewport.
-- `OnSelect(i)` runs when Enter confirms the cursor row.
+### Fields
 
-Cursor keys are Up, Down, PageUp, PageDown, Home, and End. The cursor and offset are clamped to `Count`. `ListView` implements the virtual protocol itself, so it stays cheap for long lists.
+- `Style ranch.ScrollStyle` sets size, axis, scrollbar, physics, and auto-hide.
+- `Count int` is the number of rows.
+- `Row func(i int) ranch.Element` builds one row. It runs for rows near the visible window, and for every row when the extent must be measured.
+- `RowHeight int` is a fixed row extent in cells. Zero builds and measures each row to compute the scroll extent, so set `RowHeight` for a long list.
+- `Offset *ranch.Store[int]` is the optional scroll offset. A nil store leaves the offset engine-owned.
+- `Cursor *ranch.Store[int]` is the optional selected row index. The list clamps it to `[0, Count-1]` and sets it to zero when `Count` is zero.
+- `Focus *ranch.Store[bool]` restricts key handling to frames when it is true. With `Focus` nil, keys act when a non-nil `Cursor` exists and no element painted above the list handles the key.
+- `CenterCursor bool` keeps the cursor row centered in the viewport. It writes the offset only when the centered offset differs from the current one.
+- `OnSelect func(i int)` runs when `Enter` confirms the cursor row.
 
-## Split
+### Keys
 
-`ranch.Split` places two panes with a draggable divider:
+With a cursor, the list handles these keys as an element key handler:
 
-```go
-ranch.Split{
-	Axis:   ranch.SplitHorizontal,
-	First:  left,
-	Second: right,
-	Size:   30,
-	Min:    10,
-	Max:    60,
-	OnResize: func(size int) {
-		store.Update(func(s *State) { s.PaneWidth = size })
-	},
-}
-```
+- `Up` and `Down` move the cursor by one row.
+- `PageUp` and `PageDown` move by one viewport of rows, from the painted height or `Style.Height`.
+- `Home` and `End` jump to the first and last row.
+- `Enter` calls `OnSelect` with the cursor row.
 
-`Axis` is `ranch.SplitHorizontal` (zero, panes left and right) or `ranch.SplitVertical` (top and bottom). `Size` is the first pane's main-axis extent before clamping; `Min` and `Max` bound it, with zero unbounded. `OnResize` receives the resolved size of the first pane after a divider drag. The application owns the size and passes it back through `Size` on the next frame. The divider is a one-cell `ranch.Divider` with glyph `│` or `─`; the first pane's edge uses `ranch.ResizeHoriz` or `ranch.ResizeVert` for hit testing.
+When a list has `Focus` set, `OnKey` returns false while `Focus` is false, so the key falls through to the next handler. Without `Focus`, the list handles the key when the element key walk reaches it, after elements painted later have declined it.
+
+## Building rows by hand
+
+For content that does not fit `ListView`, wrap it in a `Virtual` value and give it to a `ScrollView`. `ScrollView` takes the extent from `ItemExtent`, builds and measures only the items with zero extent, and paints only the items intersecting the visible window. See [Custom elements](../custom-elements.md#virtual-scrolling).

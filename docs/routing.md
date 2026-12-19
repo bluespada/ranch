@@ -1,89 +1,122 @@
 # Routing
 
-Every running runtime has a route stack. The tree returned by the root component's `Render` is the base page shown when no page is pushed. Three package functions drive the stack:
+ranch keeps a route stack on every running `Runtime`. The tree returned by the root component is the base page the stack paints over. Three functions drive the stack:
 
-- `ranch.Push(page, payload)` opens an opaque page above the base.
-- `ranch.Pop(result)` closes the top route and returns `result` to its opener.
-- `ranch.ShowModal(ranch.Modal{Content, Payload, OnClose})` opens a modal layer above the current page.
+- `ranch.Push(page Component, payload any)` opens a page route.
+- `ranch.ShowModal(ranch.Modal{...})` opens a modal layer above the current page.
+- `ranch.Pop(result any)` closes the top route and passes `result` back to it.
 
-All three are non-blocking and safe to call from callbacks or worker goroutines. They act on the runtime whose loop is running and do nothing when no loop is active. A `page` or modal `Content` must be a `ranch.Component`.
+All three are non-blocking and safe from any goroutine, so they can be called from a key handler, a click callback, or a worker. When no loop is running they do nothing. Route content is a `Component`.
 
 ## Pages
 
-`Push` hides the tree below the new page until the page is closed. Each pushed component is mounted on entry, rendered every frame while it stays on the stack, and unmounted when it leaves. Pushing the same component type again creates a second instance with its own stores.
+`Push` opens an opaque page. The page underneath is hidden until this page closes.
 
 ```go
 type Details struct {
-	Value *ranch.Store[int]
-}
-
-func NewDetails() *Details {
-	return &Details{Value: ranch.NewStore(0)}
+	title  string
+	store  *ranch.Store[DetailsState]
 }
 
 func (d *Details) Render() ranch.Element {
-	n := d.Value.Use()
+	count := ranch.Use(d.store, func(s *DetailsState) int { return s.Count })
 	return ranch.Column(
-		ranch.Label(fmt.Sprintf("value: %d", n), ranch.TextStyle{}),
-		ranch.Button("done", func() { ranch.Pop(n) }),
+		ranch.Label(d.title, ranch.TextStyle{Bold: true}),
+		ranch.Label(fmt.Sprintf("count: %d", count), ranch.TextStyle{}),
 	)
+}
+
+func (app *App) openDetails() {
+	ranch.Push(&Details{title: "details", store: ranch.NewStore(DetailsState{})}, nil)
 }
 ```
 
-`Pop(result)` passes its argument to the closed page's result hook. A page component can implement:
+Each `Component` route keeps its own state and lifecycle while it stays on the stack. When a route enters the stack the runtime calls its `OnMount`, and when it leaves it calls `OnUnmount`. Pushing another page above it keeps the route mounted and hides it.
+
+`Push` takes a `Component` and a payload and has no close callback. `Pop` closes the top route. A page component that implements `OnResult(result any)` receives the result on the render goroutine:
 
 ```go
 func (d *Details) OnResult(result any) {
-	if n, ok := result.(int); ok {
-		d.Value.Set(n)
-	}
+	// Runs on the render goroutine after the route is popped.
 }
 ```
 
-`OnResult` runs on the render goroutine when the page closes. `Pop` with no route open does nothing, and the base application tree is not a route.
+```go
+ranch.Pop("selected item")
+```
+
+`Pop` does nothing when the stack is empty. The base page is not a route, so it cannot be popped.
 
 ## Modals
 
-`ShowModal` centers one component over the page behind it and blocks pointer input, selection, scrolling, resize drags, and key routing from reaching that page. Controls inside the modal keep working. Multiple modals stack, and the topmost one receives input first.
+`ShowModal` opens a modal layer above the current page. The modal is centered over the page behind it, and the page remains visible around it.
 
 ```go
-ranch.ShowModal(ranch.Modal{
-	Content: NewConfirm(),
-	Payload: "delete this row?",
-	OnClose: func(result any) {
-		if yes, ok := result.(bool); ok && yes {
-			app.Delete()
-		}
-	},
-})
+type Confirm struct {
+	message string
+}
+
+func (c *Confirm) Render() ranch.Element {
+	return ranch.Box{
+		Style: ranch.BoxStyle{
+			Padding: ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Border:  ranch.BorderOutline{},
+		},
+		Children: []ranch.Element{
+			ranch.Label(c.message, ranch.TextStyle{}),
+			ranch.Button("yes", func() { ranch.Pop(true) }),
+			ranch.Button("no", func() { ranch.Pop(false) }),
+		},
+	}
+}
+
+func (app *App) confirmDelete(row int) {
+	ranch.ShowModal(ranch.Modal{
+		Content: &Confirm{message: "delete this row?"},
+		OnClose: func(result any) {
+			if ok, _ := result.(bool); ok {
+				app.deleteRow(row)
+			}
+		},
+	})
+}
 ```
 
-Close the modal with `ranch.Pop(result)`. Both the modal's `OnClose` and the content component's `OnResult` receive the result. A page's `OnResult` receives the result only from the modal or page directly above it.
+A modal layer blocks pointer input, text selection, wheel scrolling, resize drags, element key handlers, and input focus from reaching the page behind it. Key routing offers the key to the modal's component before any component below it.
 
-## Payload
+`Modal` has three fields:
 
-`ranch.NavPayload()` returns the payload passed to `Push` or `ShowModal` while that route's `Render` builds the tree. It returns nil in the base application tree and outside a frame.
+- `Content Component` is the modal's content.
+- `Payload any` is passed to `NavPayload()` while the modal renders.
+- `OnClose func(result any)` runs on the render goroutine when the modal closes.
+
+## Payloads
+
+`ranch.NavPayload()` returns the payload passed to `Push` or `ShowModal` for the route being built. It returns nil for the base page and outside a route.
 
 ```go
 func (p *Greeting) Render() ranch.Element {
 	name, _ := ranch.NavPayload().(string)
 	return ranch.Label("hello "+name, ranch.TextStyle{})
 }
+
+ranch.Push(&Greeting{}, "reader")
 ```
 
-The payload is set when the component's `Render` runs, including inside retained child scopes. A route that needs a typed payload should assert its type and handle the zero value.
+## Results and shutdown
 
-## Lifecycle and stores
+`Pop(result)` delivers `result` to the closing route. A modal's `Modal.OnClose` runs, and a component that implements `OnResult(any)` receives it too. Callbacks run on the render goroutine before the next frame.
 
-Route components implement `ranch.Mounted` and `ranch.Unmounted` to start and stop work such as a worker goroutine feeding a store:
-
-```go
-func (p *Page) OnMount()   { go p.Load() }
-func (p *Page) OnUnmount() { close(p.stop) }
-```
-
-State lives in the stores owned by the component and is read through the hooks in `Render`; see [State and stores](state.md). When a render loop ends, every mounted route receives `OnUnmount`.
+When the render loop ends, every route still on the stack is unmounted, and pending close and result callbacks run before the loop exits.
 
 ## Input blocking
 
-The modal layer uses `ranch.InputBlocker`, implemented by elements with `BlocksInput() bool`. A blocking node shields elements painted before it across its rect: clicks, selection, resize, scrollbar drags, wheel routing, focus, and painted element key handlers stop there. A custom overlay can implement the same interface. `Node.InputBlockedAt(p)` reports whether a point is covered by a blocker; see [Custom elements](custom-elements.md#input-blocking).
+Modal isolation uses `element.InputBlocker`:
+
+```go
+type InputBlocker interface {
+	BlocksInput() bool
+}
+```
+
+A node whose element reports true shields elements painted before it across the node's rect. Click, press, selection, resize, scrollbar, scroll, and focus hit testing stop at the blocker, and `Node.InputBlockedAt(p)` reports whether a point is covered. The navigator's modal layer implements this interface. A custom element that paints its own overlay can implement it as well.

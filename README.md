@@ -1,9 +1,9 @@
 # ranch
 
-ranch is a Go library for building terminal UIs. An application returns a tree of elements that ranch measures, paints into a cell buffer, and diffs to the terminal, so only changed cells are written.
+ranch is a Go library for building terminal user interfaces. An application returns a tree of elements. ranch measures the tree, paints it into a cell buffer, and sends only the cells that changed to the terminal.
 
 > [!WARNING]
-> ranch is in early development and the API is changing rapidly. Breaking changes may land without notice, so pin a version and review releases before upgrading.
+> ranch is in early development and the API changes often. Breaking changes may land without notice, so pin a version and review releases before upgrading.
 
 ## Install
 
@@ -15,14 +15,6 @@ go get github.com/bluespada/ranch
 
 ## Quickstart
 
-Five concepts cover most applications:
-
-- Put rendered data in a struct and hold it in a `ranch.Store[T]`.
-- Mutate it with `store.Update`, using a method on the state struct as the action.
-- Implement `Component` with `Render() ranch.Element`.
-- Read the store in `Render` with `ranch.Use` so the frame records its dependency.
-- Return elements such as `ranch.Column`, `ranch.Label`, and `ranch.Button` with callbacks.
-
 ```go
 package main
 
@@ -33,22 +25,26 @@ import (
 	"github.com/bluespada/ranch"
 )
 
-type State struct{ Count int }
+type State struct {
+	Count int
+}
 
 func (s *State) Inc() { s.Count++ }
 
-type App struct{ Store *ranch.Store[State] }
+type App struct {
+	store *ranch.Store[State]
+}
 
 func (a *App) Render() ranch.Element {
-	count := ranch.Use(a.Store, func(s *State) int { return s.Count })
+	count := ranch.Use(a.store, func(s *State) int { return s.Count })
 	return ranch.Column(
 		ranch.Label(fmt.Sprintf("count: %d", count), ranch.TextStyle{}),
-		ranch.Button("add", func() { a.Store.Update((*State).Inc) }),
+		ranch.Button("add", func() { a.store.Update((*State).Inc) }),
 	)
 }
 
 func main() {
-	app := &App{Store: ranch.NewStore(State{})}
+	app := &App{store: ranch.NewStore(State{})}
 	run, err := ranch.New(ranch.Options{})
 	if err != nil {
 		log.Fatal(err)
@@ -58,22 +54,24 @@ func main() {
 }
 ```
 
-The zero `ranch.Options` gives a working TUI: 60 FPS, `Ctrl+C` exits, mouse and hover are on, and both screen modes are requested. On a terminal that means the alternate screen; other outputs draw inline. `Runtime.Render` blocks until the loop stops, and `Close` restores the terminal. Code can stop the loop with `ranch.Quit` or `run.Quit()`.
+A zero `ranch.Options` gives a working application. It draws at 60 FPS, stops on `Ctrl+C`, enables mouse and hover input, and draws on the alternate screen when the output is a terminal.
 
-`ranch.Use` reads a selected value and records what the frame depends on. `Store.Use` reads the whole value, and `ranch.UseEqual` takes an explicit comparison. Updates from callbacks and worker goroutines wake the loop automatically. Several updates before one frame are observed together. See [State and stores](docs/state.md).
+`Runtime.Render` blocks until the loop stops. `Close` restores the terminal. Code can stop the loop with `ranch.Quit` or `run.Quit()`.
 
-Components can keep local stores, share one app-wide store, or use a package-level store. `ranch.Mount`, `ranch.Widget`, and `ranch.For` give children retained scopes when hooks or cached work need them. See [Runtime and options](docs/runtime.md).
+State lives in a `ranch.Store[T]`. `Get`, `Set`, `Update`, and `Subscribe` work from any goroutine and wake the loop. `ranch.Use` reads a selected value inside `Render` and records what the frame depends on. A component can keep its own store, share an app-wide store, or read a package-level store. See [State and stores](docs/state.md).
+
+`ranch.Mount`, `ranch.Widget`, and `ranch.For` give a child tree a retained scope, so it rebuilds only when its own reads change. See [Runtime and options](docs/runtime.md#retained-scopes).
 
 ## Documentation
 
 - [Documentation index](docs/README.md)
-- [Runtime and options](docs/runtime.md) covers the frame loop, options, lifecycle, hooks, panics, scrolling, and testing.
-- [Components](docs/components/README.md) covers Box, Text, Input, Image, Table, ScrollView, ListView, Split, and shared styles.
-- [State and stores](docs/state.md) covers store reads, actions, subscriptions, and frame skipping.
+- [Runtime and options](docs/runtime.md) covers the frame loop, options, lifecycle, panics, frame skipping, scopes, scrolling, and testing.
+- [State and stores](docs/state.md) covers stores, selectors, subscriptions, and frame skipping.
 - [Input](docs/input.md) covers key routing, pointer events, selection, and resizing.
 - [Routing](docs/routing.md) covers pages, modals, payloads, and results.
-- [Motion](docs/motion.md) covers the internal motion engine and the `Animate` element.
-- [Custom elements](docs/custom-elements.md) covers Element, Painter, the virtual scroll protocol, and text helpers.
+- [Motion](docs/motion.md) covers the `Animate` element and frame timing.
+- [Custom elements](docs/custom-elements.md) covers `Element`, `Painter`, virtualization, spans, and hit testing.
+- [Components](docs/components/README.md) covers Box, Text, Spans, Input, Image, Table, ScrollView, ListView, Split, Link, and shared styles.
 
 ## Testing
 
@@ -88,7 +86,7 @@ if !strings.Contains(h.Text(), "count: 1") {
 }
 ```
 
-See [Testing](docs/runtime.md#testing) for the full handle API.
+See [Testing](docs/runtime.md#testing) for the handle API.
 
 ## Development
 
@@ -102,7 +100,7 @@ go vet ./...
 gofmt -l .
 ```
 
-The whole-application benchmark harness lives in `bench/`. It drives real ranch apps through a PTY and decodes the output with a reference terminal screen. Benchmark tools require a supported operating system and currently run on Linux/Unix systems only (PTY, `/proc`, and `mmap` probes), so run it on Linux:
+The whole-application benchmark harness lives in `bench/`. It drives real ranch apps through a PTY and decodes the output with a reference terminal screen. Benchmark tools require a supported operating system and currently run on Linux only (PTY, `/proc`, and `mmap` probes):
 
 ```sh
 go run ./bench

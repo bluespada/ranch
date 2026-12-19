@@ -1,96 +1,126 @@
 # Input
 
-The engine owns the terminal input loop. A component handles keys by implementing `ranch.KeyHandler`; elements handle pointer events through callback fields.
+Components handle keyboard input through `KeyHandler` and pointer input through handlers on elements. The engine owns the terminal input loop and routes each event to the rendered tree.
 
-## Key routing order
+## Key routing
 
-For each key press or repeat, the engine dispatches in this order and stops at the first consumer:
+A key press is offered to each layer in this order. The first layer that handles the key stops the rest.
 
-1. The focused `ranch.Input` handles typing, `Backspace`, `Delete`, and navigation keys. Typing a key goes to the input before any quit binding.
-2. Painted elements with `OnKey` handle it, deepest last-painted handler first. `ranch.ListView` handles up, down, page up, page down, Home, End, and Enter here when it has a cursor.
-3. Route components receive it from the top of the stack down, through `KeyHandler.OnKey`.
-4. The root component passed to `Runtime.Render` receives it through `KeyHandler.OnKey`.
-5. The engine applies its own scroll keys and then `Ctrl+C` as a quit key.
+1. The focused `Input`. It handles printable keys, `Backspace`, `Delete`, navigation keys, and, in multi-line mode, `Enter` and vertical movement. Keys it does not handle flow on. See [Input](components/input.md#cursor-and-editing).
+2. Element key handlers. The engine starts at the last-painted node and walks toward earlier ones, trying children before their parent, and calls the first `KeyHandler` that returns true. A `ListView` or another scrollable element takes its keys here when it is focused. An element that blocks input stops the walk from reaching elements painted before it.
+3. Route components. Pushed pages and modals are offered the key from the top of the stack down.
+4. The root component's `OnKey`.
+5. On the alternate screen, `PgUp` and `PgDn` scroll the viewport.
+6. `Ctrl+C` stops the loop unless `Options.DisableCtrlCExit` is set.
 
-A handler returns `true` when it consumed the key, which stops the rest of the chain. Key releases are ignored and do not reach element or component handlers, quit, or scroll; most terminals never report releases. Key repeats take the press path and never quit.
+A key repeat follows the same path but never triggers a quit. A key release is ignored. Most terminals report only presses unless the Kitty keyboard protocol is in use.
+
+## Key types
+
+`ranch.Key` describes one key event:
+
+- `Code KeyCode` is the key code.
+- `Text string` is the printable text the key produced. It is empty for named keys and for combinations that produce no text.
+- `Mods Mods` lists the modifiers held while the key was pressed.
+- `Kind KeyKind` is `KeyPress`, `KeyRepeat`, or `KeyRelease`.
+
+`ranch.KeyCode` uses the printable rune for a character key. The named constants cover common keys:
+
+- Control keys: `KeyEsc`, `KeyEnter`, `KeyTab`, `KeyBackspace`, `KeySpace`.
+- Named keys: `KeyUp`, `KeyDown`, `KeyLeft`, `KeyRight`, `KeyHome`, `KeyEnd`, `KeyPgUp`, `KeyPgDown`, `KeyInsert`, `KeyDelete`.
+- Letter keys: `KeyA` through `KeyZ`, holding the unshifted rune.
+- Digit keys: `Key0` through `Key9`.
+
+`ranch.Mods` combines `ModShift`, `ModAlt`, `ModCtrl`, and `ModSuper` with `|`. `Mods.Contains(other)` reports whether every bit in `other` is set.
+
+The lower-level `pkg/input` package defines `Key`, `Mouse`, and the `Event` interface. The root `ranch` package re-exports the types an application normally uses.
+
+## Key handlers
+
+Implement `ranch.KeyHandler` on a component to handle keys:
 
 ```go
 func (app *App) OnKey(key ranch.Key) bool {
 	switch key.Code {
-	case ranch.KeyQ, ranch.KeyEsc:
-		ranch.Quit()
+	case ' ':
+		app.toggle()
 		return true
-	case ranch.KeyR:
-		app.Store.Update(func(s *State) { s.Refresh = !s.Refresh })
+	case 'q':
+		ranch.Quit()
 		return true
 	}
 	return false
 }
 ```
 
-`Ctrl+C` exits by default. `Options.DisableCtrlCExit` opts out, so the application can bind any key to `ranch.Quit` or `run.Quit()`.
-
-## Key types
-
-`ranch.Key` describes one key event:
-
-- `Code KeyCode` is the key code. A printable key uses its rune, so `'q'` and `ranch.KeyQ` are the same value.
-- `Text string` is the printable text the key produced, empty for named keys.
-- `Mods Mods` lists modifiers: `ModShift`, `ModAlt`, `ModCtrl`, and `ModSuper`, combined with `|`.
-- `Kind KeyKind` is `KeyPress`, `KeyRepeat`, or `KeyRelease`.
-
-Named codes include `KeyEsc`, `KeyEnter`, `KeyTab`, `KeyBackspace`, `KeySpace`, the arrow keys, `KeyHome`, `KeyEnd`, `KeyPgUp`, `KeyPgDown`, `KeyInsert`, and `KeyDelete`, along with letter and digit codes. The lower-level definitions live in `pkg/input` and are re-exported by `ranch`.
-
-## Painted element keys
-
-`ranch.KeyHandler` is also implemented by elements. The engine walks painted nodes from the last painted child back, so a modal or overlapping layer gets the key before the page behind it. `ranch.ListView` uses this path for cursor movement and selection. A custom element can implement `OnKey(ranch.Key) bool` on the element itself; `Node.OnKey` and `ranch.KeyHandlerOf` are the node helpers.
+The root component is the last route component asked. Elements can also consume keys; see [Custom elements](custom-elements.md#key-handlers).
 
 ## Pointer events
 
-Mouse reporting is on by default. `Options.DisableMouse` turns it off, which also disables hover and the wheel. A pointer event is described by `ranch.Mouse`: `X` and `Y` in frame cells with `(0,0)` at the top left, `Button`, `Mods`, and `Kind`. Kinds are `MouseClick`, `MouseRelease`, `MouseMotion`, and `MouseWheel`; buttons include `ButtonLeft`, `ButtonMiddle`, `ButtonRight`, and the wheel directions.
+`ranch.Mouse` describes one pointer event in frame cells. `X` is the column and `Y` is the row, with `(0,0)` at the top left of the frame. `Button` is a `MouseButton`, `Mods` is a `Mods` set, and `Kind` is a `MouseKind`.
 
-Applications act on pointer input through element handlers:
+The mouse kinds are `MouseClick`, `MouseRelease`, `MouseMotion`, and `MouseWheel`. The buttons are `ButtonNone`, `ButtonLeft`, `ButtonMiddle`, `ButtonRight`, `ButtonWheelUp`, `ButtonWheelDown`, `ButtonWheelLeft`, and `ButtonWheelRight`.
 
-- `ranch.Box` and `ranch.Text` have `OnPress func()` on pointer press and `OnClick func()` on release.
-- `ranch.Input` has `OnClick func()`, usually used to set `Focused`.
-- `ranch.Table` has `OnSelect func(index int)` for row clicks.
-- `ranch.Button(label, onPress)` is a `ranch.Text` with `OnClick` set.
-- `ranch.Split` handles drags on its divider.
+Pointer input is enabled by default. `Options.DisableMouse` keeps the terminal from reporting pointer events, and terminal-native text selection keeps working. Hover motion is enabled by default as well; `Options.DisableHover` turns it off while keeping clicks.
 
-A click runs when press and release land on the same cell. Hit testing follows painted ink, so transparent padding and the blank tail of a text row are not click targets. A click goes to the deepest painted node with a handler and bubbles to parents when the child has none.
+## Press and click
 
-## Text selection
+`Box`, `Text`, and `Input` have an `OnPress func()` field and an `OnClick func()` field. `OnPress` runs as the button goes down. `OnClick` runs on release when the pointer was not dragged off the pressed cell. A drag that moved to another cell does not produce a click, and a resize or scrollbar drag suppresses it too.
 
-`ranch.Box` and `ranch.Text` have `OnSelect func(text string)`. A selection starts only after a left-button drag leaves the pressed cell and the pressed node or one of its parents handles `OnSelect`. A click without a drag never highlights cells. The selection follows reading order even when the drag goes up or left, and it is clipped to the rect of the element whose handler receives it. Put `OnSelect` on a container to select across its children.
+Hit testing matches painted cells. A blank tail of a text row and a transparent box with no painted descendant are not click targets. A press or click goes to the deepest node under the pointer and bubbles to parents when the child has no handler. A child handler stops the bubble.
 
-Selected cells keep their colors and gain reverse video, or use the terminal's OSC 17 and OSC 19 selection colors when the terminal answers the query. `Runtime.SelectedText()` returns the current selection text. ranch never copies a selection itself. `Node.SelectAt(p, text)`, `Node.SelectableAt(p)`, and `Node.SelectRectAt(p)` are the node helpers.
+```go
+ranch.Box{
+	Style:    ranch.BoxStyle{Border: ranch.BorderOutline{}},
+	OnClick:  app.selectRow,
+	OnPress:  app.startDrag,
+}
+```
+
+The node helpers are `Node.PressAt(p)`, `Node.ClickAt(p)`, `Node.ClickableAt(p)`, `ClickHandler(n)`, and `PressHandler(n)`. `Pressable`, `Clickable`, and `Selectable` are closed to the `element` package, so custom element types handle pointer input through the built-in types.
+
+## Selection
+
+`Box` and `Text` have an `OnSelect func(text string)` field. A drag selection starts when a left-button drag leaves the pressed cell, and only when the pressed node or one of its parents handles `OnSelect`. A click without a drag never highlights cells. A scrollbar or resize drag does not start a selection.
+
+The selection follows reading order in either direction. The region is clipped to the rect of the element that handles `OnSelect`, so put the handler on a container to select across its children, or on a single element to limit the selection to it.
+
+Selected cells keep their colors and gain reverse video. When the terminal answers the selection color queries, the terminal's native selection colors are used instead.
+
+`Runtime.SelectedText()` returns the current selected text without calling a handler. ranch never copies a selection by itself. Copying is the application's responsibility through a platform clipboard or an escape sequence written to `Options.Out`.
 
 ## Resizing and hover
 
-`ranch.Box` and `ranch.Table` have:
+`Box` and `Table` have an `OnResize func(size ranch.Size)` field and a `Resize ranch.ResizeEdges` field. A press on an enabled edge starts a resize drag instead of a click or a text selection. The edge is the outer rect of the element, not its painted cells, so a box with no border still resizes on its rightmost column.
 
-- `Resize ranch.ResizeEdges` selects draggable edges. `ResizeNone` (zero) disables resizing; use `ResizeHoriz`, `ResizeVert`, or `ResizeBoth`, or combine `ResizeTop`, `ResizeRight`, `ResizeBottom`, and `ResizeLeft` with `|`.
-- `OnResize func(ranch.Size)` receives the resolved total size after clamping.
+`Resize` selects the draggable edges with `ResizeTop`, `ResizeRight`, `ResizeBottom`, and `ResizeLeft`. The zero value `ResizeNone` disables resizing. The combined values are `ResizeHoriz` for the left and right edges, `ResizeVert` for the top and bottom edges, and `ResizeBoth` for all four.
 
-A press on an enabled edge of the painted box starts a drag instead of a click or selection. Hit testing uses edge cells, independent of painted ink. `Box` clamps the resolved size with `BoxStyle.MinWidth`, `MaxWidth`, `MinHeight`, and `MaxHeight`; zero bounds are ignored. The application owns the size and renders the next frame with `BoxStyle.Width` and `BoxStyle.Height`.
+Each motion calls `OnResize` with the total size the element resolves to, measured from the size at the press. A `Box` clamps the resolved size with `BoxStyle.MinWidth`, `MaxWidth`, `MinHeight`, and `MaxHeight`. A `Table` reports unbounded limits. The application stores the size and renders the next frame with it in `BoxStyle.Width` and `BoxStyle.Height`.
 
 ```go
 ranch.Box{
 	Style: ranch.BoxStyle{
-		Width:    store.Get().Width,
+		Width:    app.Width,
+		Height:   app.Height,
 		MinWidth: 10,
-		MaxWidth: 60,
+		MinHeight: 3,
 		Border:   ranch.BorderOutline{},
 	},
-	Resize:   ranch.ResizeHoriz,
+	Resize: ranch.ResizeHoriz,
 	OnResize: func(size ranch.Size) {
-		store.Update(func(s *State) { s.Width = size.Width })
+		app.Width = size.Width
 	},
 }
 ```
 
-With hover enabled, the engine changes the pointer shape over a resizable edge with OSC 22: `ew-resize` for left and right, `ns-resize` for top and bottom, and `nwse-resize` for a corner. Terminals without OSC 22 ignore it. `Node.ResizeAt(p)` reports the handler, edges, and whether an enabled edge covers a point. A custom element implements `ranch.Resizable` with `ResizeHandle() (func(ranch.Size), ranch.ResizeEdges)` and optionally `ranch.ResizeLimits`.
+With hover enabled, the engine changes the pointer shape over a resizable edge with OSC 22. The shapes are `ew-resize` for left and right edges, `ns-resize` for top and bottom edges, `nwse-resize` for any corner, and `default` everywhere else. Terminals that do not support OSC 22 ignore the sequence.
 
-## Wheel and page keys
+The node helpers are `Node.ResizeAt(p) (func(ranch.Size), ranch.ResizeEdges, bool)`. A custom element can implement `ranch.Resizable` with a `ResizeHandle() (func(ranch.Size), ranch.ResizeEdges)` method, and `ranch.ResizeLimits` to bound the resolved size.
 
-Scroll views handle the wheel under the pointer before the alternate-screen fallback. Clamping, bar drags, and auto-hide are handled by the shared scroll style; see [ScrollView](components/scroll.md). `PgUp` and `PgDn` scroll the alternate screen after component key handlers. Both need mouse reporting for the wheel; page keys and `Runtime.ScrollBy` work without it.
+`ranch.Split` combines two panes and a draggable divider. It applies the same resize limits and calls `OnResize` with the first pane's resolved size. See [Split](components/split.md).
+
+## Wheel and scrolling
+
+The engine sends a wheel event to the deepest scrollable element under the pointer. A `ScrollView`, `ListView`, or `Table` scrolls its own content and consumes the event. When no scrollable element is under the pointer, the wheel scrolls the alternate-screen viewport.
+
+`PgUp` and `PgDn` scroll the alternate screen when no earlier layer handles them. Wheel events require mouse reporting; page keys and `Runtime.ScrollBy` work without it. See [Scrolling](runtime.md#scrolling) and [ScrollView and ListView](components/scroll.md).

@@ -1,123 +1,126 @@
 # State and stores
 
-All application state uses one store type, `ranch.Store[T]`. A store holds a typed value, is safe to use from any goroutine, and installs the frame loop's wake when a hook reads it during `Render`.
+A `ranch.Store[T]` holds one value that any goroutine can read and change. Every store has the same API. State is shared by passing its pointer or by storing it in a package variable.
 
-## Creating a store
+- An app-wide store is created once and passed to the components that need it.
+- A screen store is created once and passed to the components on that screen.
+- A component store is owned by one component and is not passed out.
+- A package-level store is read by any component that imports it.
 
-`ranch.NewStore(initial)` returns a `*ranch.Store[T]`. Scope follows the pointer:
-
-- An app-wide store is created in `main` and passed to every component that needs it.
-- A screen or page store is owned by that component and passed to its children.
-- A package-level store is created once at package initialization and shared by any component that imports it.
-
-Create stores before `Render`. A store created inside `Render` would be a new value on every frame.
+Create a store before `Render`:
 
 ```go
-type State struct {
+type AppState struct {
 	Count int
+	Items []string
 }
 
-store := ranch.NewStore(State{Count: 0})
+func (s *AppState) Add(item string) {
+	s.Items = append(s.Items, item)
+}
+
+store := ranch.NewStore(AppState{})
 ```
 
-## Actions and updates
+## Reading and changing a store
 
-Actions are methods on the state struct. `Store.Set` replaces the value; `Store.Update` mutates it in place under the store lock. Both bump the version, notify subscribers, and wake the loop. A nil store or nil update function is ignored.
+- `Get() T` returns the current value. It is safe from any goroutine and records no dependency.
+- `Set(value T)` replaces the value, bumps the version, and notifies listeners.
+- `Update(fn func(*T))` runs `fn` with a pointer to the value under the store lock, bumps the version, and notifies listeners. A nil closure is ignored.
+- `Subscribe(fn func()) func()` runs `fn` after every change. The returned function removes the listener and is safe to call more than once. `fn` runs after the store lock is released, so it can call `Get` or `Update`.
+- `Version() uint64` reports how many changes the store has seen.
+
+Every method is safe on a nil store. `Get` returns the zero value, `Version` returns zero, and the writers do nothing.
+
+Callbacks and worker goroutines change state through `Set` or `Update`:
 
 ```go
-func (s *State) Inc()       { s.Count++ }
-func (s *State) Add(n int)  { s.Count += n }
+func (a *App) onAddClick() {
+	a.store.Update(func(s *AppState) { s.Add("new task") })
+}
 
-store.Update((*State).Inc)
-store.Update(func(s *State) { s.Add(4) })
-store.Set(State{Count: 0})
+func (a *App) watch() {
+	a.store.Set(AppState{Count: 1})
+}
 ```
 
-`Set` and `Update` take effect immediately, so a worker can publish a result without waiting for a frame. Several updates before the next frame are observed together by the hooks that read the store.
+An `Update` closure that panics releases the store lock and leaves the version unchanged. Listeners are not called for that change.
 
-## Reading a store
+## Reading state in Render
 
-Read stores only inside `Render`, in a retained scope build, or in another frame callback:
-
-- `store.Use()` returns the whole value and records the store version.
-- `ranch.Use(store, select)` returns a selected value and records what the frame read.
-- `ranch.UseEqual(store, select, equal)` uses an explicit comparison for the selection.
+Inside `Render`, read state through `ranch.Use`:
 
 ```go
 func (a *App) Render() ranch.Element {
-	count := ranch.Use(a.Store, func(s *State) int { return s.Count })
-	return ranch.Column(
-		ranch.Label(fmt.Sprintf("count: %d", count), ranch.TextStyle{}),
-		ranch.Button("add", func() { a.Store.Update((*State).Inc) }),
-	)
+	count := ranch.Use(a.store, func(s *AppState) int { return s.Count })
+	return ranch.Text{Child: fmt.Sprintf("count: %d", count)}
 }
 ```
 
-`Get()` returns the current value without recording a dependency. Use it in callbacks and worker goroutines; use the hooks in frame code so changes draw a frame.
+`ranch.Use(store, selector)` returns the value the selector reads and records a dependency on it. `ranch.UseEqual(store, selector, equal)` records the same dependency and compares later values with `equal`. A nil `equal` falls back to the default comparison.
 
-Selectors read under the store lock. A snapshot of the selected value is compared on later frames, so a scalar, string, or comparable struct changes only when its value changes. A slice or map selected by `Use` is recorded as volatile when it cannot be snapshotted, which draws whenever the frame is scheduled. Use `UseEqual` when a custom comparison is cheaper or more accurate:
+`store.Use()` returns the whole value and records a dependency on the store version:
 
 ```go
-names := ranch.UseEqual(app.Users,
-	func(s *Users) []string { return s.Names },
-	func(a, b []string) bool { return slices.Equal(a, b) },
-)
+state := a.store.Use()
 ```
 
-Do not mutate a value returned by a hook to change state. Write through `Set` or `Update` so the version bumps and subscribers run.
+Use `store.Use()` when the component needs most of the value. Use a selector when the component needs one field, because the selector lets the frame skip when another field changes.
 
-## Local, shared, and package-level stores
+Read state inside `Render` or a retained scope's build callback. Outside a frame the functions still return the current value and record nothing.
 
-A component can own a store in its struct:
+## Selectors and frame skipping
+
+A selected read records the store version and the selected value when the frame renders. On the next frame:
+
+- If the store version is unchanged, the read is unchanged. The frame can be skipped.
+- If the version changed, the selector runs again on the current value. If the result equals the recorded one, the read is unchanged and the frame can still be skipped. If it differs, the frame draws.
+
+The default comparison compares scalars and the slices `[]string`, `[]byte`, and `[]int` by value. Other slices and structs compare with `reflect.DeepEqual`, which walks the whole value after every store change. A value the comparison cannot copy safely is recorded as volatile: a channel, a function, a value with unexported fields (including `time.Time`), a cycle, or a value nested past 64 levels. A volatile read requests a frame on every store change.
+
+`store.Use()` depends on the version alone, so any `Set` or `Update` draws the scopes that read it, even when the new value equals the old one.
+
+Keep selectors pure and cheap. A selector runs on every render of the component and again on every comparison after a store change. Return a copy in the selector when the component renders a slice whose elements may change in place. Prefer a scalar selector or `ranch.UseEqual` for a large struct or dynamic slice, because `reflect.DeepEqual` walks it on every store change.
 
 ```go
-type Counter struct {
-	Value *ranch.Store[State]
-}
-
-func NewCounter() *Counter {
-	return &Counter{Value: ranch.NewStore(State{})}
-}
+rows := ranch.Use(a.store, func(s *AppState) []string {
+	return slices.Clone(s.Items)
+})
 ```
 
-Passing that pointer to `ranch.Mount` children shares it with them. A package-level store works the same way:
+`ranch.UseEqual` fits a value whose comparison should be cheaper or wider than the default:
 
 ```go
-var Selected = ranch.NewStore[Task](Task{})
-
-func Select(task Task) { Selected.Set(task) }
-
-func (a *App) Render() ranch.Element {
-	task := Selected.Use()
-	return ranch.Label(task.Name, ranch.TextStyle{})
-}
+rows := ranch.UseEqual(a.store, func(s *AppState) []string {
+	return s.Items
+}, func(a, b []string) bool {
+	return slices.Equal(a, b)
+})
 ```
 
-A store's wake is bound when a hook first reads it from a running frame. No registration step is needed. If a value changes outside a store and no hook can observe it, call `Runtime.Wake` after the change.
+A selector that builds a fresh slice on every call returns a different slice each time. With the default comparison a fresh slice compares equal by content, so the frame still skips when the content is unchanged.
 
-## Subscriptions
+## When a change wakes the loop
 
-`Store.Subscribe(fn)` registers a callback that runs after every change. It returns a cancel function that is safe to call once and removes only that listener.
+`Set` and `Update` notify every listener and call the loop's wake callback. The first frame read through `ranch.Use`, `ranch.UseEqual`, or `store.Use` binds a store to the active loop's wake. A later read from another runtime rebinds it. The wake asks the loop to check recorded dependencies, so a change that no rendered value depends on does not draw a frame.
+
+The binding follows the loop that read the store last, so a package-level store used by a second runtime wakes the second runtime.
+
+Call `Runtime.Wake` after changing a value the frame does not read through a hook, such as a polled value or a plain struct field. `Wake` draws regardless of recorded dependencies.
+
+Several `Set` or `Update` calls before the next frame are observed together by the next frame. There is no transaction type. When two changes must be applied as one, put them in one store and one `Update` closure.
+
+## Subscription outside Render
+
+`Subscribe` runs a callback after every change. Use it to react to state outside the render pass, such as writing a log, syncing with another system, or waking an external wait:
 
 ```go
 cancel := store.Subscribe(func() {
-	log.Printf("count is now %d", store.Get())
+	log.Printf("count: %d", store.Get().Count)
 })
 defer cancel()
 ```
 
-Subscribers run on the goroutine that called `Set` or `Update`, after the value and version have changed. Keep callbacks short. Subscribe during `OnMount` and cancel during `OnUnmount` when the listener belongs to a component lifecycle.
+Subscribers run synchronously on the goroutine that called `Set` or `Update`, after the store lock is released. Keep them short, or hand work to another goroutine. A subscriber that calls back into the same store is safe.
 
-`Store.Version()` reports how many changes the store has seen. A nil store reports zero for `Get`, `Version`, and `Use`, and ignores `Set` and `Update`.
-
-## Multiple stores
-
-Each store is independent. `Set` or `Update` on one store wakes the loop, and hooks on other stores are checked against their own selections. For a change that must apply to several values at once, put them in one state struct and update it in one call.
-
-## Frame skipping
-
-Before drawing a frame, the runtime compares the last frame's recorded reads with current store values. When every selection still matches, no animation is moving, and no route changed, `Render` is not called and the frame number does not advance. A frame with no recorded reads always draws.
-
-Reads through `Get` are invisible to this check. The first frame, input, resize, alternate-screen scrolling, pointer selection changes, active animations, and `Runtime.Wake` always draw. See [Frame skipping](runtime.md#frame-skipping) for the full list.
-
-Use `ranch.Mount`, `ranch.Widget`, and `ranch.For` to give hooks their own dependency scopes; see [Retained scopes](runtime.md#retained-scopes).
+A subscriber runs on every change, whether or not a frame reads the changed value. Use `ranch.Use` for values that affect rendering, and `Subscribe` for side effects.

@@ -1,10 +1,8 @@
 # Input
 
-`ranch.Input` draws a controlled text field. The application owns `Value`, `Cursor`, and `Focused`; the engine turns key presses into edits and reports changes through callbacks.
+`ranch.Input` draws a controlled text field. The application owns `Value`, `Cursor`, and `Focused`. The engine turns key presses into edits and reports changes through callbacks.
 
 The default layout is one line. Set `Style.InputType` to `ranch.InputTypeMultiLine` to split `Value` on `\n` and scroll up to `Style.MaxLine` rows.
-
-## Prompt field
 
 ```go
 func (app *App) prompt() ranch.Element {
@@ -15,47 +13,56 @@ func (app *App) prompt() ranch.Element {
 			Placeholder: ranch.ColorBrightBlack,
 			Cursor:      ranch.ColorBrightCyan,
 		},
-		Value:       app.Store.Get().Draft,
+		Value:       app.Draft,
 		Placeholder: "new task",
-		Focused:     app.Store.Get().Editing,
-		OnChange:    func(value string) { app.setDraft(value) },
+		Focused:     app.Editing,
+		OnChange:    func(value string) { app.Draft = value },
 		OnClick:     app.startEditing,
 	}
 }
 ```
 
-Key routing gives the focused input typing before component and element key handlers, so typing `q` enters `q` instead of quitting. See [Key routing order](../input.md#key-routing-order).
-
 ## Fields
 
-- `Value string` is the current text, drawn as written on the next frame. In multi-line mode, `\n` starts a new line.
+- `Value string` is the current text. The field draws whatever the application returns on the next frame. In a multi-line input, `\n` starts a new line.
 - `Placeholder string` is drawn when `Value` is empty.
-- `OnChange func(value string)` receives the whole new value after an edit. It is not called when a key is rejected, such as a letter in a number input.
-- `OnCursorChange func(cursor ranch.InputCursor)` runs after the caret moves.
-- `Cursor *ranch.InputCursor` is the caret position. Nil lets the engine own a default caret for the focused input, starting at the end of `Value`. A non-nil pointer makes the engine edit at that position and write each new position through it.
-- `Focused bool` reports whether keys go to this input. The application sets it, usually from `OnClick`.
-- `OnClick func()` runs when the user clicks the input. It needs mouse reporting, which is on by default.
+- `OnChange func(value string)` receives the whole new value after an edit. It is not called when a key is rejected, such as a letter in a `NumberInput`.
+- `OnCursorChange func(cursor InputCursor)` runs after the caret moves, including after an edit that moves it. It runs for both the engine default caret and a controlled `Cursor`.
+- `Cursor *InputCursor` is the caret position. Nil lets the engine own a caret for the focused input, starting at the end of `Value`. When non-nil the engine edits at the caret and writes each new position through the pointer.
+- `Focused bool` reports whether keys go to this input. The application sets it.
+- `OnClick func()` runs when the user clicks the input. It is usually where the application sets `Focused`.
 - `NumberInput bool` accepts only the digits 0 through 9.
-- `ObscureText bool` hides the value. `ObscureLabel` is repeated once per value rune, keeping line breaks; an empty label uses `*`.
-- `Style ranch.InputStyle` sets appearance and layout.
+- `ObscureText bool` hides the value for a password field.
+- `ObscureLabel string` is repeated once per value rune when `ObscureText` is on, keeping line breaks intact. An empty label uses `*`.
+- `Style ranch.InputStyle` sets the appearance and layout.
 
-`ranch.InputCursor` has `X int` (rune column) and `Y int` (zero-based line). `ranch.InputCursorEnd(value)` returns the end position.
+`InputCursor` has two fields. `X int` is the rune column and `Y int` is the zero-based line, counting lines split on `\n`. The zero value is the start of the value, and `ranch.InputCursorEnd(value)` returns the end. Columns count runes, not display cells.
 
 ## InputStyle
 
-- `Color` and `Background` set the value foreground and row background.
-- `Placeholder` is the placeholder foreground. `Cursor` is the cursor cell background; `ranch.ColorDefault` reverses the cell instead.
-- `Attrs` sets text attributes with the `ranch.Attrs` flags from [styles](styles.md).
-- `Alignment` places each line and the cursor horizontally when the line fits.
-- `InputType` is `InputTypeSingleLine` (zero) or `InputTypeMultiLine`.
-- `MaxLine` bounds the visible rows in multi-line mode. Zero shows every line.
-- `CurPosHandler func(key ranch.Key, x, y int) (int, int, error)` overrides cursor movement when `Cursor` is non-nil. A nil error moves the cursor to the returned position and consumes the key; an error falls back to built-in handling.
+- `Color` is the value foreground.
+- `Background` fills the whole input rect, including every visible row.
+- `Placeholder` is the placeholder foreground.
+- `Cursor` is the background of the cursor cell. `ColorDefault` reverses the cursor cell instead.
+- `Attrs` sets text attributes on the value, using the `ranch.Attrs` flags from [styles](styles.md).
+- `Alignment` places each line and the cursor horizontally inside the row when the line fits. The zero value starts at the left edge. Lines wider than the field use the ellipsis window below.
+- `InputType` selects `InputTypeSingleLine` or `InputTypeMultiLine`. The zero value is single line.
+- `MaxLine` bounds the visible rows of a multi-line input when positive. Extra lines scroll out of view without a scrollbar. Zero shows every line.
+- `CurPosHandler` overrides cursor movement for custom keys such as `h` and `j`. It runs before built-in handling for every key press and repeat routed to the focused input when `Cursor` is non-nil. It receives the key and the current column and line. Returning a nil error moves the cursor to the returned position and consumes the key. Returning an error falls back to built-in editing and navigation. The returned position is clamped to the value: a negative `Y` becomes the start of the value, a `Y` past the last line becomes the end of the last line, and otherwise `X` clamps to the line length with a minimum of zero.
 
-## Editing
+## Cursor and editing
 
-A focused input handles printable keys, `Backspace`, `Delete`, and, in multi-line mode, `Enter`. It also handles `Left`, `Right`, `Home`, `End`, `Ctrl+Home`, `Ctrl+End`, and, in multi-line mode, `Up` and `Down`. `Tab`, single-line `Enter`, `Ctrl+Left`, and `Ctrl+Right` reach the application. `Shift` does not change navigation or multi-line `Enter`; `Alt` and `Super` modifiers stay with the application.
+The engine routes keys to the first focused `Input` in the painted tree before element, route, and component key handlers. Focus lookup follows painted order and stops at an `InputBlocker`, so a modal route owns keyboard focus while it is open. See [Key routing](../input.md#key-routing) and [Routing](../routing.md#input-blocking).
 
-When `Cursor` is nil, the engine keeps a default caret starting at the end of `Value`. It restarts at the end when `Value` changes outside an edit. `OnCursorChange` runs for this caret too. A controlled cursor is clamped for painting, but the clamped value is not written back until a handled key moves the caret. `OnChange` and `OnCursorChange` run only when the value or caret actually changes.
+A focused `Input` handles printable keys, `Backspace`, and, in multi-line mode, `Enter`. It also handles `Left`, `Right`, `Home`, `End`, `Ctrl+Home`, `Ctrl+End`, `Delete`, and, in multi-line mode, `Up` and `Down`. With `Cursor` set and `Style.CurPosHandler` present, the handler runs before all built-in handling and can consume the key. `Ctrl+Left` and `Ctrl+Right` stay with the application. Other keys reach the application or the engine, including `Tab` and single-line `Enter`.
+
+Navigation moves the caret by rune and crosses line boundaries in multi-line mode. `Home` and `End` move to the current line's bounds. `Up` and `Down` keep the column when the target line has room and clamp it to the line length. `Backspace` at the start of a line joins it with the previous line, and `Delete` at the end joins the next line. `Enter` inserts `\n` at the caret in multi-line mode. `NumberInput` accepts only ASCII digits. Navigation, `Backspace`, and `Delete` still work; any other printable key and multi-line `Enter` are consumed by the field, leave `Value` unchanged, and do not call `OnChange`. Existing characters in `Value` are drawn as stored.
+
+When `Cursor` is nil, the engine keeps a caret for the focused input. It starts at the end of `Value` when focus moves to the input or `Value` changes outside an edit, and the keys above move it. `OnCursorChange` runs for this caret too. Set `Cursor` to own the caret position or to enable `CurPosHandler`. An unfocused input with `Cursor` nil uses the end of `Value` for its ellipsis window.
+
+Modifier handling is narrow. `Shift` does not change navigation or multi-line `Enter`. `Ctrl+Left`, `Ctrl+Right`, `Ctrl+Up`, `Ctrl+Down`, and `Alt` or `Super` combinations on navigation keys stay with the application. On `Enter`, `Ctrl`, `Alt`, and `Super` combinations leave multi-line `Enter` to the application; plain `Enter` and `Shift+Enter` insert a newline in multi-line mode unless `NumberInput` is set. `Backspace` and `Delete` are handled regardless of modifiers.
+
+The engine clamps the caret to `Value` when it paints and before an edit. For a controlled `Cursor` the clamp is transient: it does not write the clamped position back to `Cursor` or call `OnCursorChange`. On an edit that moves both the value and the caret, the engine writes the new position through `Cursor` or the default caret, calls `OnChange` with the new value, then calls `OnCursorChange` with the new caret. `OnChange` and `OnCursorChange` run only when the value or caret changed.
 
 Custom cursor keys can run before built-in handling:
 
@@ -72,21 +79,29 @@ ranch.Input{
 				return x - 1, y, nil
 			case 'l':
 				return x + 1, y, nil
+			case 'k':
+				return x, y - 1, nil
+			case 'j':
+				return x, y + 1, nil
 			}
 			return x, y, errNotCursorKey
 		},
 	},
-	Value:  app.Store.Get().Body,
+	Value:  app.Body,
 	Cursor: &app.BodyCursor,
 }
 ```
 
+A handled key does not insert its character. Returning `errNotCursorKey` lets the key continue to normal editing and navigation.
+
 ## Overflow and multi-line scrolling
 
-When a line is wider than the field, the visible window follows the caret and keeps it visible. Hidden text on the right shows `...` at the end; hidden text on the left shows `...` at the start; both sides show both marks. Other multi-line lines start at the left edge and end with `...`. The visible rows follow the caret line within `MaxLine`; there is no scrollbar.
+When a line is wider than the field, the visible window follows the caret and keeps the cursor cell visible. When content is hidden on the right, the visible slice starts at the line start and ends with `...`. When content is hidden on the left, the slice starts with `...` and shows the end. When both sides are hidden, the slice has `...` on both sides. The three dots take three cells from the field.
 
-## Focus and measurement
+When the cursor is inside a line, the start-anchored window wins when it keeps the cursor, then the end-anchored window with a leading `...`. When the cursor is at the end of the line, the end-anchored window uses a leading `...` and reserves one cell for the cursor; a field too narrow for that clips the suffix around the cursor without dots. If neither anchor keeps a cursor inside the line and the field is wider than 6 cells, a window centered on the cursor uses up to `width - 6` text cells between two `...` marks. Fields of 6 or fewer cells, or a cursor rune that does not fit the middle window, show a slice around the caret without dots. Focus does not change the rule; an unfocused input with `Cursor` nil uses the end of `Value` as its caret.
 
-Focus lookup follows painted order and stops at an `ranch.InputBlocker`, so a modal route owns keyboard focus while it is open; see [Modal input blocking](../routing.md#input-blocking). When several inputs set `Focused`, the first in painted order owns keys and focus. The engine tracks focus by painted node path, so replacing an input at the same path does not restart its caret.
+In multi-line mode the caret line follows that horizontal rule. Other visible lines that are wider than the field start at the left edge and end with `...`. The visible rows follow the caret line and stay within `MaxLine`.
 
-`Measure` reports the widest line or placeholder plus one cursor cell, clipped to the parent's `MaxWidth`, and clips multi-line height to `MaxLine` and the parent's `MaxHeight`. `Paint` fills the rect with the background, draws the ellipsis window or placeholder, and draws the cursor when `Focused` is true.
+## Measurement
+
+`Measure` reports the width of the widest line or the placeholder plus one cell for the cursor, clipped to the parent's `MaxWidth`. The extra cell is counted even when `Cursor` is nil or `Focused` is false; `Paint` draws the cursor only when `Focused` is true. `Measure` does not reserve cells for ellipses; `Paint` fits the visible window into the given width. The height is one row for a single-line input. For a multi-line input, the height is the number of lines in `Value` split on `\n`, bounded by `MaxLine` and the parent's `MaxHeight`. `Paint` fills the whole rect with the background, draws the value or the placeholder clipped to the width, and draws the cursor cell when `Focused` is true.

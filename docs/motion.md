@@ -1,10 +1,10 @@
 # Motion
 
-Motion is internal to the engine. `ranch` exposes transition types and the `Animate` element; there is no application-facing animated value or motion hook. Put changing numbers in a `ranch.Store[T]` and update them from callbacks or workers; see [State and stores](state.md).
+ranch draws animation on the frame clock. While an animated element is on screen, the engine keeps drawing frames; when the animation leaves the tree, the loop goes idle again. The application does not start a timer.
 
 ## Animate
 
-`ranch.Animate` cycles through child elements on the frame clock, which suits a spinner or a repeating frame sequence.
+`ranch.Animate` cycles through child elements one at a time, which fits a spinner or a loading glyph:
 
 ```go
 ranch.Animate{
@@ -19,23 +19,31 @@ ranch.Animate{
 }
 ```
 
-- `Children` are the frames shown in order, one at a time.
-- `DurationMs` is the time for one full pass. Zero shows the first frame without animating.
-- `Transition` selects the timing: `TransitionTween` uses `Ease`, `TransitionSpring` uses linear timing, and `TransitionInstant` shows the first frame.
-- `Ease` is `EaseLinear` (zero), `EaseIn`, `EaseOut`, or `EaseInOut`.
+- `Children` are the frames shown in order.
+- `DurationMs` is the time for one pass through the frames. Zero or negative shows the first frame without animating.
+- `Transition` selects the timing. `TransitionTween` is the zero value and uses `Ease`. `TransitionSpring` uses linear timing. `TransitionInstant` shows the first frame without animating.
+- `Ease` is the tween curve. `EaseLinear` is the zero value, followed by `EaseIn`, `EaseOut`, and `EaseInOut`.
 
-The pass repeats while the element is painted. `Animate` measures the largest frame so the layout stays still and keeps the frame clock active until the element leaves the tree. The application starts no timer.
+The pass repeats for as long as the element is painted. `Animate` measures the largest child so the layout stays still while frames change.
+
+## Timing
+
+The engine draws at `Options.MaxFPS` while an `Animate` element is active. When no animation is active, the loop waits for input, state changes, or a wake signal.
 
 ## Transition types
 
-The transition types are exported for `Animate` and for scroll or visual styles that need a timing description:
+`ranch.TransitionType` selects the timing mode. `Animate.Transition` takes one of its constants:
 
-- `ranch.Transition{Type: ranch.TransitionTween, Duration: 200*time.Millisecond, Ease: ranch.EaseOut}` moves over `Duration`.
-- `ranch.Transition{Type: ranch.TransitionSpring, VisualDuration: 300*time.Millisecond, Bounce: 0.25}` uses a damped spring. `Stiffness`, `Damping`, and `Mass` override the derived spring values when stiffness and damping are both set.
-- `ranch.Transition{Type: ranch.TransitionInstant}` jumps to the target.
+- `TransitionTween` is the zero value and uses `Ease`.
+- `TransitionSpring` uses linear timing for the pass.
+- `TransitionInstant` shows the first frame without animating.
 
-`TransitionType` values are `TransitionTween` (zero), `TransitionSpring`, and `TransitionInstant`. `Ease` values are `EaseLinear` (zero), `EaseIn`, `EaseOut`, and `EaseInOut`.
+`ranch.Transition` is the struct that describes one tween or spring. Its `Type` field takes the same `TransitionType` values.
 
-## Scheduling
+- `Duration` and `Ease` control a tween. Zero duration jumps to the target at once.
+- `VisualDuration` is how long a spring takes to reach its target. Zero uses 300ms.
+- `Bounce` is spring overshoot from 0 to 1. Zero does not overshoot.
+- `Stiffness` and `Damping` override the spring values derived from `VisualDuration` and `Bounce` when both are set.
+- `Mass` sets the spring mass. Zero uses 1.
 
-While a painted `Animate` element is active, the engine draws frames at `Options.MaxFPS`. When it leaves the tree, the loop returns to waiting for state updates, input, and resize events. A retained scope keeps its animation registration alive while it is clean. See [Frame skipping](runtime.md#frame-skipping).
+`Runtime.SetFrameClock` replaces the animation clock and time source before `Render`. Tests use it to advance time; `pkg/rentest` does this through `Tick`.
