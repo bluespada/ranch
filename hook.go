@@ -1,5 +1,10 @@
 package ranch
 
+import (
+	"sync"
+	"sync/atomic"
+)
+
 // UseState reads a component state field inside Render and records that the frame
 // depends on state:
 //
@@ -14,16 +19,17 @@ package ranch
 // runs.
 //
 // The hook is valid only while the engine renders a frame, on the goroutine that
-// runs Render. A call from anywhere else still returns the value and records
-// nothing.
+// runs Render. A call from anywhere else still returns the value: outside a frame
+// it records nothing, and during a frame it records into that frame safely. A
+// nil value returns the zero value.
 func UseState[T any](value *T) T {
+	if value == nil {
+		var zero T
+		return zero
+	}
 	current := *value
-	if frameSession != nil {
-		frameSession.reads++
-		frameSession.recordState(value, current)
-		if frameSession.deps != nil {
-			frameSession.deps.add(stateDep(value, current))
-		}
+	if session := currentSession(); session != nil {
+		session.noteState(value, current)
 	}
 	return current
 }
@@ -55,10 +61,10 @@ func ParentSize() Size {
 
 // currentEnv reports the environment of the frame being rendered.
 func currentEnv() Env {
-	if frameSession == nil {
-		return Env{}
+	if session := currentSession(); session != nil {
+		return session.env
 	}
-	return frameSession.env
+	return Env{}
 }
 
 // storeRead records which store version one frame read.
@@ -74,7 +80,12 @@ type fieldRead struct {
 }
 
 // session records what one frame reads and the geometry it is rendered in.
+//
+// The render goroutine is the only writer while it builds the frame. Hooks
+// called from another goroutine record under mu, so a stray call returns a value
+// instead of racing the frame that is being built.
 type session struct {
+	mu          sync.Mutex
 	env         Env
 	reads       int
 	states      StateLookup
@@ -97,9 +108,80 @@ type session struct {
 	parent *session
 }
 
-// frameSession is the session of the frame being rendered. Only the render
-// goroutine reads or writes it.
-var frameSession *session
+// frameSession is the session of the frame being rendered. The render goroutine
+// stores and clears it; any goroutine may load it, so it is atomic.
+var frameSession atomic.Pointer[session]
+
+// currentSession reports the session of the frame being rendered, or nil.
+func currentSession() *session { return frameSession.Load() }
+
+// noteState records one UseState read.
+func (s *session) noteState(ptr any, current any) {
+	s.mu.Lock()
+	s.reads++
+	s.recordState(ptr, current)
+	if s.deps != nil {
+		s.deps.add(stateDep(ptr, current))
+	}
+	s.mu.Unlock()
+}
+
+// noteField records one UseField read.
+func (s *session) noteField(field interface{ Version() uint64 }, version uint64) {
+	s.mu.Lock()
+	s.reads++
+	s.fields = append(s.fields, fieldRead{field: field, version: version})
+	if s.deps != nil {
+		s.deps.add(dependency{field: field, version: version})
+	}
+	s.mu.Unlock()
+}
+
+// noteStore records one UseStore read.
+func (s *session) noteStore(store interface{ Version() uint64 }, version uint64) {
+	s.mu.Lock()
+	s.reads++
+	s.stores = append(s.stores, storeRead{store: store, version: version})
+	if s.deps != nil {
+		s.deps.add(dependency{store: store, version: version})
+	}
+	s.mu.Unlock()
+}
+
+// noteMotion records one MotionValue.Current read.
+func (s *session) noteMotion(m *MotionValue, current float64) {
+	s.mu.Lock()
+	s.recordMotion(m, current)
+	if s.deps != nil {
+		s.deps.add(dependency{motion: m, current: current})
+	}
+	s.mu.Unlock()
+}
+
+// setPayload makes payload the route payload NavPayload reports and returns the
+// payload it replaced.
+func (s *session) setPayload(payload any) any {
+	s.mu.Lock()
+	previous := s.payload
+	s.payload = payload
+	s.mu.Unlock()
+	return previous
+}
+
+// payloadValue reports the route payload NavPayload returns.
+func (s *session) payloadValue() any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.payload
+}
+
+// takeScopeReads returns the dependency index and payload a scope session
+// recorded while its build ran.
+func (s *session) takeScopeReads() (*depIndex, any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deps, s.payload
+}
 
 // beginFrame opens a hook session for one frame. states resolves keyed stores for
 // UseStore and may be omitted by tests that do not use stores.
@@ -108,8 +190,9 @@ func beginFrame(env Env, states ...StateLookup) *session {
 	if len(states) > 0 {
 		lookup = states[0]
 	}
-	frameSession = &session{env: env, states: lookup}
-	return frameSession
+	session := &session{env: env, states: lookup}
+	frameSession.Store(session)
+	return session
 }
 
 // beginScopeSession opens the hook session for one scope build. It inherits the
@@ -132,7 +215,7 @@ func beginScopeSession(s *Scope, env Env) *session {
 		scope:   s,
 		payload: payload,
 	}
-	previous := frameSession
+	previous := currentSession()
 	if previous != nil {
 		if next.states == nil {
 			next.states = previous.states
@@ -141,11 +224,11 @@ func beginScopeSession(s *Scope, env Env) *session {
 			next.motions = previous.motions
 		}
 		if next.payload == nil {
-			next.payload = previous.payload
+			next.payload = previous.payloadValue()
 		}
 	}
 	next.parent = previous
-	frameSession = next
+	frameSession.Store(next)
 	return next
 }
 
@@ -156,10 +239,10 @@ func endScopeSession(session *session) {
 		endFrame()
 		return
 	}
-	frameSession = session.parent
+	frameSession.Store(session.parent)
 }
 
 // endFrame closes the hook session of the current frame.
 func endFrame() {
-	frameSession = nil
+	frameSession.Store(nil)
 }

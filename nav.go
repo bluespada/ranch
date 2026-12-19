@@ -58,10 +58,11 @@ func (p Page) Paint(painter *Painter) {
 // was opened by NavPush, NavModal, or NavPushAndRemove. It returns nil outside a
 // route frame and for the application base tree.
 func NavPayload() any {
-	if frameSession == nil {
+	session := currentSession()
+	if session == nil {
 		return nil
 	}
-	return frameSession.payload
+	return session.payloadValue()
 }
 
 // NavPush opens a page route showing content and waits until the route closes.
@@ -513,11 +514,10 @@ func routeTree(entry navEntry) Element {
 // renderComponent calls one route Component's Render inside the current frame
 // session, with the route payload available to NavPayload.
 func renderComponent(component Component, payload any) Element {
-	if frameSession != nil {
-		previous := frameSession.payload
-		frameSession.payload = payload
+	if session := currentSession(); session != nil {
+		previous := session.setPayload(payload)
 		defer func() {
-			frameSession.payload = previous
+			session.setPayload(previous)
 		}()
 	}
 	tree := component.Render()
@@ -542,11 +542,10 @@ func buildRoute(content Element, payload any) Element {
 	if build == nil {
 		return content
 	}
-	if frameSession != nil {
-		previous := frameSession.payload
-		frameSession.payload = payload
+	if session := currentSession(); session != nil {
+		previous := session.setPayload(payload)
 		defer func() {
-			frameSession.payload = previous
+			session.setPayload(previous)
 		}()
 	}
 	tree := build()

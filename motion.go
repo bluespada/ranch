@@ -96,16 +96,13 @@ func (m *MotionValue) Current() float64 {
 	if m == nil {
 		return 0
 	}
-	session := frameSession
+	session := currentSession()
 	if session != nil && session.motions != nil {
 		session.motions.register(m)
 	}
 	current := m.value()
 	if session != nil {
-		session.recordMotion(m, current)
-		if session.deps != nil {
-			session.deps.add(dependency{motion: m, current: current})
-		}
+		session.noteMotion(m, current)
 	}
 	return current
 }
@@ -164,10 +161,11 @@ func UseMotion(field *float64, target float64, transition Transition) float64 {
 	if field == nil {
 		return target
 	}
-	if frameSession == nil || frameSession.motions == nil {
+	session := currentSession()
+	if session == nil || session.motions == nil {
 		return *field
 	}
-	set := frameSession.motions
+	set := session.motions
 	value := set.fields[field]
 	if value == nil {
 		value = NewMotionValue(*field)

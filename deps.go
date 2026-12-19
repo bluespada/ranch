@@ -284,6 +284,13 @@ func (s *session) recordMotion(value *MotionValue, current float64) {
 // changed reports whether any recorded dependency still differs from the frame
 // that read it.
 func (s *session) changed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changedLocked()
+}
+
+// changedLocked is changed with the session lock already held.
+func (s *session) changedLocked() bool {
 	for _, read := range s.stateReads {
 		if read.changed() {
 			return true
@@ -310,15 +317,22 @@ func (s *session) changed() bool {
 // depsChanged reports whether a scope dependency recorded in this session
 // changed. A session without a scope dependency index reports false.
 func (s *session) depsChanged() bool {
-	return s != nil && s.deps != nil && s.deps.changed()
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deps != nil && s.deps.changed()
 }
 
 // needsFrame reports whether the next frame has to be rendered. A frame that
 // recorded no dependencies cannot be skipped, because the engine has nothing
 // to compare against.
 func (s *session) needsFrame() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if len(s.stateReads) == 0 && len(s.stores) == 0 && len(s.fields) == 0 && len(s.motionReads) == 0 {
 		return true
 	}
-	return s.changed()
+	return s.changedLocked()
 }

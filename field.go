@@ -121,15 +121,17 @@ func (f *Field[T]) load() (T, uint64) {
 // the field's current value and subscribes the current scope with the field's
 // version, so only scopes that read the field are rebuilt when it changes.
 // Outside a frame it still returns the current value and records nothing.
+//
+// Hooks belong to the render goroutine. A call from another goroutine while a
+// frame is being built returns the value and records into that frame under the
+// session lock, so it cannot crash or race the build; read a field from a worker
+// through its own accessor rather than through this hook.
 func UseField[T any](field *Field[T]) T {
 	value, version := field.load()
-	if frameSession == nil {
+	session := currentSession()
+	if session == nil {
 		return value
 	}
-	frameSession.reads++
-	frameSession.fields = append(frameSession.fields, fieldRead{field: field, version: version})
-	if frameSession.deps != nil {
-		frameSession.deps.add(dependency{field: field, version: version})
-	}
+	session.noteField(field, version)
 	return value
 }

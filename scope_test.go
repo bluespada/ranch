@@ -44,15 +44,15 @@ func newPhase4ScopeGraph() *phase4ScopeGraph {
 }
 
 func buildScopeWithSession(s *Scope) {
-	previous := frameSession
-	frameSession = beginFrame(Env{})
+	previous := currentSession()
+	beginFrame(Env{})
 	session := beginScopeSession(s, Env{})
 	if s.build != nil {
 		s.tree = s.build()
 	}
-	s.deps = session.deps
+	s.deps, _ = session.takeScopeReads()
 	s.built, s.built2, s.dirty = true, true, false
-	frameSession = previous
+	frameSession.Store(previous)
 }
 
 func TestPhase4LocalStateFieldSubscriptions(t *testing.T) {
@@ -177,14 +177,14 @@ func TestPhase4RetainedEffects(t *testing.T) {
 		value.Current()
 		return Animate{Children: []Element{Text{Child: "a"}}, DurationMs: 10, Transition: TransitionTween}
 	})
-	previous := frameSession
-	frameSession = beginFrame(Env{})
-	frameSession.motions = newMotionSet(nil)
+	previous := currentSession()
+	frame := beginFrame(Env{})
+	frame.motions = newMotionSet(nil)
 	session := beginScopeSession(scope, Env{})
 	scope.tree = scope.build()
-	scope.deps = session.deps
+	scope.deps, _ = session.takeScopeReads()
 	scope.captureEffects()
-	frameSession = previous
+	frameSession.Store(previous)
 	if len(scope.effects.motions) != 1 {
 		t.Fatalf("effects = %+v, want the motion registration retained", scope.effects)
 	}

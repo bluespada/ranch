@@ -23,7 +23,7 @@ func NewStore[T any](key string, initial T) (*Store[T], error) {
 	if key == "" {
 		return nil, ErrEmptyStoreKey
 	}
-	if frameSession != nil {
+	if currentSession() != nil {
 		return nil, ErrStoreInRender
 	}
 	return &Store[T]{key: key, value: initial}, nil
@@ -70,10 +70,11 @@ func (s *Store[T]) Update(mutate func(*T)) error {
 // dependency still matches.
 func UseStore[T any](key string) T {
 	var zero T
-	if frameSession == nil || frameSession.states == nil {
+	session := currentSession()
+	if session == nil || session.states == nil {
 		return zero
 	}
-	state, ok := frameSession.states.LookupState(key)
+	state, ok := session.states.LookupState(key)
 	if !ok {
 		return zero
 	}
@@ -81,14 +82,6 @@ func UseStore[T any](key string) T {
 	if !ok {
 		return zero
 	}
-	frameSession.reads++
-	version := store.Version()
-	frameSession.stores = append(frameSession.stores, storeRead{
-		store:   store,
-		version: version,
-	})
-	if frameSession.deps != nil {
-		frameSession.deps.add(dependency{store: store, version: version})
-	}
+	session.noteStore(store, store.Version())
 	return store.value
 }

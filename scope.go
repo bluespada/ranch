@@ -307,10 +307,10 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 	env := element.Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}
 	sf := &scopeFrame{owner: r, env: env, viewport: frame.Viewport,
 		rect: element.Rect{Width: frame.Rect.Width, Height: frame.Rect.Height}}
-	previous := frameSession
-	frameSession = beginFrame(env, r.rootStates)
-	frameSession.motions = r.motions
-	defer func() { endFrame(); frameSession = previous }()
+	previous := currentSession()
+	session := beginFrame(env, r.rootStates)
+	session.motions = r.motions
+	defer func() { endFrame(); frameSession.Store(previous) }()
 	if r.motions != nil {
 		r.motions.beginFrame()
 	}
@@ -341,7 +341,7 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 		r.retainScopeMotions(root)
 		r.motions.endFrame()
 	}
-	r.last = frameSession
+	r.last = currentSession()
 	// Return the cached element tree so the root node keeps its focus and hit-test identity.
 	r.cachedTree = root.tree
 	r.preparedTree = root.tree
@@ -537,12 +537,15 @@ func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {
 	env := r.frameEnv()
 	env.Element = s.measure
 	session := beginScopeSession(s, env)
-	if s.build != nil {
-		s.tree = s.build()
-	}
-	s.deps = session.deps
-	s.payload = session.payload
-	endScopeSession(session)
+	func() {
+		// Restore the enclosing session even when the build panics, so the
+		// recovered render loop does not leave a stale scope session active.
+		defer endScopeSession(session)
+		if s.build != nil {
+			s.tree = s.build()
+		}
+	}()
+	s.deps, s.payload = session.takeScopeReads()
 	if s.build != nil {
 		r.adoptScopeChildren(s)
 	}
