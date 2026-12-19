@@ -51,11 +51,10 @@ const cursorReportTimeout = 300 * time.Millisecond
 
 // quitKey reports whether a key press stops the loop.
 //
-// No key quits by default. When the application sets Config.CtrlCExit, Control-C
-// stops the loop, either as the control character a legacy terminal sends or as
-// c with the control modifier a Kitty terminal reports. An application overrides
-// it by binding the same combination, because its key handler runs before this
-// check.
+// Config.CtrlCExit makes Control-C stop the loop, either as the control
+// character a legacy terminal sends or as c with the control modifier a Kitty
+// terminal reports. An application overrides it by binding the same combination,
+// because its key handler runs before this check.
 func quitKey(key pkginput.Key, ctrlC bool) bool {
 	if !ctrlC {
 		return false
@@ -340,14 +339,14 @@ func (e *Engine) framePoint(mouse pkginput.Mouse) (element.Point, bool) {
 func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 	switch value := event.(type) {
 	case pkginput.Key:
-		e.forceDraw.Store(true)
 		if value.Kind == pkginput.KeyRelease {
-			if hooks.KeyRelease != nil {
-				hooks.KeyRelease(value)
-			}
 			return false
 		}
+		e.forceDraw.Store(true)
 		if e.inputKey(value) {
+			return false
+		}
+		if e.elementKey(value) {
 			return false
 		}
 		if hooks.KeyPress != nil && hooks.KeyPress(value) {
@@ -403,6 +402,63 @@ func selectionDamage(old, next *renderer.Selection) []element.Rect {
 	return rects
 }
 
+// resizePressedNode reports the deepest resizable node whose enabled edge covers
+// p. The walk matches Node.ResizeAt so the rect and limits belong to the node
+// whose handler will run.
+func resizePressedNode(n element.Node, p element.Point) (element.Node, bool) {
+	for i := len(n.Children) - 1; i >= 0; i-- {
+		child := n.Children[i]
+		if _, _, ok := child.ResizeAt(p); ok {
+			return resizePressedNode(child, p)
+		}
+		if child.BlocksInput() && child.Rect.Contains(p) {
+			return element.Node{}, false
+		}
+	}
+	if _, _, ok := n.ResizeAt(p); ok {
+		return n, true
+	}
+	return element.Node{}, false
+}
+
+// resolvedResizeSize reports the clamped total size for a resize drag, based on
+// the node's size at the press and the pointer's cumulative movement.
+func resolvedResizeSize(start element.Size, edges element.ResizeEdges, point, origin element.Point, limits element.ResizeLimits) element.Size {
+	size := start
+	if edges&(element.ResizeLeft|element.ResizeRight) != 0 {
+		delta := point.X - origin.X
+		if edges&element.ResizeLeft != 0 {
+			delta = -delta
+		}
+		size.Width += delta
+	}
+	if edges&(element.ResizeTop|element.ResizeBottom) != 0 {
+		delta := point.Y - origin.Y
+		if edges&element.ResizeTop != 0 {
+			delta = -delta
+		}
+		size.Height += delta
+	}
+	if limits != nil {
+		min, max := limits.ResizeLimits()
+		if min.Width > 0 && size.Width < min.Width {
+			size.Width = min.Width
+		}
+		if max.Width > 0 && size.Width > max.Width {
+			size.Width = max.Width
+		}
+		if min.Height > 0 && size.Height < min.Height {
+			size.Height = min.Height
+		}
+		if max.Height > 0 && size.Height > max.Height {
+			size.Height = max.Height
+		}
+	}
+	size.Width = max(size.Width, 0)
+	size.Height = max(size.Height, 0)
+	return size
+}
+
 // mouseEvent updates the text selection from a pointer event and dispatches a
 // click when the press ended without dragging. A selection starts only after the
 // pointer leaves the pressed cell and only when the node under the press, or one
@@ -421,10 +477,13 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			return
 		}
 		e.scrollDrag = nil
-		if handler, edges, ok := e.root.ResizeAt(point); ok {
+		if node, ok := resizePressedNode(e.root, point); ok {
+			handler, edges, _ := node.ResizeAt(point)
 			e.resizing = handler
 			e.resizeEdges = edges
-			e.resizeLast = point
+			e.resizeStart = node.Rect
+			e.resizeLimits, _ = node.Element.(element.ResizeLimits)
+			e.resizePoint = point
 			e.pressing = false
 			e.pressSelectable = false
 			e.selectBounds = element.Rect{}
@@ -433,8 +492,9 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.setPointer(pointerShapeFor(edges))
 			return
 		}
-		if drag, ok := e.root.ScrollBarAt(point); ok {
+		if drag, command, ok := e.root.ScrollBarAt(point); ok {
 			e.scrollDrag = drag
+			e.applyScrollCommand(command, e.nowTime())
 			e.pressing = true
 			e.pressPoint = point
 			e.pressSelectable = false
@@ -449,6 +509,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		e.selectBounds = element.Rect{}
 		e.dragged = false
 		e.setSelection(nil)
+		e.root.PressAt(point)
 		if bounds, ok := e.root.SelectRectAt(point); ok {
 			e.pressSelectable = true
 			e.selectBounds = bounds
@@ -464,25 +525,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			if !inside {
 				return
 			}
-			deltaX := point.X - e.resizeLast.X
-			deltaY := point.Y - e.resizeLast.Y
-			e.resizeLast = point
-			var delta element.Size
-			if e.resizeEdges&element.ResizeRight != 0 {
-				delta.Width += deltaX
-			}
-			if e.resizeEdges&element.ResizeLeft != 0 {
-				delta.Width -= deltaX
-			}
-			if e.resizeEdges&element.ResizeBottom != 0 {
-				delta.Height += deltaY
-			}
-			if e.resizeEdges&element.ResizeTop != 0 {
-				delta.Height -= deltaY
-			}
-			if delta.Width != 0 || delta.Height != 0 {
-				e.resizing(delta)
-			}
+			e.resizing(resolvedResizeSize(e.resizeStart.Size(), e.resizeEdges, point, e.resizePoint, e.resizeLimits))
 			return
 		}
 		if !e.pressing {
@@ -499,7 +542,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.dragged = true
 		}
 		if e.scrollDrag != nil {
-			e.scrollDrag(point)
+			e.applyScrollCommand(e.scrollDrag(point), e.nowTime())
 			return
 		}
 		if !e.pressSelectable {
@@ -533,6 +576,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		if e.resizing != nil {
 			e.resizing = nil
 			e.resizeEdges = 0
+			e.resizeLimits = nil
 			if e.config.Hover {
 				e.updatePointer(mouse)
 			} else {
@@ -573,6 +617,14 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		e.selectBounds = element.Rect{}
 		e.dragged = false
 	}
+}
+
+// elementKey sends a key to the deepest last-painted element that consumes it.
+func (e *Engine) elementKey(key pkginput.Key) bool {
+	if e.root.Element == nil {
+		return false
+	}
+	return e.root.OnKey(key)
 }
 
 // inputKey sends a key to the focused input and reports whether it handled the
@@ -628,6 +680,10 @@ func (e *Engine) storeInputValue(path []int, field element.Input) {
 		if current != nil {
 			current.Value = field.Value
 		}
+	case interface {
+		SetBuiltinInput(element.Input)
+	}:
+		current.SetBuiltinInput(field)
 	}
 }
 

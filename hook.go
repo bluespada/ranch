@@ -5,35 +5,6 @@ import (
 	"sync/atomic"
 )
 
-// UseState reads a component state field inside Render and records that the frame
-// depends on state:
-//
-//	func (app *App) Render() ranch.Element {
-//		count := ranch.UseState(&app.State.Count)
-//		...
-//	}
-//
-// Read state through the hook rather than through the field directly: the hook is
-// where a frame records what it looked at, which is what frame skipping uses. A
-// frame whose recorded reads still hold the same values is skipped before Render
-// runs.
-//
-// The hook is valid only while the engine renders a frame, on the goroutine that
-// runs Render. A call from anywhere else still returns the value: outside a frame
-// it records nothing, and during a frame it records into that frame safely. A
-// nil value returns the zero value.
-func UseState[T any](value *T) T {
-	if value == nil {
-		var zero T
-		return zero
-	}
-	current := *value
-	if session := currentSession(); session != nil {
-		session.noteState(value, current)
-	}
-	return current
-}
-
 // TerminalSize reports the size of the terminal window for the frame being
 // rendered, the value a browser calls innerWidth and innerHeight. Build a
 // responsive tree from it:
@@ -67,33 +38,17 @@ func currentEnv() Env {
 	return Env{}
 }
 
-// storeRead records which store version one frame read.
-type storeRead struct {
-	store   interface{ Version() uint64 }
-	version uint64
-}
-
-// fieldRead records which versioned field one frame read.
-type fieldRead struct {
-	field   interface{ Version() uint64 }
-	version uint64
-}
-
 // session records what one frame reads and the geometry it is rendered in.
 //
 // The render goroutine is the only writer while it builds the frame. Hooks
 // called from another goroutine record under mu, so a stray call returns a value
 // instead of racing the frame that is being built.
 type session struct {
-	mu          sync.Mutex
-	env         Env
-	reads       int
-	states      StateLookup
-	stores      []storeRead
-	fields      []fieldRead
-	motions     *motionSet
-	stateReads  []stateRead
-	motionReads []motionRead
+	mu      sync.Mutex
+	env     Env
+	stores  []storeRead
+	motions *motionSet
+	wake    func()
 	// deps is the dependency index of the scope whose callback is running. It is
 	// nil for a frame session opened by tests or outside a scope.
 	deps *depIndex
@@ -101,7 +56,7 @@ type session struct {
 	scopeTree any
 	// scope is the scope whose callback is running, if any.
 	scope *Scope
-	// payload is the payload of the route Page.Build is running for.
+	// payload is the payload of the route being rendered.
 	payload any
 	// parent is the session that was active when this scope session opened, so
 	// closing the scope restores the enclosing frame or parent scope session.
@@ -115,45 +70,58 @@ var frameSession atomic.Pointer[session]
 // currentSession reports the session of the frame being rendered, or nil.
 func currentSession() *session { return frameSession.Load() }
 
-// noteState records one UseState read.
-func (s *session) noteState(ptr any, current any) {
+// currentWake reports the frame loop's wake for the running render session.
+// The wake field is written once when the session opens and read from any
+// goroutine a stray hook call lands on, so the read goes through the session
+// lock the same way noteStore does.
+func currentWake() func() {
+	return currentWakeFor(currentSession())
+}
+
+// setWake installs the frame loop's wake under the session lock, matching
+// the locked read in currentWakeFor.
+func (s *session) setWake(wake func()) {
 	s.mu.Lock()
-	s.reads++
-	s.recordState(ptr, current)
-	if s.deps != nil {
-		s.deps.add(stateDep(ptr, current))
-	}
+	s.wake = wake
 	s.mu.Unlock()
 }
 
-// noteField records one UseField read.
-func (s *session) noteField(field interface{ Version() uint64 }, version uint64) {
-	s.mu.Lock()
-	s.reads++
-	s.fields = append(s.fields, fieldRead{field: field, version: version})
-	if s.deps != nil {
-		s.deps.add(dependency{field: field, version: version})
+// currentWakeFor reports session's wake under its lock, or nil for a nil session.
+func currentWakeFor(session *session) func() {
+	if session == nil {
+		return nil
 	}
-	s.mu.Unlock()
+	session.mu.Lock()
+	wake := session.wake
+	session.mu.Unlock()
+	return wake
 }
 
-// noteStore records one UseStore read.
-func (s *session) noteStore(store interface{ Version() uint64 }, version uint64) {
-	s.mu.Lock()
-	s.reads++
-	s.stores = append(s.stores, storeRead{store: store, version: version})
-	if s.deps != nil {
-		s.deps.add(dependency{store: store, version: version})
+// noteStore records one store dependency for the current frame and scope.
+func (s *session) noteStore[T, S any](store *Store[T], version uint64, selection any, versionOnly bool, read func(*S)) {
+	readCurrent := func() (any, bool) {
+		if read == nil {
+			return nil, false
+		}
+		var current S
+		read(&current)
+		return current, true
 	}
-	s.mu.Unlock()
-}
-
-// noteMotion records one MotionValue.Current read.
-func (s *session) noteMotion(m *MotionValue, current float64) {
 	s.mu.Lock()
-	s.recordMotion(m, current)
+	s.stores = append(s.stores, storeRead{
+		store:       store,
+		version:     version,
+		selected:    selection,
+		read:        readCurrent,
+		versionOnly: versionOnly,
+		volatile:    versionOnly,
+	})
 	if s.deps != nil {
-		s.deps.add(dependency{motion: m, current: current})
+		d := dependency{store: store, version: version, selected: selection, read: readCurrent}
+		if compare, ok := selection.(interface{ changed(any) bool }); ok {
+			d.changed = compare.changed
+		}
+		s.deps.add(d)
 	}
 	s.mu.Unlock()
 }
@@ -183,33 +151,25 @@ func (s *session) takeScopeReads() (*depIndex, any) {
 	return s.deps, s.payload
 }
 
-// beginFrame opens a hook session for one frame. states resolves keyed stores for
-// UseStore and may be omitted by tests that do not use stores.
-func beginFrame(env Env, states ...StateLookup) *session {
-	var lookup StateLookup
-	if len(states) > 0 {
-		lookup = states[0]
-	}
-	session := &session{env: env, states: lookup}
+// beginFrame opens a hook session for one frame.
+func beginFrame(env Env) *session {
+	session := &session{env: env}
 	frameSession.Store(session)
 	return session
 }
 
 // beginScopeSession opens the hook session for one scope build. It inherits the
-// frame's state lookup, motion set, and payload so route hooks keep working in
-// child scopes.
+// frame's motion set, wake, and payload so route hooks keep working in child
+// scopes.
 func beginScopeSession(s *Scope, env Env) *session {
-	var states StateLookup
 	var motions *motionSet
 	var payload any
 	if s != nil && s.owner != nil {
-		states = s.owner.rootStates
 		motions = s.owner.motions
 		payload = s.owner.navPayload()
 	}
 	next := &session{
 		env:     env,
-		states:  states,
 		motions: motions,
 		deps:    newDepIndex(),
 		scope:   s,
@@ -217,15 +177,13 @@ func beginScopeSession(s *Scope, env Env) *session {
 	}
 	previous := currentSession()
 	if previous != nil {
-		if next.states == nil {
-			next.states = previous.states
-		}
 		if next.motions == nil {
 			next.motions = previous.motions
 		}
 		if next.payload == nil {
 			next.payload = previous.payloadValue()
 		}
+		next.wake = currentWakeFor(previous)
 	}
 	next.parent = previous
 	frameSession.Store(next)

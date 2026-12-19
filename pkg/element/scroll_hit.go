@@ -1,34 +1,47 @@
 package element
 
-// Scrollable is implemented by elements that handle pointer wheel events. The set
-// is closed to this package: a new element that scrolls implements onWheel.
+// ScrollTargetPath is implemented by wrappers whose scrollable content is a
+// painted child. ScrollTargetPath returns the path the engine should scroll for
+// pointer input over the wrapper.
+type ScrollTargetPath interface {
+	ScrollTargetPath(path []int) []int
+}
+
+// ScrollCommand is one automatic scroll action produced by pointer input.
+type ScrollCommand struct {
+	// Path identifies the painted scroll view the action targets.
+	Path []int
+	// Delta adds rows or columns to the current offset when Fraction is false.
+	Delta int
+	// Fraction sets the offset as a fraction of the scroll range when true.
+	Fraction float64
+	// UseFraction selects Fraction over Delta.
+	UseFraction bool
+}
+
+// Scrollable is implemented by scrollable elements. The wheel is handled by
+// the engine, so the marker method has no callback.
 type Scrollable interface {
-	onWheel() func(delta int)
+	ScrollViewMarker()
 }
 
-func (s ScrollView) onWheel() func(delta int) {
-	return s.OnScroll
+func (s ScrollView) ScrollViewMarker() {}
+
+// ScrollAt reports the path of the deepest scrollable element covering p.
+func (n Node) ScrollAt(p Point) ([]int, bool) {
+	return n.scrollPath(p, nil)
 }
 
-// ScrollHandler reports the wheel handler of the element in n and whether it has
-// one.
-func ScrollHandler(n Node) (func(int), bool) {
-	scrollable, ok := n.Element.(Scrollable)
-	if !ok {
-		return nil, false
-	}
-	handler := scrollable.onWheel()
-	return handler, handler != nil
-}
-
-// ScrollAt reports the wheel handler of the deepest scrollable node whose rect
-// covers p, so the innermost view under the pointer scrolls first. It reports false
-// when no scrollable node is under p.
-func (n Node) ScrollAt(p Point) (func(int), bool) {
+// scrollPath walks the painted tree, tracking the child-index path so input can
+// address the engine-owned offset store. A scrollable matches on its layout
+// rect: the wheel over a view scrolls it even on cells its content left blank,
+// which matches how blocking layers claim the wheel by rect.
+func (n Node) scrollPath(p Point, path []int) ([]int, bool) {
 	for i := len(n.Children) - 1; i >= 0; i-- {
 		child := n.Children[i]
-		if handler, ok := child.ScrollAt(p); ok {
-			return handler, true
+		childPath := appendChildPath(path, i)
+		if found, ok := child.scrollPath(p, childPath); ok {
+			return found, true
 		}
 		if child.BlocksInput() && child.Rect.Contains(p) {
 			return nil, false
@@ -37,45 +50,49 @@ func (n Node) ScrollAt(p Point) (func(int), bool) {
 	if !n.Rect.Contains(p) {
 		return nil, false
 	}
-	handler, ok := ScrollHandler(n)
-	if !ok {
+	if _, ok := n.Element.(Scrollable); !ok {
 		return nil, false
 	}
-	return handler, true
+	return path, true
 }
 
-// scrollBarDraggable is implemented by elements whose scrollbar responds to a
-// pointer drag. The set is closed to this package: a new element implements
-// scrollBarDrag.
-type scrollBarDraggable interface {
-	scrollBarDrag(local Point, rect Rect, env Env) func(Point)
+// appendChildPath returns a fresh path for one node level.
+func appendChildPath(path []int, index int) []int {
+	next := make([]int, len(path)+1)
+	copy(next, path)
+	next[len(path)] = index
+	return next
 }
 
-// ScrollBarAt reports a scrollbar drag for the deepest scrollbar covering p. The
-// returned function takes pointer points in frame coordinates and calls the
-// scrollbar's OnScrollTo whenever the mapped fraction changes. It reports false
-// when p is not on a scrollbar that has an OnScrollTo handler.
-func (n Node) ScrollBarAt(p Point) (func(Point), bool) {
+// ScrollBarAt reports the click command and drag handler for a bar under p.
+func (n Node) ScrollBarAt(p Point) (func(Point) ScrollCommand, ScrollCommand, bool) {
+	return n.scrollBarAt(p, nil)
+}
+
+// scrollBarAt finds the deepest bar under p and maps the point to an offset.
+func (n Node) scrollBarAt(p Point, path []int) (func(Point) ScrollCommand, ScrollCommand, bool) {
 	for i := len(n.Children) - 1; i >= 0; i-- {
 		child := n.Children[i]
-		if drag, ok := child.ScrollBarAt(p); ok {
-			return drag, true
+		childPath := appendChildPath(path, i)
+		if drag, command, ok := child.scrollBarAt(p, childPath); ok {
+			return drag, command, true
 		}
 		if child.BlocksInput() && child.Rect.Contains(p) {
-			return nil, false
+			return nil, ScrollCommand{}, false
 		}
 	}
 	if !n.Ink.Contains(p) {
-		return nil, false
+		return nil, ScrollCommand{}, false
 	}
-	draggable, ok := n.Element.(scrollBarDraggable)
+	draggable, ok := n.Element.(ScrollBarDraggable)
 	if !ok {
-		return nil, false
+		return nil, ScrollCommand{}, false
 	}
 	local := Point{X: p.X - n.Rect.X, Y: p.Y - n.Rect.Y}
-	drag := draggable.scrollBarDrag(local, n.Rect, n.Env)
-	if drag == nil {
-		return nil, false
-	}
-	return drag, true
+	return draggable.ScrollBarDrag(local, n.Rect, n.Env, path)
+}
+
+// ScrollBarDraggable is implemented by elements whose bar reacts to a drag.
+type ScrollBarDraggable interface {
+	ScrollBarDrag(local Point, rect Rect, env Env, path []int) (func(Point) ScrollCommand, ScrollCommand, bool)
 }

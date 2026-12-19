@@ -97,24 +97,35 @@ const (
 	AnchorBottomRight
 )
 
-// BoxAlign places children across the main axis of a Box.
-type BoxAlign uint8
+// ScrollAxis selects the axis a scrollable element moves its content along.
+type ScrollAxis uint8
 
-// BoxAlign values. BoxAlignStretch is the zero value, so children get the full
-// cross axis unless the box asks otherwise.
+// Scroll axes. AxisVertical is the zero value.
 const (
-	// BoxAlignStretch gives every child the full cross axis of the box.
-	BoxAlignStretch BoxAlign = iota
-	// BoxAlignStart places the child at the start of the cross axis.
-	BoxAlignStart
-	// BoxAlignCenter centers the child on the cross axis.
-	BoxAlignCenter
-	// BoxAlignEnd places the child at the end of the cross axis.
-	BoxAlignEnd
+	// AxisVertical scrolls content up and down.
+	AxisVertical ScrollAxis = iota
+	// AxisHorizontal scrolls content left and right.
+	AxisHorizontal
 )
 
-// StylePadding is the space a Box reserves between its border and its children.
-type StylePadding struct {
+// Align places children across the main axis of a Box.
+type Align uint8
+
+// Align values. AlignStretch is the zero value, so children get the full cross
+// axis unless the box asks otherwise.
+const (
+	// AlignStretch gives every child the full cross axis of the box.
+	AlignStretch Align = iota
+	// AlignStart places the child at the start of the cross axis.
+	AlignStart
+	// AlignCenter centers the child on the cross axis.
+	AlignCenter
+	// AlignEnd places the child at the end of the cross axis.
+	AlignEnd
+)
+
+// Padding is the space a Box reserves between its border and its children.
+type Padding struct {
 	// Top is the number of empty rows above the children.
 	Top int
 	// Right is the number of empty columns to the right of the children.
@@ -126,12 +137,12 @@ type StylePadding struct {
 }
 
 // Horizontal reports the cells the padding uses on the left and the right.
-func (p StylePadding) Horizontal() int {
+func (p Padding) Horizontal() int {
 	return p.Left + p.Right
 }
 
 // Vertical reports the cells the padding uses on the top and the bottom.
-func (p StylePadding) Vertical() int {
+func (p Padding) Vertical() int {
 	return p.Top + p.Bottom
 }
 
@@ -335,23 +346,29 @@ type BoxStyle struct {
 	// Height fixes the outer height of the box, border and padding included, when
 	// positive. Zero fits the content.
 	Height int
+	// Grow is the share of free main-axis space this box takes inside a parent.
+	Grow int
+	// Shrink is the share of negative main-axis space this box absorbs inside a
+	// parent, capped by its minimum size on that axis.
+	Shrink int
+	// MinWidth and MaxWidth bound the width a box can take inside its parent. A
+	// nonpositive bound is ignored.
+	MinWidth, MaxWidth int
+	// MinHeight and MaxHeight bound the height a box can take inside its parent. A
+	// nonpositive bound is ignored.
+	MinHeight, MaxHeight int
 	// Justify distributes children along the main axis when the box has spare
 	// room from Width, Height, or the parent.
 	Justify Justify
 	// Align places children across the main axis. The zero value stretches
 	// them to the box.
-	Align BoxAlign
-	// Alignment places children across the cross axis when it carries a bit
-	// for that axis. For a column the left, center, and right bits apply. For a
-	// row the top, middle, and bottom bits apply. It takes precedence over
-	// Align when relevant bits are set.
-	Alignment Alignment
+	Align Align
 	// Padding is the space between the border and the children.
-	Padding StylePadding
+	Padding Padding
 	// Margin is the space reserved around the box, outside its border and
 	// background. The cells a margin covers belong to the parent, so a parent
 	// background shows through and the margin is transparent when there is none.
-	Margin StylePadding
+	Margin Padding
 	// Border is the frame drawn around the box.
 	Border BorderStyle
 	// Color colors the border.
@@ -359,33 +376,6 @@ type BoxStyle struct {
 	// Background fills the whole rect of the box, including padding and border
 	// cells.
 	Background style.Color
-}
-
-// crossAlign reports the BoxAlign used across the cross axis, preferring the
-// bits of Alignment when they name that axis.
-func (s BoxStyle) crossAlign() BoxAlign {
-	if s.Alignment != 0 {
-		if s.Flex == StyleFlexRow {
-			switch {
-			case s.Alignment&AlignmentMiddle == AlignmentMiddle:
-				return BoxAlignCenter
-			case s.Alignment&AlignmentBottom != 0:
-				return BoxAlignEnd
-			case s.Alignment&AlignmentTop != 0:
-				return BoxAlignStart
-			}
-			return s.Align
-		}
-		switch {
-		case s.Alignment&AlignmentCenter == AlignmentCenter:
-			return BoxAlignCenter
-		case s.Alignment&AlignmentRight != 0:
-			return BoxAlignEnd
-		case s.Alignment&AlignmentLeft != 0:
-			return BoxAlignStart
-		}
-	}
-	return s.Align
 }
 
 // borderAppearance reports the style the border is drawn with.

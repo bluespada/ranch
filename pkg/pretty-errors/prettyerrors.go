@@ -149,6 +149,9 @@ func readSource(file string, line int, radius int) ([]string, int, int) {
 		return nil, 0, 0
 	}
 	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if line < 1 || line > len(lines) {
+		return nil, 0, 0
+	}
 	first := max(line-radius, 1)
 	last := min(line+radius, len(lines))
 	kept := make([]string, 0, last-first+1)

@@ -147,7 +147,7 @@ func (i Input) paintPlaceholder(p *Painter, size Size) {
 		return
 	}
 	if r, marks, ok := runeAtCell(i.Placeholder, 0); ok {
-		p.SetCluster(offset, 0, r, marks, i.cursorStyle(base))
+		p.Advanced().SetCluster(offset, 0, r, marks, i.cursorStyle(base))
 	}
 }
 
@@ -227,7 +227,7 @@ func (i Input) paintMultiLine(p *Painter, size Size, lines, originals []string, 
 func (i Input) paintCursorAt(p *Painter, offset, row int, view inputLineView, base style.Style) {
 	x := offset + view.cursorCol
 	if r, marks, ok := runeAtCell(view.text, view.cursorCol); ok {
-		p.SetCluster(x, row, r, marks, i.cursorStyle(base))
+		p.Advanced().SetCluster(x, row, r, marks, i.cursorStyle(base))
 		return
 	}
 	p.Set(x, row, ' ', i.cursorStyle(base))

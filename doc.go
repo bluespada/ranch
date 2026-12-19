@@ -27,8 +27,8 @@
 // The node types live in pkg/element and pkg/style. This package re-exports the
 // ones a tree needs, so an application can be written with one import.
 //
-// No key stops the loop by default. Options.CtrlCExit makes Control-C quit, and
-// an application binds any quit key with Keybinds and ranch.Quit. Runtime.Quit
+// Control-C stops the loop by default. Options.DisableCtrlCExit opts out, and
+// an application handles any quit key with OnKey and ranch.Quit. Runtime.Quit
 // stops the loop from code. When no frame is pending, the loop waits for input,
 // resize, or a wake signal.
 package ranch

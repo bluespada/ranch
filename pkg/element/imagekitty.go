@@ -170,7 +170,7 @@ func (i Image) paintKitty(p *Painter, img image.Image, x, y, cols, rows int, sin
 			if col == 0 {
 				marks = string(kittyDiacritic(row)) + string(kittyDiacritic(0))
 			}
-			p.SetCluster(x+col, y+row, kittyPlaceholder, marks, st)
+			p.Advanced().SetCluster(x+col, y+row, kittyPlaceholder, marks, st)
 		}
 	}
 	return true

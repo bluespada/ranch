@@ -5,6 +5,7 @@ import (
 	"io"
 	"reflect"
 	"sync/atomic"
+	"time"
 
 	"github.com/bluespada/ranch/internal/engine"
 	"github.com/bluespada/ranch/pkg/element"
@@ -43,12 +44,13 @@ type Options struct {
 	// the alternate screen on a terminal, inline drawing otherwise.
 	ScreenMode ScreenMode
 	// MaxFPS caps scheduled frame draws per second. Input and resize draw
-	// immediately. Zero and negative values draw at 30 frames per second; values
+	// immediately. Zero and negative values draw at 60 frames per second; values
 	// above 240 are clamped to 240.
 	MaxFPS int
-	// CtrlCExit makes Control-C stop the loop. It is off by default, and no
-	// other key stops the loop unless the application binds it and calls Quit.
-	CtrlCExit bool
+	// DisableCtrlCExit keeps Control-C from stopping the loop, which is the
+	// default otherwise. An application can bind any other key itself and call
+	// Quit.
+	DisableCtrlCExit bool
 	// ClearOnExit erases the last inline frame and deletes the images the run
 	// transmitted when the loop ends. Without it, the last inline frame stays on
 	// screen and transmitted images stay in the terminal so placeholder cells in
@@ -63,15 +65,15 @@ type Options struct {
 	// printed when Out is not a terminal, and Render returns the *PanicError as
 	// usual either way.
 	Debug bool
-	// Mouse asks the terminal to report pointer events so OnClick runs. It is off by
-	// default because reporting takes the mouse from the terminal: while it is on,
-	// dragging over text selects inside the application instead of in the terminal.
-	Mouse bool
-	// Hover asks the terminal to report pointer motion without a button, so the
-	// engine can change the pointer shape while it hovers a resizable edge. It
-	// requires Mouse. It is off by default because terminals send much more motion
-	// input in this mode.
-	Hover bool
+	// DisableMouse keeps the terminal from reporting pointer events, so OnClick
+	// does not run. Mouse reporting is on by default and takes the mouse from the
+	// terminal: dragging over text selects inside the application instead of in
+	// the terminal.
+	DisableMouse bool
+	// DisableHover keeps the terminal from reporting pointer motion without a
+	// button, so the pointer shape does not change over resizable edges. Hover
+	// is on by default and requires Mouse.
+	DisableHover bool
 	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. A terminal that accelerates wheel input itself always moves one row.
@@ -106,8 +108,8 @@ type Runtime struct {
 	last *session
 	// component is the application whose Render builds the implicit root scope.
 	component Component
-	// rootStates resolves keyed stores for scope hooks.
-	rootStates StateLookup
+	// rootKey is the application component the key router falls back to.
+	rootKey Component
 	// scopeRoot is the implicit root scope around Component.Render and nav layers.
 	scopeRoot *Scope
 	// cachedTree is the root element reused when no scope needs rebuilding.
@@ -120,17 +122,11 @@ type Runtime struct {
 	scopeGeneration uint64
 	// preparedTree is the tree Prepare selected for the next frame.
 	preparedTree Element
-	// usesScopes reports that Render returned a *Scope and the runtime owns a graph.
+	// usesScopes reports that a retained scope was built and the runtime owns a graph.
 	usesScopes bool
 	// lastFrame is the frame context used to replay a full fallback build after
 	// Prepare has already checked scope dependencies.
 	lastFrame engine.Frame
-	// appliers and applyState are replayed before an incremental full fallback.
-	appliers   []func()
-	applyState func()
-	// stateApplied records that Prepare already ran the apply steps for this
-	// frame, so a fallback builder does not run custom apply callbacks twice.
-	stateApplied bool
 	// forceRoot asks the next scope check to rebuild the root scope even when
 	// no recorded dependency changed, which is what Wake promises. Wake is
 	// called from other goroutines, so it is atomic.
@@ -146,11 +142,11 @@ func New(opts Options) (*Runtime, error) {
 	prepared, err := engine.New(engine.Config{
 		Mode:          opts.ScreenMode,
 		MaxFPS:        opts.MaxFPS,
-		CtrlCExit:     opts.CtrlCExit,
+		CtrlCExit:     !opts.DisableCtrlCExit,
 		ClearOnExit:   opts.ClearOnExit,
 		Debug:         opts.Debug,
-		Mouse:         opts.Mouse,
-		Hover:         opts.Hover,
+		Mouse:         !opts.DisableMouse,
+		Hover:         !opts.DisableMouse && !opts.DisableHover,
 		WheelLines:    opts.WheelLines,
 		In:            opts.In,
 		Out:           opts.Out,
@@ -174,26 +170,21 @@ func New(opts Options) (*Runtime, error) {
 //
 // The argument is a Component, a static Element, or a func() Element. A Component
 // is the usual choice because its tree is rebuilt on every frame. A Component that
-// implements Mounted or Unmounted gets its lifecycle driven by the loop, and
-// every state registered through StateSet is bound and applied by the loop.
+// implements Mounted or Unmounted gets its lifecycle driven by the loop.
 func (r *Runtime) Render(application any) error {
 	component, err := asComponent(application)
 	if err != nil {
 		return err
 	}
-	appliers := r.bindUsedStates(component)
-	hooks := hooksOf(component)
+	hooks := r.hooksOf(component)
 	hooks.Animating = r.animating
-	hooks.Prepare = r.prepareFrame(applyStateUpdates(component), appliers)
+	hooks.Prepare = r.prepareFrame()
 	r.component = component
-	if lookup, ok := component.(StateLookup); ok {
-		r.rootStates = lookup
-	}
+	r.rootKey = component
 	r.last = nil
 	r.scopeRoot = &Scope{owner: r, implicit: true, dirty: true, build: r.rootBuild()}
 	r.usesScopes = false
 	r.forceRoot.Store(false)
-	r.stateApplied = false
 	r.preparedTree = nil
 	r.cachedTree = nil
 	r.navRevision = r.nav.revision()
@@ -202,13 +193,13 @@ func (r *Runtime) Render(application any) error {
 	activeRuntime.Store(r)
 	defer activeRuntime.CompareAndSwap(r, nil)
 	err = r.engine.Run(r.frameOf(component), hooks)
-	r.nav.shutdown(ErrNavigatorClosed)
+	r.nav.shutdown()
 	return err
 }
 
 // Quit asks the running loop to stop after the current frame, the same way
-// Control-C does. Call it from a key handler, so an application binds its own
-// quit key, or from any goroutine. It does nothing when no loop is running.
+// Control-C does. Call it from an OnKey handler, so an application handles its
+// own quit key, or from any goroutine. It does nothing when no loop is running.
 func Quit() {
 	if r := activeRuntime.Load(); r != nil {
 		r.Quit()
@@ -223,34 +214,18 @@ func (r *Runtime) Quit() {
 	r.engine.RequestQuit()
 }
 
-// applyStateUpdates returns the component's state actor apply step, or a no-op
-// for a component that does not implement Stateful.
-func applyStateUpdates(component Component) func() {
-	if stateful, ok := component.(Stateful); ok {
-		return stateful.ApplyStateUpdates
-	}
-	return func() {}
-}
-
-// prepareFrame builds the engine Prepare hook. It steps the motion values and
-// applies queued state updates before the engine decides whether to draw, then
-// reports whether the frame's recorded dependencies changed. It returns true
+// prepareFrame builds the engine Prepare hook. It steps the motion values before
+// the engine decides whether to draw, then reports whether the frame's recorded
+// dependencies changed. It returns true
 // while an animation is moving or the animation settled during this step, so
 // the final frame is still drawn.
-func (r *Runtime) prepareFrame(apply func(), appliers []func()) func(engine.Frame) engine.PrepareResult {
+func (r *Runtime) prepareFrame() func(engine.Frame) engine.PrepareResult {
 	return func(frame engine.Frame) engine.PrepareResult {
 		animating := r.motions != nil && r.motions.active()
 		if r.motions != nil {
 			r.motions.step(frame.Delta)
 		}
 		r.lastFrame = frame
-		r.appliers = appliers
-		r.applyState = apply
-		for _, applier := range appliers {
-			applier()
-		}
-		apply()
-		r.stateApplied = true
 		r.nav.prepare()
 
 		result := r.prepareScopes(frame)
@@ -265,42 +240,6 @@ type PrepareResult = engine.PrepareResult
 // original root-frame skipping contract available to applications and tests.
 func needsFrame(result PrepareResult) bool { return result.Frames }
 
-// bindUsedStates binds every state a component registered through StateSet and
-// returns the apply step of each one that can apply queued mutations. A state
-// registered with StateSet.Use is applied by the runtime before every frame, so
-// a component does not need an ApplyStateUpdates method.
-func (r *Runtime) bindUsedStates(component Component) []func() {
-	user, ok := component.(StateUser)
-	if !ok {
-		return nil
-	}
-	var appliers []func()
-	for _, state := range user.UsedStates() {
-		r.BindState(state)
-		if applier, ok := state.(interface{ Apply() }); ok {
-			appliers = append(appliers, applier.Apply)
-		}
-	}
-	return appliers
-}
-
-// bindRouteComponent binds the states a pushed route component registered and
-// returns the apply steps run before each frame.
-func (r *Runtime) bindRouteComponent(component Component) (appliers []func()) {
-	if user, ok := component.(StateUser); ok {
-		for _, state := range user.UsedStates() {
-			r.BindState(state)
-			if applier, ok := state.(interface{ Apply() }); ok {
-				appliers = append(appliers, applier.Apply)
-			}
-		}
-	}
-	if stateful, ok := component.(Stateful); ok {
-		appliers = append(appliers, stateful.ApplyStateUpdates)
-	}
-	return appliers
-}
-
 // Flush sends buffered frame bytes to the terminal. Render flushes after every
 // frame, so this is only needed for output written between frames.
 func (r *Runtime) Flush() error {
@@ -313,36 +252,62 @@ func (r *Runtime) Close() error {
 	return r.engine.Close()
 }
 
-// WakeBinder is state that can wake the frame loop. Embedding State promotes
-// BindWake, so a struct that embeds State satisfies this interface.
+// Frames reports how many frames the current or last run completed.
+func (r *Runtime) Frames() uint64 {
+	if r == nil || r.engine == nil {
+		return 0
+	}
+	return r.engine.Frames()
+}
+
+// NotifyResize asks the running loop to reread the terminal size.
+func (r *Runtime) NotifyResize() {
+	if r == nil || r.engine == nil {
+		return
+	}
+	r.engine.ResizeNotifier()
+}
+
+// SetFrameClock replaces the animation clock and time source before Render.
+func (r *Runtime) SetFrameClock(clock *element.AnimationClock, now func() time.Time) {
+	if r == nil || r.engine == nil {
+		return
+	}
+	r.engine.SetClock(clock, now)
+}
+
+// SetFrameCompletion installs a callback run after each completed frame.
+func (r *Runtime) SetFrameCompletion(fn func(uint64)) {
+	if r == nil || r.engine == nil {
+		return
+	}
+	r.engine.SetCompletion(fn)
+}
+
+// WakeBinder is a value that accepts the frame loop's wake callback through
+// BindWake, usually so its changes ask the loop to recheck dependencies.
 type WakeBinder interface {
 	BindWake(func())
 }
 
-// BindState makes updates to state ask the frame loop to check the frame's
-// recorded dependencies, so a mutation queued from a goroutine draws without
-// waiting for the next tick when it changes something the frame read. Bind every
-// State the component reads, before Render.
-//
-// When a State is bound, its updates call WakeState so the loop checks the
-// frame's recorded dependencies. An application that changes an unbound plain
-// field calls Runtime.Wake after the change instead; the loop blocks when no
-// frame is pending.
-func (r *Runtime) BindState(state WakeBinder) {
-	if r == nil || r.engine == nil || isNilBinder(state) {
+// BindState gives binder the frame loop's wake callback, so its updates ask the
+// loop to check the frame's recorded dependencies. Call it before Render with a
+// value that implements BindWake; a nil binder does nothing. Values that do not
+// bind a wake callback use Runtime.Wake after a change instead.
+func (r *Runtime) BindState(binder WakeBinder) {
+	if r == nil || r.engine == nil || isNilBinder(binder) {
 		return
 	}
-	state.BindWake(r.engine.WakeState)
+	binder.BindWake(r.engine.WakeState)
 	r.engine.EnableWake()
 }
 
-// isNilBinder reports whether state is nil, including an interface holding a
-// typed nil pointer.
-func isNilBinder(state WakeBinder) bool {
-	if state == nil {
+// isNilBinder reports whether binder is nil, including a typed nil pointer.
+func isNilBinder(binder WakeBinder) bool {
+	if binder == nil {
 		return true
 	}
-	value := reflect.ValueOf(state)
+	value := reflect.ValueOf(binder)
 	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
@@ -383,23 +348,12 @@ func (r *Runtime) SelectedText() string {
 // is needed. prepareFrame builds the incremental scope plan first and fills the
 // cached root tree; the engine calls this builder only on a full fallback.
 func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Element {
-	var states StateLookup
-	if lookup, ok := component.(StateLookup); ok {
-		states = lookup
-	}
 	return func(frame engine.Frame) element.Element {
 		if r.preparedTree != nil {
-			r.stateApplied = false
 			return r.preparedTree
 		}
-		if r.applyState != nil && !r.stateApplied {
-			for _, applier := range r.appliers {
-				applier()
-			}
-			r.applyState()
-		}
-		r.stateApplied = false
-		session := beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, states)
+		session := beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()})
+		session.setWake(r.engine.WakeState)
 		session.motions = r.motions
 		defer endFrame()
 		if r.motions != nil {
@@ -421,8 +375,8 @@ func (r *Runtime) frameEnv() element.Env {
 }
 
 // navPayload reports the payload of the top route for a scope built outside a
-// route callback. Page and Component builders still set the exact payload on the
-// frame session before calling their own Build or Render.
+// route callback. Component builders still set the exact payload on the frame
+// session before calling their own Render.
 func (r *Runtime) navPayload() any {
 	if r == nil || r.nav == nil {
 		return nil
@@ -439,26 +393,29 @@ func (r *Runtime) animating() bool {
 	return r.motions != nil && r.motions.active()
 }
 
-// hooksOf reports the lifecycle and input callbacks a component implements.
-func hooksOf(component Component) engine.Hooks {
-	hooks := engine.Hooks{KeyPress: keyPressHandler(component)}
-	if focuser, ok := component.(InputFocuser); ok {
-		hooks.FocusedInput = func(input element.Input, focused bool) {
-			if focused {
-				focuser.OnInputFocus(input)
-				return
-			}
-			focuser.OnInputBlur(input)
+// keyPress routes a key through the active routes and then the root component.
+// The engine owns input typing and quit keys around this callback.
+func (r *Runtime) keyPress(key Key) bool {
+	for _, component := range r.nav.keyRoutes() {
+		if handler, ok := component.(KeyHandler); ok && handler.OnKey(key) {
+			return true
 		}
 	}
+	if handler, ok := r.rootKey.(KeyHandler); ok {
+		return handler.OnKey(key)
+	}
+	return false
+}
+
+// hooksOf reports the lifecycle callbacks a component implements and installs
+// the runtime's key router.
+func (r *Runtime) hooksOf(component Component) engine.Hooks {
+	hooks := engine.Hooks{KeyPress: r.keyPress}
 	if mounted, ok := component.(Mounted); ok {
 		hooks.Mount = mounted.OnMount
 	}
 	if unmounted, ok := component.(Unmounted); ok {
 		hooks.Unmount = unmounted.OnUnmount
-	}
-	if releaser, ok := component.(KeyReleaser); ok {
-		hooks.KeyRelease = releaser.OnKeyRelease
 	}
 	return hooks
 }

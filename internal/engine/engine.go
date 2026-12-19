@@ -23,7 +23,7 @@ import (
 
 // DefaultMaxFPS is the frame rate the engine draws at when the application does
 // not ask for one.
-const DefaultMaxFPS = 30
+const DefaultMaxFPS = 60
 
 // maxFPS bounds a frame rate that would only burn CPU.
 const maxFPS = 240
@@ -56,13 +56,6 @@ type Hooks struct {
 	// application handled the key, which keeps the engine from applying its own
 	// quit keys.
 	KeyPress func(key pkginput.Key) bool
-	// KeyRelease runs for every key release a terminal reports.
-	KeyRelease func(key pkginput.Key)
-	// FocusedInput runs after a frame when the input that owns focus changes.
-	// It receives the input that gained or lost focus and whether it gained it.
-	// A switch from one input to another calls it for the old input and then
-	// the new one.
-	FocusedInput func(input element.Input, focused bool)
 	// Animating reports whether an animation still needs frames. While it returns
 	// true the loop keeps drawing at the frame rate instead of going idle.
 	Animating func() bool
@@ -161,13 +154,12 @@ type Config struct {
 	// Nothing is printed when Out is not a terminal.
 	Debug bool
 	// Mouse asks the terminal to report pointer events, which is what makes OnClick
-	// run. It is off by default because reporting takes the mouse away from the
-	// terminal: while it is on, dragging over text selects it inside the application
-	// instead of in the terminal.
+	// run. Reporting takes the mouse away from the terminal: while it is on, dragging
+	// over text selects it inside the application instead of in the terminal.
 	Mouse bool
 	// Hover asks the terminal to report pointer motion without a button, so the
 	// engine can change the pointer shape over resizable box edges. It requires
-	// Mouse.
+	// Mouse. The caller chooses the default.
 	Hover bool
 	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
@@ -225,8 +217,6 @@ type Engine struct {
 	focusActive bool
 	// focusPath is the child-index path to the focused input on the last frame.
 	focusPath []int
-	// focusInput is the focused input on the last frame, passed to blur hooks.
-	focusInput element.Input
 	// defaultCursor is the caret the engine owns for a focused Input whose
 	// Cursor is nil.
 	defaultCursor element.InputCursor
@@ -255,8 +245,16 @@ type Engine struct {
 	prevWindowTop int
 	// wheel turns wheel events into a row count.
 	wheel wheelScroll
+	// scroll owns offsets and activity for automatic scroll views.
+	scroll scrollState
 	// now is the clock the wheel accelerator reads; nil means time.Now.
 	now func() time.Time
+	// manualResize carries synthetic terminal size changes into the frame loop.
+	manualResize chan struct{}
+	// frames counts completed frames for callers that need to wait for a draw.
+	frames atomic.Uint64
+	// completion runs after each frame with the count of completed frames.
+	completion func(uint64)
 	// printStart reports that the first inline frame still has to print its whole content,
 	// so a first frame taller than the screen leaves its rows in the terminal.
 	printStart bool
@@ -279,16 +277,20 @@ type Engine struct {
 	// dragged reports whether the press moved to another cell, which separates a
 	// click from a drag.
 	dragged bool
-	// scrollDrag maps pointer points to the active scrollbar's OnScrollTo, or nil
-	// when the press did not land on a scrollbar.
-	scrollDrag func(element.Point)
+	// scrollDrag maps pointer points to automatic scroll commands, or nil when
+	// the press did not land on a scrollbar.
+	scrollDrag func(element.Point) element.ScrollCommand
 	// resizing is the edge handler the pointer is dragging, or nil when no resize
 	// is active.
 	resizing func(element.Size)
 	// resizeEdges are the box edges the active resize drag moves.
 	resizeEdges element.ResizeEdges
-	// resizeLast is the frame cell of the previous motion event of a resize drag.
-	resizeLast element.Point
+	// resizeStart is the node rect at the press that started the resize drag.
+	resizeStart element.Rect
+	// resizeLimits bounds the size resolved by the active resize drag.
+	resizeLimits element.ResizeLimits
+	// resizePoint is the frame cell where the active resize press landed.
+	resizePoint element.Point
 	// pointer is the mouse pointer shape last sent to the terminal, empty when
 	// none has been sent.
 	pointer string
@@ -369,11 +371,12 @@ func New(config Config) (*Engine, error) {
 	}
 	config.MaxFPS = min(config.MaxFPS, maxFPS)
 	return &Engine{
-		config:    config,
-		wake:      make(chan struct{}, 1),
-		stateWake: make(chan struct{}, 1),
-		layout:    element.NewLayoutCache(),
-		clock:     element.NewAnimationClock(),
+		config:       config,
+		wake:         make(chan struct{}, 1),
+		stateWake:    make(chan struct{}, 1),
+		manualResize: make(chan struct{}, 1),
+		layout:       element.NewLayoutCache(),
+		clock:        element.NewAnimationClock(),
 	}, nil
 }
 
@@ -410,6 +413,31 @@ func (e *Engine) WakeState() {
 func (e *Engine) EnableWake() {
 	e.wakeBound.Store(true)
 }
+
+// ResizeNotifier asks the loop to reread the terminal size. It never blocks.
+func (e *Engine) ResizeNotifier() {
+	if e.manualResize == nil {
+		return
+	}
+	select {
+	case e.manualResize <- struct{}{}:
+	default:
+	}
+}
+
+// Frames reports how many frames completed in the current or last run.
+func (e *Engine) Frames() uint64 { return e.frames.Load() }
+
+// SetClock replaces the animation clock and time source. Call it before Run.
+func (e *Engine) SetClock(clock *element.AnimationClock, now func() time.Time) {
+	if clock != nil {
+		e.clock = clock
+	}
+	e.now = now
+}
+
+// SetCompletion installs a callback run after each completed frame.
+func (e *Engine) SetCompletion(fn func(uint64)) { e.completion = fn }
 
 // Run draws the tree its argument returns on every frame until the user quits,
 // then restores the terminal. hooks may be zero.
@@ -556,12 +584,9 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 				if err := e.drawPlan(root, plan, build); err != nil {
 					return err
 				}
-				focusChanged := e.applyFocusedInput(hooks)
-				if focusChanged {
-					e.forceDraw.Store(true)
-				}
-				dirty = e.animating(hooks) || focusChanged
-				immediate = focusChanged
+				_ = e.applyFocusedInput()
+				dirty = e.animating(hooks)
+				immediate = false
 				stopTimer()
 				continue
 			}
@@ -596,6 +621,10 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 			// Coalesce a window-drag burst into one forced repaint.
 			drainResize(resizes)
 			e.viewRevision++
+			e.resize()
+			dirty = true
+			immediate = true
+		case <-e.manualResize:
 			e.resize()
 			dirty = true
 			immediate = true
@@ -684,7 +713,6 @@ func (e *Engine) start() error {
 	e.focusKnown = false
 	e.focusActive = false
 	e.focusPath = nil
-	e.focusInput = element.Input{}
 	e.defaultCursor = element.InputCursor{}
 	e.defaultCursorPath = nil
 	e.defaultCursorValue = ""
@@ -789,9 +817,10 @@ func (e *Engine) animating(hooks Hooks) bool {
 	return e.clock != nil && e.clock.Active()
 }
 
-// applyFocusedInput calls the focus hook when the focused input changed since
-// the last frame and records the focused input for the next frame.
-func (e *Engine) applyFocusedInput(hooks Hooks) bool {
+// applyFocusedInput records the focused input for the next frame and queues
+// caret damage when the focused path changes, so a cached tree repaints both
+// caret positions. It returns whether the focus changed.
+func (e *Engine) applyFocusedInput(hooks ...Hooks) bool {
 	field, path, ok := focusedInputPath(e.root, nil)
 	if !ok {
 		path = nil
@@ -802,34 +831,21 @@ func (e *Engine) applyFocusedInput(hooks Hooks) bool {
 	oldCaret, _ := e.caretRect(e.focusPath, e.defaultCursor, e.defaultCursorValue)
 	newCaret, _ := e.caretRect(path, inputEndCursor(field.Value), field.Value)
 	e.addViewDamage(oldCaret, newCaret)
-	changed := false
-	if hooks.FocusedInput != nil {
-		if e.focusKnown && e.focusActive {
-			hooks.FocusedInput(e.focusInput, false)
-			changed = true
-		}
-		if ok {
-			hooks.FocusedInput(field, true)
-			changed = true
-		}
-	}
 	e.focusKnown = true
 	e.focusActive = ok
 	e.focusPath = path
 	if ok {
-		e.focusInput = field
 		e.defaultCursor = inputEndCursor(field.Value)
 		e.defaultCursorPath = slices.Clone(path)
 		e.defaultCursorValue = field.Value
 		e.defaultCursorActive = true
 	} else {
-		e.focusInput = element.Input{}
 		e.defaultCursor = element.InputCursor{}
 		e.defaultCursorPath = nil
 		e.defaultCursorValue = ""
 		e.defaultCursorActive = false
 	}
-	return changed
+	return false
 }
 
 // caretRect resolves the painted cell of a caret from its node path. A focused
@@ -911,6 +927,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	}
 	frameEnv := element.WithAnimationClock(element.WithLayoutCache(element.Env{Terminal: viewport, Graphics: e.graphics.graphics()}, e.layout), e.clock)
 	frameEnv = element.WithInputCursor(frameEnv, e.resolveDefaultInputCursor)
+	frameEnv = element.WithScrollOffset(frameEnv, e)
 	measured := tree.Measure(element.Constraints{
 		MaxWidth: viewport.Width,
 		Env:      frameEnv,
@@ -988,13 +1005,13 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		for _, rect := range e.viewDamage {
 			hint = hint.Union(rect)
 		}
-		painter.SetDamage(hint)
+		painter.Advanced().SetDamage(hint)
 	}
 	if !fullRepaint && len(plan.Regions) > 0 {
-		painter.SetDamage(regionBounds(plan.Regions, e.back.Size()))
+		painter.Advanced().SetDamage(regionBounds(plan.Regions, e.back.Size()))
 	}
 	e.back.FinishFrame(e.front)
-	if painter.DamageMiss() {
+	if painter.Advanced().DamageMiss() {
 		fullRepaint = true
 		e.back.Prepare(e.front, viewport.Width, treeHeight)
 		e.restoreRetained(&plan)
@@ -1006,7 +1023,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		e.selection.Highlight(e.back)
 	}
 	e.frame = element.Rect{Width: viewport.Width, Height: treeHeight}
-	e.nodes = painter.Nodes()
+	e.nodes = painter.Advanced().Nodes()
 	e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
 	if e.config.Mouse && e.output && !e.mouse {
 		if err := e.enableMouse(); err != nil {
@@ -1062,6 +1079,10 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	e.cacheSelectedText()
 	e.drawn = true
 	e.drawnViewRevision = e.viewRevision
+	count := e.frames.Add(1)
+	if e.completion != nil {
+		e.completion(count)
+	}
 	return nil
 }
 

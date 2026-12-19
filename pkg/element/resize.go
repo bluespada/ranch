@@ -4,7 +4,7 @@ package element
 // with |.
 type ResizeEdges uint8
 
-// Resize edges. A Box with no Resize set uses ResizeRight and ResizeBottom.
+// Resize edges. ResizeNone means the element is not resizable.
 const (
 	// ResizeTop lets the pointer drag the top edge.
 	ResizeTop ResizeEdges = 1 << iota
@@ -14,43 +14,54 @@ const (
 	ResizeBottom
 	// ResizeLeft lets the pointer drag the left edge.
 	ResizeLeft
+
+	// ResizeNone selects no edges, so dragging does not resize.
+	ResizeNone ResizeEdges = 0
+	// ResizeHoriz selects the left and right edges.
+	ResizeHoriz = ResizeLeft | ResizeRight
+	// ResizeVert selects the top and bottom edges.
+	ResizeVert = ResizeTop | ResizeBottom
+	// ResizeBoth selects all four edges.
+	ResizeBoth = ResizeTop | ResizeRight | ResizeBottom | ResizeLeft
 )
 
-// defaultResizeEdges are the edges a resizable box uses when Resize is zero.
-const defaultResizeEdges = ResizeRight | ResizeBottom
-
 // Resizable is implemented by elements whose edge reacts to a pointer drag.
-// Box and Table implement it, and a custom element can too by returning the
-// handler to run on a drag and the edges that can be grabbed. The element must
-// paint the cells it wants draggable, because a drag only starts on its ink.
+// The handler receives the resolved total size the element should take.
 type Resizable interface {
 	ResizeHandle() (func(Size), ResizeEdges)
 }
 
+// ResizeLimits is an optional interface for elements that bound the size a drag
+// can resolve. Zero in either dimension means that dimension is unbounded.
+type ResizeLimits interface {
+	ResizeLimits() (min, max Size)
+}
+
 // ResizeHandle implements Resizable.
 func (b Box) ResizeHandle() (func(Size), ResizeEdges) {
-	edges := b.Resize
-	if edges == 0 {
-		edges = defaultResizeEdges
-	}
-	return b.OnResize, edges
+	return b.OnResize, b.Resize
 }
 
 // ResizeHandle implements Resizable.
 func (t Table[T]) ResizeHandle() (func(Size), ResizeEdges) {
-	edges := t.Resize
-	if edges == 0 {
-		edges = defaultResizeEdges
-	}
-	return t.OnResize, edges
+	return t.OnResize, t.Resize
+}
+
+// ResizeLimits implements ResizeLimits with the box style bounds.
+func (b Box) ResizeLimits() (lower, upper Size) {
+	return Size{Width: max(b.Style.MinWidth, 0), Height: max(b.Style.MinHeight, 0)},
+		Size{Width: max(b.Style.MaxWidth, 0), Height: max(b.Style.MaxHeight, 0)}
+}
+
+// ResizeLimits implements ResizeLimits with unbounded sizes.
+func (t Table[T]) ResizeLimits() (lower, upper Size) {
+	return Size{}, Size{}
 }
 
 // ResizeAt reports the resize handler of the deepest resizable node whose
 // enabled edge covers p, together with the edges the drag moves. A point inside
-// the box, or on an edge the box did not enable, reports false.
-//
-// A drag only starts on a painted cell, matching clicks and selection, so a
-// border or background marks the edge the pointer can grab.
+// the box, or on an edge the box did not enable, reports false. A blocked child
+// covering p stops the walk before the node is considered.
 func (n Node) ResizeAt(p Point) (func(Size), ResizeEdges, bool) {
 	for i := len(n.Children) - 1; i >= 0; i-- {
 		child := n.Children[i]
@@ -61,15 +72,12 @@ func (n Node) ResizeAt(p Point) (func(Size), ResizeEdges, bool) {
 			return nil, 0, false
 		}
 	}
-	if !n.Ink.Contains(p) {
-		return nil, 0, false
-	}
 	resizable, ok := n.Element.(Resizable)
 	if !ok {
 		return nil, 0, false
 	}
 	handler, edges := resizable.ResizeHandle()
-	if handler == nil {
+	if handler == nil || edges == 0 {
 		return nil, 0, false
 	}
 	hit := edgeAt(n.Rect, p, edges)

@@ -25,6 +25,10 @@ type (
 	BoxStyle = element.BoxStyle
 	// Text draws a word wrapped string.
 	Text = element.Text
+	// Span is one styled run of text inside Spans.
+	Span = element.Span
+	// Spans draws styled runs of text.
+	Spans = element.Spans
 	// Link draws a label as an OSC 8 terminal hyperlink.
 	Link = element.Link
 	// TextStyle is the appearance of a Text.
@@ -53,40 +57,38 @@ type (
 	ImageProtocol = element.ImageProtocol
 	// BlendMode selects how an image tint combines with pixels.
 	BlendMode = element.BlendMode
-	// Alignment places content in the space it was given.
-	Alignment = element.Alignment
 	// Anchor names the corner where a border label sits.
 	Anchor = element.Anchor
 	// Table draws typed rows as aligned columns.
 	Table[T any] = element.Table[T]
-	// Column describes one column of a Table.
-	Column[T any] = element.Column[T]
 	// TableStyle is the appearance of a Table.
 	TableStyle = element.TableStyle
 	// TableVariant selects the border style of a Table.
 	TableVariant = element.TableVariant
 	// Animate cycles through child frames on the frame clock.
 	Animate = element.Animate
-	// ScrollView shows one window of a taller child.
-	ScrollView = element.ScrollView
 	// ScrollStyle is the layout and scrolling behavior of a ScrollView.
 	ScrollStyle = element.ScrollStyle
 	// ScrollPhysics selects how a ScrollView treats an offset outside its content.
 	ScrollPhysics = element.ScrollPhysics
 	// ScrollBarStyle selects the scrollbar a ScrollView draws.
 	ScrollBarStyle = element.ScrollBarStyle
-	// Align places a cell inside a table column.
+	// Align places a cell inside a table column and Box children across the
+	// cross axis.
 	Align = element.Align
 	// Justify distributes Box children along the main axis.
 	Justify = element.Justify
-	// BoxAlign places Box children across the main axis.
-	BoxAlign = element.BoxAlign
 	// ResizeEdges selects the Box edges a pointer drag can move.
 	ResizeEdges = element.ResizeEdges
+	// Resizable is implemented by elements whose edge reacts to a pointer drag.
+	// ResizeEdges selects the edges a drag can grab.
+	Resizable = element.Resizable
+	// ResizeLimits is implemented by elements that bound the size a drag resolves.
+	ResizeLimits = element.ResizeLimits
 	// Flex is the axis a box stacks its children along.
 	Flex = element.Flex
-	// StylePadding is the space between a border and its children.
-	StylePadding = element.StylePadding
+	// Padding is the space between a border and its children.
+	Padding = element.Padding
 	// BorderStyle is the frame a box draws: BorderOutline, BorderNone, or
 	// BorderStyleCustom.
 	BorderStyle = element.BorderStyle
@@ -105,6 +107,18 @@ type (
 	ScrollBarCustom = element.ScrollBarCustom
 	// ScrollBarMetrics is the scroll state a custom scrollbar draws from.
 	ScrollBarMetrics = element.ScrollBarMetrics
+	// Virtual supplies scroll items on demand for automatic virtualization.
+	Virtual = element.Virtual
+	// ScrollAxis selects the axis a scrollable element moves along.
+	ScrollAxis = element.ScrollAxis
+	// ScrollOffsetStore supplies an offset owned outside the element tree.
+	ScrollOffsetStore = element.ScrollOffsetStore
+	// Scrollable marks an element as a scroll view for automatic wheel routing.
+	Scrollable = element.Scrollable
+	// ScrollBarDraggable marks an element whose bar handles pointer drags.
+	ScrollBarDraggable = element.ScrollBarDraggable
+	// ScrollCommand is an automatic scroll action routed by the engine.
+	ScrollCommand = element.ScrollCommand
 	// Constraints bound a measure pass.
 	Constraints = element.Constraints
 	// Env is the geometry one element is laid out in: the terminal window, the box
@@ -116,26 +130,6 @@ type (
 	ImageGraphics = element.ImageGraphics
 	// ImageSink receives the transmissions and usage of one frame's images.
 	ImageSink = element.ImageSink
-	// Builder builds a reusable flat tree that paints as an Element.
-	Builder = element.Builder
-	// BuilderRoot is the Element handle for one flat Builder node.
-	BuilderRoot = element.BuilderRoot
-	// BuilderNodeID identifies one node in a Builder.
-	BuilderNodeID = element.BuilderNodeID
-	// BuilderKind is the built-in element a flat Builder node draws.
-	BuilderKind = element.BuilderKind
-	// BuilderBoxConfig is the reusable state of a built-in Box node.
-	BuilderBoxConfig = element.BuilderBoxConfig
-	// BuilderTextConfig is the reusable state of a built-in Text node.
-	BuilderTextConfig = element.BuilderTextConfig
-	// BuilderInputConfig is the reusable state of a built-in Input node.
-	BuilderInputConfig = element.BuilderInputConfig
-	// BuilderImageConfig is the reusable state of a built-in Image node.
-	BuilderImageConfig = element.BuilderImageConfig
-	// BuilderTableConfig is the reusable state of a built-in Table node.
-	BuilderTableConfig = element.BuilderTableConfig
-	// BuilderScrollViewConfig is the reusable state of a built-in ScrollView node.
-	BuilderScrollViewConfig = element.BuilderScrollViewConfig
 	// Node is one element of a painted frame with the rect it occupied.
 	Node = element.Node
 	// Point is a cell position.
@@ -174,6 +168,11 @@ func InputCursorEnd(value string) InputCursor {
 	return element.InputCursorEnd(value)
 }
 
+// WrapSpans breaks styled runs into lines no wider than width cells.
+func WrapSpans(spans []Span, width int) [][]Span {
+	return element.WrapSpans(spans, width)
+}
+
 // Text overflow modes.
 const (
 	// TextOverflowWrap wraps text to fit the width and is the zero value.
@@ -196,14 +195,22 @@ const (
 	TableVariantGrid = element.TableVariantGrid
 )
 
-// Table cell alignments.
+// Alignments. AlignLeft, AlignCenter, and AlignRight place table cells in a
+// column; AlignStretch, AlignStart, AlignCenter, and AlignEnd place Box children
+// across the cross axis.
 const (
 	// AlignLeft places a cell at the start of its column and is the zero value.
-	AlignLeft = element.AlignLeft
+	AlignLeft = element.TableAlignLeft
 	// AlignRight places a cell at the end of its column.
-	AlignRight = element.AlignRight
-	// AlignCenter centers a cell in its column.
+	AlignRight = element.TableAlignRight
+	// AlignCenter centers a cell in its column or a Box child on its cross axis.
 	AlignCenter = element.AlignCenter
+	// AlignStretch gives a Box child the full cross axis and is the zero value.
+	AlignStretch = element.AlignStretch
+	// AlignStart places a Box child at the start of the cross axis.
+	AlignStart = element.AlignStart
+	// AlignEnd places a Box child at the end of the cross axis.
+	AlignEnd = element.AlignEnd
 )
 
 // Box justification values.
@@ -218,39 +225,6 @@ const (
 	JustifySpaceBetween = element.JustifySpaceBetween
 	// JustifyBetween is another name for JustifySpaceBetween.
 	JustifyBetween = element.JustifyBetween
-)
-
-// Built-in Builder node kinds.
-const (
-	BuilderKindBox        = element.BuilderKindBox
-	BuilderKindText       = element.BuilderKindText
-	BuilderKindInput      = element.BuilderKindInput
-	BuilderKindImage      = element.BuilderKindImage
-	BuilderKindTable      = element.BuilderKindTable
-	BuilderKindScrollView = element.BuilderKindScrollView
-	BuilderKindCustom     = element.BuilderKindCustom
-)
-
-// NewBuilder returns an empty reusable flat-tree builder with room for
-// capacity nodes.
-func NewBuilder(capacity int) *Builder {
-	return element.NewBuilder(capacity)
-}
-
-// Alignment values. Combine horizontal and vertical bits with |.
-const (
-	// AlignmentLeft places content at the left edge.
-	AlignmentLeft Alignment = element.AlignmentLeft
-	// AlignmentRight places content at the right edge.
-	AlignmentRight Alignment = element.AlignmentRight
-	// AlignmentCenter centers content horizontally.
-	AlignmentCenter Alignment = element.AlignmentCenter
-	// AlignmentTop places content at the top edge.
-	AlignmentTop Alignment = element.AlignmentTop
-	// AlignmentBottom places content at the bottom edge.
-	AlignmentBottom Alignment = element.AlignmentBottom
-	// AlignmentMiddle centers content vertically.
-	AlignmentMiddle Alignment = element.AlignmentMiddle
 )
 
 // Border label anchors.
@@ -313,16 +287,12 @@ const (
 	BorderVariantRounded = element.BorderVariantRounded
 )
 
-// Box cross-axis alignment values.
+// Scroll axes.
 const (
-	// BoxAlignStretch gives every child the full cross axis and is the zero value.
-	BoxAlignStretch = element.BoxAlignStretch
-	// BoxAlignStart places children at the start of the cross axis.
-	BoxAlignStart = element.BoxAlignStart
-	// BoxAlignCenter centers children on the cross axis.
-	BoxAlignCenter = element.BoxAlignCenter
-	// BoxAlignEnd places children at the end of the cross axis.
-	BoxAlignEnd = element.BoxAlignEnd
+	// AxisVertical scrolls content up and down and is the zero value.
+	AxisVertical = element.AxisVertical
+	// AxisHorizontal scrolls content left and right.
+	AxisHorizontal = element.AxisHorizontal
 )
 
 // Scroll physics values.
@@ -357,6 +327,14 @@ const (
 	ResizeBottom = element.ResizeBottom
 	// ResizeLeft lets the pointer drag the left edge.
 	ResizeLeft = element.ResizeLeft
+	// ResizeNone disables resizing.
+	ResizeNone = element.ResizeNone
+	// ResizeHoriz selects the left and right edges.
+	ResizeHoriz = element.ResizeHoriz
+	// ResizeVert selects the top and bottom edges.
+	ResizeVert = element.ResizeVert
+	// ResizeBoth selects all four edges.
+	ResizeBoth = element.ResizeBoth
 )
 
 // Colors. ColorDefault leaves the terminal's own color in place.
@@ -402,4 +380,16 @@ func RGB(r, g, b uint8) Color {
 // emoji modifier adds only the cells its cluster spans.
 func StringWidth(s string) int {
 	return element.StringWidth(s)
+}
+
+// RuneWidth reports how many terminal cells r occupies on its own.
+func RuneWidth(r rune) int {
+	return element.RuneWidth(r)
+}
+
+// NewPainter returns a painter for rect inside frame, clipped to the frame
+// bounds. It is how a test paints an element headlessly and records its nodes;
+// the runtime builds its own painters internally.
+func NewPainter(frame Frame, rect Rect) *Painter {
+	return element.NewPainter(frame, rect)
 }

@@ -5,111 +5,114 @@ import (
 	"slices"
 )
 
-// maxSnapshotDepth bounds how deep a UseState value is copied. A value nested
+// maxSnapshotDepth bounds how deep a selector result is copied. A value nested
 // deeper, or one that contains a cycle, is recorded as volatile and always
 // requests a frame instead of being compared wrongly.
 const maxSnapshotDepth = 64
 
-// stateRead records one UseState read: the pointer it read and a snapshot of
-// the value. The snapshot is a deep copy so a mutation through a slice or map
-// changes the current value while leaving the snapshot untouched.
-type stateRead struct {
-	ptr      any
-	value    any
-	volatile bool
+// storeRead records the store version and selection observed by one frame.
+type storeRead struct {
+	store       any
+	version     uint64
+	selected    any
+	read        func() (any, bool)
+	versionOnly bool
+	volatile    bool
 }
 
-// changed reports whether the field still holds the value the frame read.
-func (r stateRead) changed() bool {
-	if r.volatile {
-		return true
-	}
-	if equal, ok := scalarEqual[bool](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := scalarEqual[string](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := scalarEqual[int](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := scalarEqual[int32](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := scalarEqual[int64](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := scalarEqual[uint32](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := scalarEqual[uint64](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := scalarEqual[float32](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := scalarEqual[float64](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := sliceEqual[string](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := sliceEqual[byte](r.ptr, r.value); ok {
-		return !equal
-	}
-	if equal, ok := sliceEqual[int](r.ptr, r.value); ok {
-		return !equal
-	}
-	elem := reflect.ValueOf(r.ptr).Elem()
-	if !elem.IsValid() || !elem.CanInterface() {
-		return true
-	}
-	return !reflect.DeepEqual(r.value, elem.Interface())
-}
-
-// scalarEqual compares a pointer to a scalar with its recorded snapshot. The
-// boolean reports whether the read uses a supported fast path.
-func scalarEqual[T comparable](ptr, snapshot any) (bool, bool) {
-	value, ok := ptr.(*T)
-	if !ok {
-		return false, false
-	}
-	want, ok := snapshot.(T)
-	if !ok {
-		return false, false
-	}
-	return *value == want, true
-}
-
-// sliceEqual compares a pointer to a slice of comparable values with its
-// recorded snapshot, keeping the nil distinction reflect.DeepEqual makes.
-func sliceEqual[T comparable](ptr, snapshot any) (bool, bool) {
-	value, ok := ptr.(*[]T)
-	if !ok {
-		return false, false
-	}
-	want, ok := snapshot.([]T)
-	if !ok {
-		return false, false
-	}
-	if (*value == nil) != (want == nil) {
-		return false, true
-	}
-	return slices.Equal(*value, want), true
-}
-
-// motionRead records one MotionValue.Current read and the value it returned.
-type motionRead struct {
-	value   *MotionValue
-	current float64
-}
-
-// changed reports whether the motion value moved since the frame read it.
-func (r motionRead) changed() bool {
-	if r.value == nil {
+// changed reports whether the store's selection differs from the recorded one.
+func (r storeRead) changed() bool {
+	store, ok := r.store.(interface{ Version() uint64 })
+	if ok && store.Version() == r.version {
 		return false
 	}
-	return r.value.value() != r.current
+	if r.versionOnly || r.volatile {
+		return true
+	}
+	current, ok := r.read()
+	if !ok {
+		return true
+	}
+	if selected, ok := r.selected.(interface{ volatileSelection() bool }); ok && selected.volatileSelection() {
+		return true
+	}
+	if compare, ok := r.selected.(interface{ changed(any) bool }); ok {
+		return compare.changed(current)
+	}
+	return true
+}
+
+// scalarEqual compares a value to its recorded snapshot. The boolean reports
+// whether the comparison uses a supported fast path.
+func scalarEqual[S comparable](value, snapshot any) (bool, bool) {
+	current, ok := value.(S)
+	if !ok {
+		return false, false
+	}
+	want, ok := snapshot.(S)
+	if !ok {
+		return false, false
+	}
+	return current == want, true
+}
+
+// sliceEqual compares a slice of comparable values with its recorded snapshot,
+// keeping the nil distinction reflect.DeepEqual makes.
+func sliceEqual[S comparable](value, snapshot any) (bool, bool) {
+	current, ok := value.([]S)
+	if !ok {
+		return false, false
+	}
+	want, ok := snapshot.([]S)
+	if !ok {
+		return false, false
+	}
+	if (current == nil) != (want == nil) {
+		return false, true
+	}
+	return slices.Equal(current, want), true
+}
+
+// equalSnapshot compares a value with a recorded snapshot using scalar and
+// slice fast paths, falling back to reflect.DeepEqual.
+func equalSnapshot(snapshot, current any) bool {
+	if equal, ok := scalarEqual[bool](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := scalarEqual[string](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := scalarEqual[int](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := scalarEqual[int32](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := scalarEqual[int64](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := scalarEqual[uint32](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := scalarEqual[uint64](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := scalarEqual[float32](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := scalarEqual[float64](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := sliceEqual[string](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := sliceEqual[byte](current, snapshot); ok {
+		return equal
+	}
+	if equal, ok := sliceEqual[int](current, snapshot); ok {
+		return equal
+	}
+	return reflect.DeepEqual(snapshot, current)
 }
 
 // snapshotValue copies value so later mutations cannot alter the snapshot. It
@@ -157,7 +160,7 @@ func cloneValue(v reflect.Value, depth int, seen map[cloneKey]bool) (reflect.Val
 	}
 	switch v.Kind() {
 	case reflect.Bool,
-		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
 		reflect.Float32, reflect.Float64,
 		reflect.Complex64, reflect.Complex128,
@@ -266,23 +269,8 @@ func cloneValue(v reflect.Value, depth int, seen map[cloneKey]bool) (reflect.Val
 	}
 }
 
-// recordState records one UseState read for frame skipping.
-func (s *session) recordState(ptr any, value any) {
-	snapshot, ok := snapshotValue(value)
-	s.stateReads = append(s.stateReads, stateRead{
-		ptr:      ptr,
-		value:    snapshot,
-		volatile: !ok,
-	})
-}
-
-// recordMotion records one MotionValue.Current read for frame skipping.
-func (s *session) recordMotion(value *MotionValue, current float64) {
-	s.motionReads = append(s.motionReads, motionRead{value: value, current: current})
-}
-
-// changed reports whether any recorded dependency still differs from the frame
-// that read it.
+// changed reports whether any recorded dependency differs from the frame that
+// read it.
 func (s *session) changed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -291,22 +279,7 @@ func (s *session) changed() bool {
 
 // changedLocked is changed with the session lock already held.
 func (s *session) changedLocked() bool {
-	for _, read := range s.stateReads {
-		if read.changed() {
-			return true
-		}
-	}
 	for _, read := range s.stores {
-		if read.store.Version() != read.version {
-			return true
-		}
-	}
-	for _, read := range s.fields {
-		if read.field.Version() != read.version {
-			return true
-		}
-	}
-	for _, read := range s.motionReads {
 		if read.changed() {
 			return true
 		}
@@ -331,7 +304,7 @@ func (s *session) depsChanged() bool {
 func (s *session) needsFrame() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.stateReads) == 0 && len(s.stores) == 0 && len(s.fields) == 0 && len(s.motionReads) == 0 {
+	if len(s.stores) == 0 {
 		return true
 	}
 	return s.changedLocked()

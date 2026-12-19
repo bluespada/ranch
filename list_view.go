@@ -1,0 +1,236 @@
+package ranch
+
+import (
+	"sync"
+
+	"github.com/bluespada/ranch/pkg/element"
+	pkginput "github.com/bluespada/ranch/pkg/input"
+)
+
+// listViewKeyHeights holds the viewport height for key handling, which has no
+// painter. Paint uses its own rect so views sharing a cursor store stay separate.
+var listViewKeyHeights = struct {
+	mu sync.Mutex
+	m  map[*Store[int]]int
+}{m: make(map[*Store[int]]int)}
+
+func setListViewHeight(cursor *Store[int], height int) {
+	if cursor == nil {
+		return
+	}
+	listViewKeyHeights.mu.Lock()
+	listViewKeyHeights.m[cursor] = height
+	listViewKeyHeights.mu.Unlock()
+}
+
+func listViewKeyHeight(cursor *Store[int]) int {
+	listViewKeyHeights.mu.Lock()
+	defer listViewKeyHeights.mu.Unlock()
+	return listViewKeyHeights.m[cursor]
+}
+
+// ListView shows a lazily built list of rows in a scrollable viewport.
+type ListView struct {
+	// Style is the layout and scrolling behavior of the view.
+	Style ScrollStyle
+	// Count is the number of rows.
+	Count int
+	// Row builds one row. It runs only for rows near the visible window.
+	Row func(i int) Element
+	// RowHeight is a fixed row extent in cells. Zero measures rows lazily.
+	RowHeight int
+	// Offset is the optional scroll store. A nil store leaves it engine-owned.
+	Offset *Store[int]
+	// Cursor is the optional selected row index.
+	Cursor *Store[int]
+	// Focus restricts key handling to frames when it is true.
+	Focus *Store[bool]
+	// CenterCursor keeps the cursor row centered in the viewport.
+	CenterCursor bool
+	// OnSelect runs when Enter confirms the cursor row.
+	OnSelect func(i int)
+}
+
+// viewportHeight reports the viewport of a list, falling back to the painter's
+// height. Painted lists carry their own viewport, so views sharing a cursor
+// store cannot overwrite each other's height.
+func (l ListView) viewportHeight(p *Painter) int {
+	if l.Style.Height > 0 {
+		return l.Style.Height
+	}
+	if p == nil {
+		return 0
+	}
+	return p.Size().Height
+}
+
+// Measure implements Element.
+func (l ListView) Measure(c Constraints) Size {
+	return l.scrollView().Measure(c)
+}
+
+// Paint implements Element. It clamps stores and centers the cursor before the
+// shared view applies its own scroll physics.
+func (l ListView) Paint(p *Painter) {
+	l.clamp()
+	if l.CenterCursor && l.Cursor != nil {
+		viewport := l.viewportHeight(p)
+		offset := l.centeredOffset(viewport)
+		current := element.ScrollOffsetAt(p)
+		if l.Offset != nil {
+			current = l.Offset.Get()
+		}
+		if offset != current {
+			if l.Offset != nil {
+				l.Offset.Set(offset)
+			} else {
+				element.SetScrollOffset(p, offset)
+			}
+		}
+	}
+	l.scrollView().Paint(p)
+}
+
+// Items reports the view's rows to the shared virtualization path.
+func (l ListView) Items() Element { return listItems{list: l} }
+
+// ScrollViewMarker marks the list as a scrollable element for wheel routing.
+func (l ListView) ScrollViewMarker() {}
+
+// ScrollOffsetValue reports the list's application-owned offset.
+func (l ListView) ScrollOffsetValue() int { return l.Offset.Get() }
+
+// ScrollOffsetSet writes the list's application-owned offset.
+func (l ListView) ScrollOffsetSet(offset int) { l.Offset.Set(offset) }
+
+// HasScrollOffsetStore reports whether the list has an application-owned offset.
+func (l ListView) HasScrollOffsetStore() bool { return l.Offset != nil }
+
+// ScrollExtent reports the content extent and viewport for scrollbar mapping.
+func (l ListView) ScrollExtent(size Size, env Env) (int, int) {
+	return l.scrollView().ScrollExtent(size, env)
+}
+
+// ScrollBarDrag implements element.ScrollBarDraggable for the list.
+func (l ListView) ScrollBarDrag(local Point, rect Rect, env Env, path []int) (func(Point) ScrollCommand, ScrollCommand, bool) {
+	return l.scrollView().ScrollBarDrag(local, rect, env, path)
+}
+
+// OnKey implements element.KeyHandler without a painted rect. It falls back to
+// the configured viewport height for page keys.
+func (l ListView) OnKey(key pkginput.Key) bool { return l.onKey(key, 0) }
+
+// OnKeyRect implements element.KeyRectHandler. Keys act only when Focus is true,
+// or when Focus is nil and this list is the topmost handler the engine reaches.
+func (l ListView) OnKeyRect(key pkginput.Key, rect element.Rect) bool {
+	return l.onKey(key, rect.Height)
+}
+
+func (l ListView) onKey(key pkginput.Key, paintedHeight int) bool {
+	if l.Cursor == nil || l.Count <= 0 {
+		return false
+	}
+	if l.Focus != nil && !l.Focus.Get() {
+		return false
+	}
+	l.clamp()
+	next := l.cursorValue()
+	viewport := paintedHeight
+	if l.Style.Height > 0 {
+		viewport = l.Style.Height
+	}
+	if viewport <= 0 {
+		viewport = listViewKeyHeight(l.Cursor)
+	}
+	page := max(viewport/max(l.RowHeight, 1), 1)
+	switch key.Code {
+	case pkginput.KeyUp:
+		next--
+	case pkginput.KeyDown:
+		next++
+	case pkginput.KeyPgUp:
+		next -= page
+	case pkginput.KeyPgDown:
+		next += page
+	case pkginput.KeyHome:
+		next = 0
+	case pkginput.KeyEnd:
+		next = l.Count - 1
+	case pkginput.KeyEnter:
+		if l.OnSelect != nil {
+			l.OnSelect(next)
+		}
+		return true
+	default:
+		return false
+	}
+	l.Cursor.Set(min(max(next, 0), l.Count-1))
+	return true
+}
+
+// clamp bounds the cursor and the optional offset to the current row count.
+func (l ListView) clamp() {
+	if l.Count <= 0 {
+		if l.Cursor != nil && l.Cursor.Get() != 0 {
+			l.Cursor.Set(0)
+		}
+		if l.Offset != nil && l.Offset.Get() != 0 {
+			l.Offset.Set(0)
+		}
+		return
+	}
+	if l.Cursor == nil {
+		return
+	}
+	cursor := l.cursorValue()
+	if l.Cursor.Get() != cursor {
+		l.Cursor.Set(cursor)
+	}
+}
+
+// cursorValue reports the clamped cursor index.
+func (l ListView) cursorValue() int {
+	return min(max(l.Cursor.Get(), 0), max(l.Count-1, 0))
+}
+
+// centeredOffset reports the offset that centers the cursor row in viewport.
+func (l ListView) centeredOffset(viewport int) int {
+	extent := l.Count * max(l.RowHeight, 1)
+	offset := l.cursorValue()*max(l.RowHeight, 1) - viewport/2
+	return min(max(offset, 0), max(extent-viewport, 0))
+}
+
+// scrollView wraps the row source in the shared ScrollView/Virtual core.
+func (l ListView) scrollView() ScrollView {
+	return ScrollView{Style: l.Style, Child: l.Items(), Offset: l.Offset}
+}
+
+// listItems adapts Row and RowHeight to the shared Virtual protocol.
+type listItems struct {
+	list ListView
+}
+
+// Measure implements Element. The shared view measures rows on demand.
+func (v listItems) Measure(Constraints) Size { return Size{} }
+
+// Paint implements Element. The shared view paints each visible row itself.
+func (v listItems) Paint(*Painter) {}
+
+// ItemCount implements element.Virtual.
+func (v listItems) ItemCount() int { return max(v.list.Count, 0) }
+
+// Item implements element.Virtual.
+func (v listItems) Item(i int) Element {
+	if i < 0 || i >= v.list.Count || v.list.Row == nil {
+		return nil
+	}
+	return v.list.Row(i)
+}
+
+// ItemExtent implements element.Virtual.
+func (v listItems) ItemExtent(i int) int {
+	if i < 0 || i >= v.list.Count {
+		return 0
+	}
+	return max(v.list.RowHeight, 0)
+}

@@ -40,7 +40,7 @@ func (b *Builder) paintNode(id BuilderNodeID, p *Painter) {
 func paintBuilderText(c *BuilderTextConfig, p *Painter) {
 	size := p.Size()
 	appearance := c.Style.appearance()
-	wrap := c.wrapStyle()
+	wrap := c.Style.Wrap
 	if wrap == (WrapStyle{}) && size.Height > 0 && singleLineText(c.Text, size.Width) {
 		offset := c.Style.Alignment.horizontalOffset(len(c.Text), size.Width)
 		p.Text(offset, 0, c.Text, appearance)
@@ -60,25 +60,10 @@ func paintBuilderText(c *BuilderTextConfig, p *Painter) {
 	}
 }
 
-// wrapStyle merges the direct text fields over the style wrap settings.
-func (c *BuilderTextConfig) wrapStyle() WrapStyle {
-	wrap := c.Style.Wrap
-	if c.Overflow != TextOverflowWrap {
-		wrap.Overflow = c.Overflow
-	}
-	if c.MaxLine > 0 {
-		wrap.MaxLine = c.MaxLine
-	}
-	if c.SoftWrap {
-		wrap.SoftWrap = true
-	}
-	return wrap
-}
-
 // layout returns the visible lines of built-in Text, reusing c's scratch
 // slices across frames.
 func (c *BuilderTextConfig) layout(cache *LayoutCache, width int) ([]string, []bool) {
-	wrap := c.wrapStyle()
+	wrap := c.Style.Wrap
 	if wrap == (WrapStyle{}) {
 		if cache == nil {
 			return WrapText(c.Text, width), nil
@@ -271,7 +256,7 @@ func paintBuilderBox(b *Builder, id BuilderNodeID, p *Painter) {
 		mainAvailable, crossAvailable = inner.Width, inner.Height
 	}
 	gap := max(n.box.Style.Gap, 0)
-	align := n.box.Style.crossAlign()
+	align := n.box.Style.Align
 	used := 0
 	first := true
 	b.eachChild(id, func(child BuilderNodeID) {
@@ -332,12 +317,12 @@ func paintBuilderChrome(p *Painter, style BoxStyle) {
 		p.Fill(area, ' ', style.fillAppearance())
 	}
 	if style.Background != stylepkgDefault {
-		overlay := p.Overlay()
+		overlay := p.Advanced().Overlay()
 		if overlay.Bg == stylepkgDefault {
 			previous := overlay
 			overlay.Bg = style.Background
-			p.SetOverlay(overlay)
-			defer p.SetOverlay(previous)
+			p.Advanced().SetOverlay(overlay)
+			defer p.Advanced().SetOverlay(previous)
 		}
 	}
 	top, bottom, left, right := borderSides(style.Border)
@@ -393,10 +378,7 @@ func (b *Builder) paintChild(id BuilderNodeID, rect Rect, p *Painter) {
 	sub := p.newChild(absolute, clip, env)
 	sub.parent = p
 	sub.childIndex = len(p.children)
-	if parentPath := p.inputPath(); len(parentPath) > 0 {
-		sub.path = append(sub.path, parentPath...)
-	}
-	sub.path = append(sub.path, int(id))
+	sub.path = appendScrollPath(p.inputPath(), sub.childIndex)
 	b.paintNode(id, sub)
 	ink := sub.ink
 	if len(sub.children) == 0 {
@@ -426,9 +408,8 @@ func (b *Builder) paintBuilderScrollView(id BuilderNodeID, p *Painter) {
 		b.paintFlatScrollView(id, flat, p)
 		return
 	}
-	view := ScrollView{Style: n.scroll.Style, Offset: n.scroll.Offset,
-		HideScrollBar: n.scroll.HideBar, OnScroll: n.scroll.OnScroll, OnScrollTo: n.scroll.OnScrollTo,
-		Child: b.Element(child)}
+	view := ScrollView{Style: n.scroll.Style, Child: b.Element(child)}
+	SetScrollOffsetStore(p, &n.scroll)
 	view.Paint(p)
 }
 
@@ -462,10 +443,10 @@ func flatScrollBoxStyle(st BoxStyle) bool {
 	if st.Flex == StyleFlexRow || st.Width != 0 || st.Height != 0 {
 		return false
 	}
-	if st.Justify != JustifyStart || st.Align != BoxAlignStretch || st.Alignment != 0 {
+	if st.Justify != JustifyStart || st.Align != AlignStretch {
 		return false
 	}
-	if st.Padding != (StylePadding{}) || st.Margin != (StylePadding{}) {
+	if st.Padding != (Padding{}) || st.Margin != (Padding{}) {
 		return false
 	}
 	if st.Background != stylepkgDefault || st.Color != stylepkgDefault {
@@ -479,6 +460,7 @@ func flatScrollBoxStyle(st BoxStyle) bool {
 // sizes come from the builder's measure pass; hidden rows keep their node and
 // geometry so hit testing still sees the full content tree.
 func (b *Builder) paintFlatScrollView(id, content BuilderNodeID, p *Painter) {
+	SetScrollOffsetStore(p, &b.node(id).scroll)
 	view := b.node(id).scroll
 	size := p.Size()
 	bar := 0
@@ -529,7 +511,7 @@ func (b *Builder) paintFlatScrollView(id, content BuilderNodeID, p *Painter) {
 		}
 		cursor += height + gap
 	}
-	if bar > 0 && !view.HideBar {
+	if bar > 0 && !view.Style.hidden(nowFor(p), ScrollActivityAt(p)) {
 		sv := ScrollView{Style: view.Style}
 		sv.paintScrollBar(p, Rect{X: size.Width - bar, Y: 0, Width: bar, Height: size.Height}, ScrollBarMetrics{
 			ViewportHeight: size.Height, ContentHeight: contentHeight, Offset: offset, MaxOffset: maxOffset,

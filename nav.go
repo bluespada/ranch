@@ -1,62 +1,22 @@
 package ranch
 
 import (
-	"fmt"
 	"reflect"
 	"sync"
 
 	"github.com/bluespada/ranch/pkg/element"
 )
 
-// Page is an element whose tree is built on every frame by Build. Pass a Page
-// to NavPush, NavModal, or NavPushAndRemove when an Element route needs to read
-// application state or the payload it was opened with. For a route with its own
-// state and lifecycle, pass a Component instead:
-//
-//	ranch.NavPush(ranch.Page{Build: func() ranch.Element {
-//		name, _ := ranch.NavPayload().(string)
-//		return ranch.Text{Child: "hello " + name}
-//	}}, "reader")
-//
-// The navigator calls Build once per frame while Render is active, so UseState,
-// UseStore, and the other frame hooks inside Build record their reads for frame
-// skipping. A static Element route is drawn as given; use a Page when the
-// route needs to change with the application.
-//
-// Page also implements Element directly. Used outside a route, Build runs from
-// Measure and Paint without frame tracking.
-type Page struct {
-	// Build returns the route tree for the next frame.
-	Build func() Element
-}
-
-// Measure implements Element.
-func (p Page) Measure(c Constraints) Size {
-	if p.Build == nil {
-		return Size{}
-	}
-	tree := p.Build()
-	if tree == nil {
-		return Size{}
-	}
-	return tree.Measure(c)
-}
-
-// Paint implements Element.
-func (p Page) Paint(painter *Painter) {
-	if p.Build == nil {
-		return
-	}
-	tree := p.Build()
-	if tree == nil {
-		return
-	}
-	tree.Paint(painter)
+// Modal describes a modal route. OnClose receives the result passed to Pop.
+type Modal struct {
+	Content Component
+	Payload any
+	OnClose func(result any)
 }
 
 // NavPayload reports the payload passed when the route currently being built
-// was opened by NavPush, NavModal, or NavPushAndRemove. It returns nil outside a
-// route frame and for the application base tree.
+// was opened by Push or ShowModal. It returns nil outside a route frame and for
+// the application base tree.
 func NavPayload() any {
 	session := currentSession()
 	if session == nil {
@@ -65,91 +25,29 @@ func NavPayload() any {
 	return session.payloadValue()
 }
 
-// NavPush opens a page route showing content and waits until the route closes.
-// It returns the data passed to NavPop, or an error when the route could not
-// open or was removed before it closed.
-//
-// NavPush blocks the calling goroutine until the page closes. The render loop
-// keeps drawing while it waits, so call it from its own goroutine when the push
-// starts inside an element handler, a key handler, or Render:
-//
-//	go func() {
-//		data, err := ranch.NavPush(NewSimplePage(), nil)
-//		...
-//	}()
-//
-// content may be a Component, an Element, or a func() Element, matching what
-// Runtime.Render accepts. A Component route keeps its own state and lifecycle:
-// the navigator renders it every frame, binds the states registered with its
-// StateSet, applies its queued updates before each frame, and calls OnMount and
-// OnUnmount as the route enters and leaves the stack. A Component is the usual
-// choice for a page; an Element or Page is a static tree or a builder.
-//
-// payload is available to the route through NavPayload.
-//
-// A page is opaque: it replaces the page underneath until it closes. To keep
-// the current page visible behind the new route, use NavModal.
-func NavPush(content any, payload any) (any, error) {
-	return activeNavigation(func(n *navigator) (any, error) {
-		return n.open(content, payload, navPage, false)
-	})
-}
-
-// NavModal opens a modal route showing content above the current page and waits
-// until the route closes. It returns the data passed to NavPop, or an error
-// when the route could not open or was removed before it closed.
-//
-// The modal is centered over the page behind it and blocks pointer input,
-// selection, scrolling, resizing, and keyboard focus from reaching the page
-// underneath. The page behind stays visible around the modal. content accepts
-// the same Component, Element, and func() Element forms as NavPush.
-//
-// Like NavPush, NavModal blocks until the route closes. Call it from a goroutine
-// when starting it from an input handler or Render. payload is available to the
-// route through NavPayload.
-func NavModal(content any, payload any) (any, error) {
-	return activeNavigation(func(n *navigator) (any, error) {
-		return n.open(content, payload, navModal, false)
-	})
-}
-
-// NavPushAndRemove opens a page route and removes every page and modal already
-// on the navigation stack below it. Routes removed this way return
-// ErrRouteRemoved from their NavPush, NavModal, or NavPushAndRemove call. The
-// root application tree stays underneath and is shown again when the new page
-// closes.
-//
-// Like the other openers, NavPushAndRemove blocks until the new page closes and
-// returns the data passed to NavPop. content accepts the same Component,
-// Element, and func() Element forms as NavPush. Call it from a goroutine when
-// starting it from an input handler or Render.
-func NavPushAndRemove(content any, payload any) (any, error) {
-	return activeNavigation(func(n *navigator) (any, error) {
-		return n.open(content, payload, navPage, true)
-	})
-}
-
-// NavPop closes the top modal or page and resolves the NavPush, NavModal, or
-// NavPushAndRemove call that opened it with data. It does nothing when no route
-// is open; the root application is not a route and cannot be closed this way.
-//
-// NavPop is safe to call from any goroutine, including an element click handler
-// or a key handler.
-func NavPop(data any) {
-	runtime := activeRuntime.Load()
-	if runtime == nil || runtime.nav == nil {
-		return
+// Push opens a page route with payload. The route is opaque and stays until Pop
+// closes it. Push is non-blocking and safe to call from any goroutine.
+func Push(page Component, payload any) {
+	if runtime := activeRuntime.Load(); runtime != nil {
+		runtime.nav.pushRoute(page, payload, navPage, nil)
 	}
-	runtime.nav.closeTop(data)
 }
 
-// activeNavigation runs action on the navigator of the running runtime.
-func activeNavigation(action func(*navigator) (any, error)) (any, error) {
-	runtime := activeRuntime.Load()
-	if runtime == nil || runtime.nav == nil {
-		return nil, ErrNoNavigator
+// Pop closes the top route and passes result to its result hook. It does nothing
+// when no route is open and is safe to call from any goroutine.
+func Pop(result any) {
+	if runtime := activeRuntime.Load(); runtime != nil {
+		runtime.nav.closeTop(result)
 	}
-	return action(runtime.nav)
+}
+
+// ShowModal opens a modal route above the current page. OnClose receives the
+// result passed to Pop and runs on the render goroutine when the modal closes.
+// ShowModal is non-blocking and safe to call from any goroutine.
+func ShowModal(modal Modal) {
+	if runtime := activeRuntime.Load(); runtime != nil {
+		runtime.nav.pushRoute(modal.Content, modal.Payload, navModal, modal.OnClose)
+	}
 }
 
 // navKind tells an opaque page route from a modal layer.
@@ -160,29 +58,13 @@ const (
 	navModal
 )
 
-// navResult is the value one route opener waits for.
-type navResult struct {
-	data any
-	err  error
-}
-
 // navRoute is one pushed page or modal on the navigation stack.
 type navRoute struct {
-	element   Element
 	component Component
 	payload   any
 	kind      navKind
-	done      chan navResult
-	once      sync.Once
-	appliers  []func()
+	onClose   func(any)
 	mounted   bool
-}
-
-// complete delivers the result of the route once.
-func (r *navRoute) complete(data any, err error) {
-	r.once.Do(func() {
-		r.done <- navResult{data: data, err: err}
-	})
 }
 
 // navigator owns the route stack of one render loop. The stack is separate from
@@ -193,6 +75,7 @@ type navigator struct {
 	runtime        *Runtime
 	routes         []*navRoute
 	pendingUnmount []Component
+	pendingClose   []func()
 	closed         bool
 	// viewRevision counts pushes and pops that change the rendered layer tree.
 	viewRevision uint64
@@ -229,8 +112,10 @@ func (n *navigator) begin() {
 	n.mutex.Lock()
 	stale := n.routes
 	pending := n.pendingUnmount
+	closeCallbacks := n.pendingClose
 	n.routes = nil
 	n.pendingUnmount = nil
+	n.pendingClose = nil
 	n.closed = false
 	n.viewRevision++
 	var unmount []Component
@@ -241,18 +126,17 @@ func (n *navigator) begin() {
 	}
 	unmount = append(unmount, pending...)
 	n.mutex.Unlock()
+	for _, callback := range closeCallbacks {
+		callback()
+	}
 	for _, component := range unmount {
 		unmountRouteComponent(component)
 	}
-	for _, route := range stale {
-		route.complete(nil, ErrNavigatorClosed)
-	}
 }
 
-// shutdown closes the stack when the render loop ends and unblocks every caller
-// still waiting for a route result. Route components still mounted get their
-// OnUnmount call.
-func (n *navigator) shutdown(cause error) {
+// shutdown closes the stack when the render loop ends. Route components still
+// mounted get their OnUnmount call.
+func (n *navigator) shutdown() {
 	if n == nil {
 		return
 	}
@@ -264,8 +148,10 @@ func (n *navigator) shutdown(cause error) {
 	n.closed = true
 	routes := n.routes
 	pending := n.pendingUnmount
+	closeCallbacks := n.pendingClose
 	n.routes = nil
 	n.pendingUnmount = nil
+	n.pendingClose = nil
 	n.viewRevision++
 	var unmount []Component
 	for _, route := range routes {
@@ -275,75 +161,47 @@ func (n *navigator) shutdown(cause error) {
 	}
 	unmount = append(unmount, pending...)
 	n.mutex.Unlock()
-	for _, route := range routes {
-		route.complete(nil, cause)
+	for _, callback := range closeCallbacks {
+		callback()
 	}
 	for _, component := range unmount {
 		unmountRouteComponent(component)
 	}
 }
 
-// open pushes a route and waits until it closes.
-func (n *navigator) open(content any, payload any, kind navKind, removeBelow bool) (any, error) {
-	if isNilRoute(content) {
-		return nil, ErrNilRoute
+// pushRoute queues a route for the next frame. Nil content opens no route.
+func (n *navigator) pushRoute(component Component, payload any, kind navKind, onClose func(any)) {
+	if n == nil || isNilComponent(component) {
+		return
 	}
-	route := &navRoute{
-		payload: payload,
-		kind:    kind,
-		done:    make(chan navResult, 1),
-	}
-	switch value := content.(type) {
-	case Component:
-		route.component = value
-	case func() Element:
-		route.component = componentFunc(value)
-	case Element:
-		route.element = value
-	default:
-		return nil, fmt.Errorf("%w %T", ErrRouteType, content)
-	}
-	if route.component != nil && n.runtime != nil {
-		route.appliers = n.runtime.bindRouteComponent(route.component)
-	}
-	if err := n.push(route, removeBelow); err != nil {
-		return nil, err
-	}
-	result := <-route.done
-	return result.data, result.err
-}
-
-// push appends route to the stack, clearing the routes below it when
-// removeBelow is true.
-func (n *navigator) push(route *navRoute, removeBelow bool) error {
 	n.mutex.Lock()
 	if n.closed {
 		n.mutex.Unlock()
-		return ErrNavigatorClosed
+		return
 	}
-	var removed []*navRoute
-	if removeBelow {
-		removed = n.routes
-		n.routes = []*navRoute{route}
-		for _, old := range removed {
-			if old.component != nil && old.mounted {
-				n.pendingUnmount = append(n.pendingUnmount, old.component)
-			}
-		}
-	} else {
-		n.routes = append(n.routes, route)
-	}
+	n.routes = append(n.routes, &navRoute{
+		component: component,
+		payload:   payload,
+		kind:      kind,
+		onClose:   onClose,
+	})
 	n.viewRevision++
 	n.mutex.Unlock()
-	for _, old := range removed {
-		old.complete(nil, ErrRouteRemoved)
-	}
 	n.wakeFrame()
-	return nil
 }
 
-// closeTop removes the top route and resolves its opener with data.
-func (n *navigator) closeTop(data any) {
+// isNilComponent reports whether a component is nil, including a typed nil.
+func isNilComponent(component Component) bool {
+	if component == nil {
+		return true
+	}
+	value := reflect.ValueOf(component)
+	return value.Kind() == reflect.Pointer && value.IsNil()
+}
+
+// closeTop removes the top route and queues its result callback for the render
+// goroutine.
+func (n *navigator) closeTop(result any) {
 	if n == nil {
 		return
 	}
@@ -362,13 +220,17 @@ func (n *navigator) closeTop(data any) {
 	if route.component != nil && route.mounted {
 		n.pendingUnmount = append(n.pendingUnmount, route.component)
 	}
+	if route.onClose != nil {
+		n.pendingClose = append(n.pendingClose, func() { route.onClose(result) })
+	}
+	if publisher, ok := route.component.(interface{ OnResult(any) }); ok {
+		n.pendingClose = append(n.pendingClose, func() { publisher.OnResult(result) })
+	}
 	n.mutex.Unlock()
-	route.complete(data, nil)
 	n.wakeFrame()
 }
 
-// prepare runs the lifecycle of route components and applies their queued state
-// updates on the render goroutine before a frame is built.
+// prepare runs the lifecycle of route components before a frame is built.
 func (n *navigator) prepare() {
 	if n == nil {
 		return
@@ -376,8 +238,9 @@ func (n *navigator) prepare() {
 	n.mutex.Lock()
 	unmount := n.pendingUnmount
 	n.pendingUnmount = nil
+	closeCallbacks := n.pendingClose
+	n.pendingClose = nil
 	var mounts []Component
-	var appliers []func()
 	for _, route := range n.routes {
 		if route.component == nil {
 			continue
@@ -386,17 +249,16 @@ func (n *navigator) prepare() {
 			route.mounted = true
 			mounts = append(mounts, route.component)
 		}
-		appliers = append(appliers, route.appliers...)
 	}
 	n.mutex.Unlock()
 	for _, component := range unmount {
 		unmountRouteComponent(component)
 	}
+	for _, callback := range closeCallbacks {
+		callback()
+	}
 	for _, component := range mounts {
 		mountRouteComponent(component)
-	}
-	for _, apply := range appliers {
-		apply()
 	}
 }
 
@@ -421,6 +283,22 @@ func (n *navigator) mountPending() {
 	}
 }
 
+// keyRoutes returns the active route components from the top down to the base.
+func (n *navigator) keyRoutes() []Component {
+	if n == nil {
+		return nil
+	}
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+	components := make([]Component, 0, len(n.routes))
+	for i := len(n.routes) - 1; i >= 0; i-- {
+		if component := n.routes[i].component; component != nil {
+			components = append(components, component)
+		}
+	}
+	return components
+}
+
 // mountRouteComponent calls OnMount on a route component that implements
 // Mounted.
 func mountRouteComponent(component Component) {
@@ -440,7 +318,6 @@ func unmountRouteComponent(component Component) {
 // navEntry is one route copied for a frame so rendering does not hold the stack
 // lock while route builders run.
 type navEntry struct {
-	element   Element
 	component Component
 	payload   any
 	modal     bool
@@ -456,7 +333,6 @@ func (n *navigator) snapshot() []navEntry {
 	entries := make([]navEntry, len(n.routes))
 	for i, route := range n.routes {
 		entries[i] = navEntry{
-			element:   route.element,
 			component: route.component,
 			payload:   route.payload,
 			modal:     route.kind == navModal,
@@ -505,10 +381,7 @@ func (n *navigator) view(base Element) Element {
 
 // routeTree renders one route entry for the current frame.
 func routeTree(entry navEntry) Element {
-	if entry.component != nil {
-		return renderComponent(entry.component, entry.payload)
-	}
-	return buildRoute(entry.element, entry.payload)
+	return renderComponent(entry.component, entry.payload)
 }
 
 // renderComponent calls one route Component's Render inside the current frame
@@ -527,51 +400,15 @@ func renderComponent(component Component, payload any) Element {
 	return tree
 }
 
-// buildRoute resolves a Page route while the current frame session is active,
-// so its hooks record reads and NavPayload sees the route payload.
+// buildRoute resolves an Element outside a route so hooks still see its frame.
 func buildRoute(content Element, payload any) Element {
-	var build func() Element
-	switch page := content.(type) {
-	case Page:
-		build = page.Build
-	case *Page:
-		if page != nil {
-			build = page.Build
-		}
-	}
-	if build == nil {
-		return content
-	}
-	if session := currentSession(); session != nil {
+	if session := currentSession(); session != nil && payload != nil {
 		previous := session.setPayload(payload)
 		defer func() {
 			session.setPayload(previous)
 		}()
 	}
-	tree := build()
-	if tree == nil {
-		return Box{}
-	}
-	return tree
-}
-
-// isNilRoute reports whether content is nil or a Page without a builder.
-func isNilRoute(content any) bool {
-	if content == nil {
-		return true
-	}
-	switch page := content.(type) {
-	case Page:
-		return page.Build == nil
-	case *Page:
-		return page == nil || page.Build == nil
-	}
-	value := reflect.ValueOf(content)
-	switch value.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Func, reflect.Map, reflect.Slice:
-		return value.IsNil()
-	}
-	return false
+	return content
 }
 
 // navLayers paints its layers on top of each other in the same rect, in order.

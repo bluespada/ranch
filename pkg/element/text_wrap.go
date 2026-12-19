@@ -132,7 +132,7 @@ func paintFade(p *Painter, x, y int, line string, st style.Style) {
 			cellStyle.Attrs |= style.Dim
 		}
 		base, size := utf8.DecodeRuneInString(cluster)
-		p.SetCluster(x+used, y, base, cluster[size:], cellStyle)
+		p.Advanced().SetCluster(x+used, y, base, cluster[size:], cellStyle)
 		used += w
 	}
 }

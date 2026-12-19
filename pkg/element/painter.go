@@ -44,11 +44,12 @@ type Painter struct {
 	// Blocks are never reused within or between frames.
 	arena *painterArena
 	// parent and childIndex locate this painter in the painted node tree, so an
-	// Input can resolve its engine-owned caret by path. path carries the flat
-	// Builder node IDs for builders, which have no painter per node.
-	parent     *Painter
-	childIndex int
-	path       []int
+	// Input can resolve its engine-owned caret by painted child index. path carries
+	// scroll paths, which are painted child indices too.
+	parent          *Painter
+	childIndex      int
+	path            []int
+	cachedInputPath []int
 }
 
 const painterBlockSize = 8
@@ -85,10 +86,17 @@ func (a *painterArena) Reset() {
 	a.next = 0
 }
 
+// PainterAdvanced exposes frame-wide painter operations.
+type PainterAdvanced struct{ p *Painter }
+
+// Advanced returns the frame-wide operations of p.
+func (p *Painter) Advanced() *PainterAdvanced { return &PainterAdvanced{p: p} }
+
 // ResetPainters releases the child-painter storage of p's frame so the next
 // paint can reuse it. Nodes and elements keep their own data; callers must not
 // retain a *Painter across this call.
-func (p *Painter) ResetPainters() {
+func (a *PainterAdvanced) ResetPainters() {
+	p := a.p
 	if p == nil {
 		return
 	}
@@ -130,7 +138,8 @@ func NewPainterIn(frame Frame, r Rect, env Env) *Painter {
 // SetDamage limits cell writes to rect, in frame coordinates. Layout, child
 // nodes and ink are still recorded for the whole painter. A zero rect restores
 // full-frame painting.
-func (p *Painter) SetDamage(rect Rect) {
+func (a *PainterAdvanced) SetDamage(rect Rect) {
+	p := a.p
 	p.damage = rect
 	p.damageEnabled = rect.Width > 0 && rect.Height > 0
 	if !rect.Empty() && (rect.X < 0 || rect.Y < 0) {
@@ -140,8 +149,8 @@ func (p *Painter) SetDamage(rect Rect) {
 
 // DamageMiss reports whether a cell write fell outside the damage region. A
 // true result means the frame cannot be repaired by that region alone.
-func (p *Painter) DamageMiss() bool {
-	return p.damageMiss
+func (a *PainterAdvanced) DamageMiss() bool {
+	return a.p.damageMiss
 }
 
 // Rect reports the rect this painter owns in frame coordinates.
@@ -167,20 +176,21 @@ func (p *Painter) Env() Env {
 }
 
 // Nodes reports the children painted so far, in painting order.
-func (p *Painter) Nodes() []Node {
-	return p.children
+func (a *PainterAdvanced) Nodes() []Node {
+	return a.p.children
 }
 
 // Frame reports the cell grid this painter writes into.
-func (p *Painter) Frame() Frame {
-	return p.frame
+func (a *PainterAdvanced) Frame() Frame {
+	return a.p.frame
 }
 
 // RestoreNode adopts a cached painted node into this painter without calling its
 // Element implementation. It is how a retained scope keeps its geometry available
 // for hit testing. Painting into a freshly prepared buffer is handled by the
 // runtime's retained-cell copy, not by replaying the node tree.
-func (p *Painter) RestoreNode(node Node) {
+func (a *PainterAdvanced) RestoreNode(node Node) {
+	p := a.p
 	absolute := node.Rect.Intersect(p.rect)
 	clip := absolute.Intersect(p.clip)
 	if clip.Empty() {
@@ -197,8 +207,8 @@ func (p *Painter) RestoreNode(node Node) {
 
 // inputPath reports the painted node path from the root painter to p.
 func (p *Painter) inputPath() []int {
-	if len(p.path) > 0 {
-		return p.path
+	if len(p.cachedInputPath) > 0 {
+		return p.cachedInputPath
 	}
 	depth := 0
 	for q := p; q != nil && q.parent != nil; q = q.parent {
@@ -212,6 +222,7 @@ func (p *Painter) inputPath() []int {
 		path[i] = q.childIndex
 		q = q.parent
 	}
+	p.cachedInputPath = path
 	return path
 }
 
@@ -229,14 +240,14 @@ func (p *Painter) Ink() Rect {
 //
 // A container uses it to tint the cells of an element it did not write, such as
 // the selected row of a Table.
-func (p *Painter) SetOverlay(st style.Style) {
-	p.overlay = st
-	p.hasOverlay = st != (style.Style{})
+func (a *PainterAdvanced) SetOverlay(st style.Style) {
+	a.p.overlay = st
+	a.p.hasOverlay = st != (style.Style{})
 }
 
 // Overlay reports the style SetOverlay installed.
-func (p *Painter) Overlay() style.Style {
-	return p.overlay
+func (a *PainterAdvanced) Overlay() style.Style {
+	return a.p.overlay
 }
 
 // applyOverlay merges an overlay into the style of one cell.
@@ -274,10 +285,16 @@ func (p *Painter) Child(child Element, rect Rect) {
 		layout:      p.env.layout,
 		clock:       p.env.clock,
 		inputCursor: p.env.inputCursor,
+		scroll:      p.env.scroll,
 	}
 	sub := p.newChild(absolute, clip, env)
-	sub.parent = p
-	sub.childIndex = len(p.children)
+	sub.path = appendScrollPath(p.inputPath(), sub.childIndex)
+	if p.env.scroll != nil {
+		parent := p.env.scroll
+		sub.env.scroll = &scrollSource{
+			offset: parent.offset, path: sub.path,
+		}
+	}
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,
@@ -288,6 +305,15 @@ func (p *Painter) Child(child Element, rect Rect) {
 	})
 }
 
+// appendScrollPath returns a child path without reusing the parent's backing
+// array, so sibling painters keep distinct offsets.
+func appendScrollPath(parent []int, index int) []int {
+	path := make([]int, len(parent)+1)
+	copy(path, parent)
+	path[len(parent)] = index
+	return path
+}
+
 // newChild returns a zeroed painter from the frame arena, initialized with the
 // state every child of p shares.
 func (p *Painter) newChild(absolute, clip Rect, env Env) *Painter {
@@ -295,6 +321,8 @@ func (p *Painter) newChild(absolute, clip Rect, env Env) *Painter {
 		p.arena = &painterArena{}
 	}
 	sub := p.arena.alloc()
+	sub.parent = p
+	sub.childIndex = len(p.children)
 	sub.frame = p.frame
 	sub.cluster = p.cluster
 	sub.rect = absolute
@@ -350,10 +378,16 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		layout:      p.env.layout,
 		clock:       p.env.clock,
 		inputCursor: p.env.inputCursor,
+		scroll:      p.env.scroll,
 	}
 	sub := p.newChild(absolute, clipAbsolute, env)
-	sub.parent = p
-	sub.childIndex = len(p.children)
+	sub.path = appendScrollPath(p.inputPath(), sub.childIndex)
+	if p.env.scroll != nil {
+		parent := p.env.scroll
+		sub.env.scroll = &scrollSource{
+			offset: parent.offset, path: sub.path,
+		}
+	}
 	child.Paint(sub)
 	p.children = append(p.children, Node{
 		Element:  child,
@@ -378,7 +412,8 @@ func (p *Painter) Set(x, y int, r rune, st style.Style) {
 // Kitty placeholder's diacritics or an emoji's variation selector. The cell
 // spans the cluster width; a frame that cannot hold marks falls back to the
 // base rune.
-func (p *Painter) SetCluster(x, y int, r rune, marks string, st style.Style) {
+func (a *PainterAdvanced) SetCluster(x, y int, r rune, marks string, st style.Style) {
+	p := a.p
 	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
 		return
 	}

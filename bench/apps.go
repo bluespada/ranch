@@ -42,13 +42,11 @@ func fitText(text string, width int) string {
 // bounded ring of the latest lines. Pressing j changes visible state, so input
 // latency can be measured while the flood runs; p pauses production.
 type floodState struct {
-	ranch.State
 	Keys int
 }
 
 type floodApp struct {
-	ranch.StateSet
-	State  floodState
+	Store  *ranch.Store[floodState]
 	rt     *ranch.Runtime
 	paused atomic.Bool
 	closed atomic.Bool
@@ -59,7 +57,7 @@ type floodApp struct {
 
 func newFloodApp(rt *ranch.Runtime) *floodApp {
 	app := &floodApp{rt: rt}
-	app.Use(&app.State)
+	app.Store = ranch.NewStore(floodState{})
 	return app
 }
 
@@ -88,22 +86,28 @@ func (a *floodApp) produce() {
 	}
 }
 
-func (a *floodApp) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Key: ranch.KeyJ, Handler: func() { a.State.Update(func() { a.State.Keys++ }) }},
-		{Key: ranch.KeyP, Handler: func() {
-			a.paused.Store(!a.paused.Load())
-			if a.rt != nil {
-				a.rt.Wake()
-			}
-		}},
+func (a *floodApp) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyJ:
+		a.Store.Update(func(state *floodState) { state.Keys++ })
+		return true
+	case ranch.KeyP:
+		a.paused.Store(!a.paused.Load())
+		if a.rt != nil {
+			a.rt.Wake()
+		}
+		return true
+	}
+	return false
 }
 
 func (a *floodApp) Render() ranch.Element {
 	size := ranch.TerminalSize()
 	width, height := max(size.Width, 1), max(size.Height, 1)
-	keys := ranch.UseState(&a.State.Keys)
+	keys := ranch.Use(a.Store, func(state *floodState) int { return state.Keys })
 	a.mu.Lock()
 	total := a.total
 	visible := max(height-1, 0)
@@ -127,20 +131,18 @@ func (a *floodApp) Render() ranch.Element {
 // animApp advances a frame counter at 60 Hz and paints a full-viewport
 // TrueColor grid from it on every frame.
 type animState struct {
-	ranch.State
 	Frame int
 }
 
 type animApp struct {
-	ranch.StateSet
-	State animState
+	Store *ranch.Store[animState]
 	stop  chan struct{}
 	once  sync.Once
 }
 
 func newAnimApp() *animApp {
 	app := &animApp{stop: make(chan struct{})}
-	app.Use(&app.State)
+	app.Store = ranch.NewStore(animState{})
 	return app
 }
 
@@ -151,7 +153,7 @@ func (a *animApp) OnMount() {
 		for {
 			select {
 			case <-ticker.C:
-				a.State.Update(func() { a.State.Frame++ })
+				a.Store.Update(func(state *animState) { state.Frame++ })
 			case <-a.stop:
 				return
 			}
@@ -164,7 +166,7 @@ func (a *animApp) OnUnmount() {
 }
 
 func (a *animApp) Render() ranch.Element {
-	frame := ranch.UseState(&a.State.Frame)
+	frame := ranch.Use(a.Store, func(state *animState) int { return state.Frame })
 	size := ranch.TerminalSize()
 	width, height := max(size.Width, 1), max(size.Height, 1)
 	header := ranch.Text{Child: fitText(fmt.Sprintf("frame=%d size=%dx%d", frame, width, height), width)}
@@ -209,33 +211,41 @@ func (g animGrid) Paint(p *element.Painter) {
 
 // diffApp toggles exactly one cell with key 1 or 0, and every body cell with f.
 type diffState struct {
-	ranch.State
 	Bit    int
 	Invert int
 }
 
 type diffApp struct {
-	ranch.StateSet
-	State diffState
+	Store *ranch.Store[diffState]
 }
 
 func newDiffApp() *diffApp {
 	app := &diffApp{}
-	app.Use(&app.State)
+	app.Store = ranch.NewStore(diffState{})
 	return app
 }
 
-func (a *diffApp) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Key: ranch.Key1, Handler: func() { a.State.Update(func() { a.State.Bit = 1 }) }},
-		{Key: ranch.Key0, Handler: func() { a.State.Update(func() { a.State.Bit = 0 }) }},
-		{Key: ranch.KeyF, Handler: func() { a.State.Update(func() { a.State.Invert ^= 1 }) }},
+func (a *diffApp) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.Key1:
+		a.Store.Update(func(state *diffState) { state.Bit = 1 })
+		return true
+	case ranch.Key0:
+		a.Store.Update(func(state *diffState) { state.Bit = 0 })
+		return true
+	case ranch.KeyF:
+		a.Store.Update(func(state *diffState) { state.Invert ^= 1 })
+		return true
+	}
+	return false
 }
 
 func (a *diffApp) Render() ranch.Element {
-	bit := ranch.UseState(&a.State.Bit)
-	invert := ranch.UseState(&a.State.Invert)
+	bit := ranch.Use(a.Store, func(state *diffState) int { return state.Bit })
+	invert := ranch.Use(a.Store, func(state *diffState) int { return state.Invert })
 	size := ranch.TerminalSize()
 	width, height := max(size.Width, 1), max(size.Height, 1)
 	header := ranch.Text{Child: fitText(fmt.Sprintf("bit=%d invert=%d", bit, invert), width)}
@@ -308,7 +318,7 @@ func (unicodeApp) Render() ranch.Element {
 		Children: children,
 	}
 	return ranch.Box{
-		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol, Align: element.BoxAlignStart},
+		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol, Align: element.AlignStart},
 		Children: []ranch.Element{box},
 	}
 }
@@ -316,29 +326,29 @@ func (unicodeApp) Render() ranch.Element {
 // latencyApp counts key events so the parent can measure the time from a key
 // written to the PTY to the screen showing the new count.
 type latencyState struct {
-	ranch.State
 	Keys int
 }
 
 type latencyApp struct {
-	ranch.StateSet
-	State latencyState
+	Store *ranch.Store[latencyState]
 }
 
 func newLatencyApp() *latencyApp {
 	app := &latencyApp{}
-	app.Use(&app.State)
+	app.Store = ranch.NewStore(latencyState{})
 	return app
 }
 
-func (a *latencyApp) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Key: ranch.KeyA, Handler: func() { a.State.Update(func() { a.State.Keys++ }) }},
+func (a *latencyApp) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease || key.Code != ranch.KeyA {
+		return false
 	}
+	a.Store.Update(func(state *latencyState) { state.Keys++ })
+	return true
 }
 
 func (a *latencyApp) Render() ranch.Element {
-	keys := ranch.UseState(&a.State.Keys)
+	keys := ranch.Use(a.Store, func(state *latencyState) int { return state.Keys })
 	size := ranch.TerminalSize()
 	width := max(size.Width, 1)
 	return ranch.Box{
@@ -353,20 +363,18 @@ func (a *latencyApp) Render() ranch.Element {
 // resizeApp keeps a full-viewport border plus a 30 Hz state tick, so a resize
 // storm lands on an app that is already redrawing.
 type resizeState struct {
-	ranch.State
 	Ticks int
 }
 
 type resizeApp struct {
-	ranch.StateSet
-	State resizeState
+	Store *ranch.Store[resizeState]
 	stop  chan struct{}
 	once  sync.Once
 }
 
 func newResizeApp() *resizeApp {
 	app := &resizeApp{stop: make(chan struct{})}
-	app.Use(&app.State)
+	app.Store = ranch.NewStore(resizeState{})
 	return app
 }
 
@@ -377,7 +385,7 @@ func (a *resizeApp) OnMount() {
 		for {
 			select {
 			case <-ticker.C:
-				a.State.Update(func() { a.State.Ticks++ })
+				a.Store.Update(func(state *resizeState) { state.Ticks++ })
 			case <-a.stop:
 				return
 			}
@@ -390,7 +398,7 @@ func (a *resizeApp) OnUnmount() {
 }
 
 func (a *resizeApp) Render() ranch.Element {
-	ticks := ranch.UseState(&a.State.Ticks)
+	ticks := ranch.Use(a.Store, func(state *resizeState) int { return state.Ticks })
 	size := ranch.TerminalSize()
 	width, height := max(size.Width, 1), max(size.Height, 1)
 	return ranch.Box{
@@ -406,13 +414,11 @@ func (a *resizeApp) Render() ranch.Element {
 // records, so scrolling touches a constant number of pages regardless of file
 // size.
 type memState struct {
-	ranch.State
 	Offset int
 }
 
 type memoryApp struct {
-	ranch.StateSet
-	State      memState
+	Store      *ranch.Store[memState]
 	path       string
 	recordSize int
 	fileSize   int64
@@ -424,7 +430,7 @@ type memoryApp struct {
 
 func newMemoryApp(path string, recordSize int) *memoryApp {
 	app := &memoryApp{path: path, recordSize: max(recordSize, 1)}
-	app.Use(&app.State)
+	app.Store = ranch.NewStore(memState{})
 	return app
 }
 
@@ -469,22 +475,31 @@ func (a *memoryApp) clamp(offset int) int {
 	return min(max(offset, 0), maxOffset)
 }
 
-func (a *memoryApp) Keybinds() []ranch.Keybind {
-	step := func(fn func(offset, page, total int) int) func() {
-		return func() {
-			a.State.Update(func() {
-				a.State.Offset = a.clamp(fn(a.State.Offset, int(a.page.Load()), a.total))
-			})
-		}
+func (a *memoryApp) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
-	return []ranch.Keybind{
-		{Key: ranch.KeyJ, Handler: step(func(offset, _, _ int) int { return offset + 1 })},
-		{Key: ranch.KeyK, Handler: step(func(offset, _, _ int) int { return offset - 1 })},
-		{Key: ranch.KeyD, Handler: step(func(offset, page, _ int) int { return offset + max(page, 1) })},
-		{Key: ranch.KeyU, Handler: step(func(offset, page, _ int) int { return offset - max(page, 1) })},
-		{Key: ranch.KeyG, Handler: step(func(_, _, _ int) int { return 0 })},
-		{Key: ranch.KeyB, Handler: step(func(_, _, total int) int { return total })},
+	var fn func(offset, page, total int) int
+	switch key.Code {
+	case ranch.KeyJ:
+		fn = func(offset, _, _ int) int { return offset + 1 }
+	case ranch.KeyK:
+		fn = func(offset, _, _ int) int { return offset - 1 }
+	case ranch.KeyD:
+		fn = func(offset, page, _ int) int { return offset + max(page, 1) }
+	case ranch.KeyU:
+		fn = func(offset, page, _ int) int { return offset - max(page, 1) }
+	case ranch.KeyG:
+		fn = func(_, _, _ int) int { return 0 }
+	case ranch.KeyB:
+		fn = func(_, _, total int) int { return total }
+	default:
+		return false
 	}
+	a.Store.Update(func(state *memState) {
+		state.Offset = a.clamp(fn(state.Offset, int(a.page.Load()), a.total))
+	})
+	return true
 }
 
 func (a *memoryApp) Render() ranch.Element {
@@ -492,7 +507,7 @@ func (a *memoryApp) Render() ranch.Element {
 	width, height := max(size.Width, 1), max(size.Height, 1)
 	rows := max(height-1, 1)
 	a.page.Store(int64(rows))
-	offset := ranch.UseState(&a.State.Offset)
+	offset := ranch.Use(a.Store, func(state *memState) int { return state.Offset })
 	if a.openErr != nil {
 		return ranch.Text{Child: fitText("mem error: "+a.openErr.Error(), width)}
 	}
@@ -517,7 +532,6 @@ func runChild() {
 	rend, err := ranch.New(ranch.Options{
 		ScreenMode: ranch.AltRenderer,
 		MaxFPS:     60,
-		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bench child:", err)

@@ -2,6 +2,7 @@ package element
 
 import (
 	"math"
+	"time"
 
 	"github.com/bluespada/ranch/pkg/style"
 )
@@ -64,9 +65,7 @@ type ScrollBarCustom struct {
 }
 
 // width reports the columns the custom bar reserves.
-func (c ScrollBarCustom) width() int {
-	return max(c.Width, 1)
-}
+func (c ScrollBarCustom) width() int { return max(c.Width, 1) }
 
 // ScrollStyle is the layout and scrolling behavior of a ScrollView.
 type ScrollStyle struct {
@@ -77,8 +76,7 @@ type ScrollStyle struct {
 	// or the child height when the parent does not limit it.
 	Height int
 	// ShrinkWrap makes the viewport take the child height instead of filling the
-	// parent height, up to the height the parent allows. It is the inline case: a
-	// block that grows with its content and never taller than the screen.
+	// parent height, up to the height the parent allows.
 	ShrinkWrap bool
 	// Physics clamps or lets the offset overshoot. Zero clamps.
 	Physics ScrollPhysics
@@ -92,6 +90,279 @@ type ScrollStyle struct {
 	// ScrollBarCustom draws the bar with an application callback instead of the
 	// built-in style. When Paint is set it wins over ScrollBar.
 	ScrollBarCustom ScrollBarCustom
+	// Axis selects the axis the view scrolls along. Zero scrolls vertically;
+	// horizontal scrolling follows the same protocol on the width extent.
+	Axis ScrollAxis
+	// HideAfter hides the bar after this much time without wheel, click, or drag
+	// activity. Zero keeps the bar visible. The engine owns the timer.
+	HideAfter time.Duration
+}
+
+// hidden reports whether the bar is hidden at now after the last activity.
+func (s ScrollStyle) hidden(now, activity time.Time) bool {
+	return s.HideAfter > 0 && !activity.IsZero() && !now.Before(activity.Add(s.HideAfter))
+}
+
+// ScrollView shows one window of a child. Wheel, scrollbar clicks, and drags
+// are handled by the engine. A child implementing Virtual is virtualized
+// automatically; other children are measured at full extent.
+type ScrollView struct {
+	// Style is the layout and scrolling behavior of the view.
+	Style ScrollStyle
+	// Child is the content, clipped to the viewport.
+	Child Element
+	// Store supplies an application-owned offset when set.
+	Store ScrollOffsetStore
+}
+
+// ScrollOffsetValue reports the application-owned offset, or zero when the
+// view has no store. It lets the engine write wheel and bar offsets back to
+// the store the application supplied.
+func (s ScrollView) ScrollOffsetValue() int {
+	if s.Store == nil {
+		return 0
+	}
+	return s.Store.ScrollOffsetValue()
+}
+
+// ScrollOffsetSet writes the offset to the application-owned store when the
+// view has one. With no store the engine keeps the offset by painted path.
+func (s ScrollView) ScrollOffsetSet(offset int) {
+	if s.Store != nil {
+		s.Store.ScrollOffsetSet(offset)
+	}
+}
+
+// HasScrollOffsetStore reports whether the offset is application-owned.
+func (s ScrollView) HasScrollOffsetStore() bool { return s.Store != nil }
+
+// now reports the current time for the hide timer.
+func (s ScrollView) now(p *Painter) time.Time { return nowFor(p) }
+
+// offset reports the current engine-owned offset for p, clamped to physics.
+func (s ScrollView) offset(p *Painter, viewport, maxOffset int) int {
+	offset := ScrollOffsetAt(p)
+	switch s.Style.Physics {
+	case ScrollNever:
+		return 0
+	case ScrollBounce:
+		return min(max(offset, -viewport), maxOffset+viewport)
+	default:
+		return min(max(offset, 0), maxOffset)
+	}
+}
+
+// ScrollExtent reports the content extent and viewport for scrollbar mapping.
+func (s ScrollView) ScrollExtent(size Size, env Env) (int, int) {
+	return s.contentExtent(size.Width, env), s.ViewportSize(size)
+}
+
+// ContentExtent reports the full extent of the child along the scroll axis.
+func (s ScrollView) ContentExtent(width int, env Env) int { return s.contentExtent(width, env) }
+
+// ViewportSize reports the viewport extent of the view for one node rect.
+func (s ScrollView) ViewportSize(size Size) int {
+	if s.Style.Axis == AxisHorizontal {
+		return size.Width
+	}
+	return size.Height
+}
+
+// contentExtent reports the full extent of the child along the scroll axis.
+func (s ScrollView) contentExtent(width int, env Env) int {
+	if s.Child == nil {
+		return 0
+	}
+	if virtual, ok := s.Child.(Virtual); ok {
+		if cached, ok := s.Child.(interface{ Extent() int }); ok && s.Style.Axis != AxisHorizontal {
+			return cached.Extent()
+		}
+		return virtualExtent(virtual, width, env, s.Style.Axis)
+	}
+	if s.Style.Axis == AxisHorizontal {
+		return s.Child.Measure(Constraints{MaxWidth: 0, Env: env}).Width
+	}
+	return s.Child.Measure(Constraints{MaxWidth: width, Env: env}).Height
+}
+
+// virtualExtent sums known item extents and measures items with unknown extent.
+func virtualExtent(virtual Virtual, width int, env Env, axis ScrollAxis) int {
+	count := virtual.ItemCount()
+	extent := 0
+	for i := 0; i < count; i++ {
+		if known := virtual.ItemExtent(i); known > 0 {
+			extent += known
+			continue
+		}
+		if item := virtual.Item(i); item != nil {
+			size := item.Measure(Constraints{MaxWidth: width, Env: env})
+			if axis == AxisHorizontal {
+				extent += size.Width
+			} else {
+				extent += size.Height
+			}
+		}
+	}
+	return extent
+}
+
+// Measure implements Element. A virtual child supplies its extent without a
+// full measure of every item.
+func (s ScrollView) Measure(c Constraints) Size {
+	availableWidth := c.MaxWidth
+	if s.Style.Width > 0 && (availableWidth <= 0 || s.Style.Width < availableWidth) {
+		availableWidth = s.Style.Width
+	}
+	extent := s.contentExtent(availableWidth, c.Env)
+	width := availableWidth
+	if s.Style.Width > 0 {
+		width = s.Style.Width
+	} else if width <= 0 {
+		width = 0
+	}
+	if c.MaxWidth > 0 {
+		width = min(width, c.MaxWidth)
+	}
+	height := extent
+	if s.Style.Axis == AxisHorizontal {
+		height = 0
+		if s.Style.Height > 0 {
+			height = s.Style.Height
+		} else if c.MaxHeight > 0 && !s.Style.ShrinkWrap {
+			height = c.MaxHeight
+		}
+	} else if !s.Style.ShrinkWrap && c.MaxHeight > 0 {
+		height = c.MaxHeight
+	}
+	if c.MaxHeight > 0 {
+		height = min(height, c.MaxHeight)
+	}
+	if s.Style.Height > 0 {
+		height = s.Style.Height
+	}
+	return Size{Width: max(width, 0), Height: max(height, 0)}
+}
+
+// Paint implements Element. It clips the child to the viewport and paints the
+// bar. Pointer input is mapped to offsets by the engine.
+func (s ScrollView) Paint(p *Painter) {
+	SetScrollOffsetStore(p, s.Store)
+	size := p.Size()
+	if s.Style.Width > 0 {
+		size.Width = min(size.Width, s.Style.Width)
+	}
+	if s.Style.Axis == AxisHorizontal {
+		if s.Style.Height > 0 {
+			size.Height = min(size.Height, s.Style.Height)
+		}
+	} else if s.Style.Height > 0 {
+		size.Height = min(size.Height, s.Style.Height)
+	}
+	if s.Child == nil || size.Width <= 0 || size.Height <= 0 {
+		return
+	}
+	viewport := size.Height
+	if s.Style.Axis == AxisHorizontal {
+		viewport = size.Width
+	}
+	bar := s.barWidth()
+	constraintWidth := size.Width
+	if s.Style.Width > 0 && s.Style.Width < constraintWidth {
+		constraintWidth = s.Style.Width
+	}
+	contentExtent := max(s.contentExtent(constraintWidth, p.Env()), 1)
+	width := size.Width - bar
+	if bar > 0 && contentExtent > viewport && width > 0 {
+		contentExtent = max(s.contentExtent(width, p.Env()), 1)
+	} else {
+		bar = 0
+		width = constraintWidth
+	}
+	maxOffset := max(contentExtent-viewport, 0)
+	if progress, pending := ScrollProgressPending(p); pending {
+		SetScrollOffset(p, int(math.Round(progress*float64(maxOffset))))
+		ClearScrollProgress(p)
+	}
+	offset := s.offset(p, viewport, maxOffset)
+	if offset != ScrollOffsetAt(p) {
+		SetScrollOffset(p, offset)
+	}
+	if virtual, ok := s.Child.(Virtual); ok {
+		s.paintVirtual(p, virtual, width, offset, viewport)
+	} else {
+		s.paintChild(p, width, contentExtent, offset, viewport)
+	}
+	if bar > 0 && !s.Style.hidden(s.now(p), ScrollActivityAt(p)) {
+		rect := Rect{X: size.Width - bar, Y: 0, Width: bar, Height: size.Height}
+		s.paintScrollBar(p, rect, ScrollBarMetrics{
+			ViewportHeight: viewport, ContentHeight: contentExtent,
+			Offset: offset, MaxOffset: maxOffset,
+		})
+	}
+}
+
+// paintChild lays the full child out and clips it to the viewport window.
+func (s ScrollView) paintChild(p *Painter, width, extent, offset, viewport int) {
+	clipWidth := min(width, viewport)
+	if s.Style.Axis == AxisHorizontal {
+		clipWidth = viewport - (p.Size().Width - width)
+		p.ChildClipped(s.Child, Rect{
+			X: -offset, Y: 0, Width: extent, Height: p.Size().Height,
+		}, Rect{Width: clipWidth, Height: p.Size().Height})
+		return
+	}
+	p.ChildClipped(s.Child, Rect{
+		X: 0, Y: -offset, Width: width, Height: extent,
+	}, Rect{Width: width, Height: viewport})
+}
+
+// paintVirtual paints only items intersecting the viewport, plus one item of
+// overscan on each side.
+func (s ScrollView) paintVirtual(p *Painter, virtual Virtual, width, offset, viewport int) {
+	count := virtual.ItemCount()
+	cursor := 0
+	for i := 0; i < count; i++ {
+		extent := virtual.ItemExtent(i)
+		var item Element
+		if extent <= 0 {
+			item = virtual.Item(i)
+			if item != nil {
+				size := item.Measure(Constraints{MaxWidth: width, Env: p.Env()})
+				if s.Style.Axis == AxisHorizontal {
+					extent = size.Width
+				} else {
+					extent = size.Height
+				}
+			}
+		}
+		if extent < 0 {
+			extent = 0
+		}
+		if cursor+extent >= offset && cursor < offset+viewport {
+			if item == nil {
+				item = virtual.Item(i)
+			}
+			if item != nil {
+				s.paintVirtualItem(p, item, cursor-offset, extent, width, viewport)
+			}
+		}
+		cursor += extent
+	}
+}
+
+// paintVirtualItem paints one visible item at its position in the window.
+func (s ScrollView) paintVirtualItem(p *Painter, item Element, position, extent, width, viewport int) {
+	clipWidth := min(width, viewport)
+	if s.Style.Axis == AxisHorizontal {
+		clipWidth = viewport - (p.Size().Width - width)
+		p.ChildClipped(item, Rect{
+			X: position, Y: 0, Width: extent, Height: p.Size().Height,
+		}, Rect{Width: clipWidth, Height: p.Size().Height})
+		return
+	}
+	p.ChildClipped(item, Rect{
+		X: 0, Y: position, Width: width, Height: extent,
+	}, Rect{Width: width, Height: viewport})
 }
 
 // barWidth reports the columns the configured scrollbar reserves, or zero when
@@ -107,126 +378,6 @@ func (s ScrollView) barWidth() int {
 		return 2
 	default:
 		return 1
-	}
-}
-
-// ScrollView shows one window of a taller child. The application owns Offset, as
-// it owns Input.Value: render ScrollView with the offset from state, and move that
-// state from OnScroll or key handlers.
-//
-// The whole child is laid out, and the painter clips it to the viewport. Only
-// the part intersecting the viewport is painted, so content outside the window
-// appears through the cell diff as it scrolls in without being repainted while
-// hidden.
-type ScrollView struct {
-	// Style is the layout and scrolling behavior of the view.
-	Style ScrollStyle
-	// Offset is the number of content rows hidden above the viewport. Positive
-	// scrolls down into the content.
-	Offset int
-	// Child is the content, measured at its full height and clipped to the view.
-	Child Element
-	// OnScroll runs when the pointer wheel scrolls the view. delta is the number of
-	// rows to add to Offset, positive to scroll down. The application clamps and
-	// stores the new offset; it decides whether the scroll is animated.
-	OnScroll func(delta int)
-	// OnScrollTo runs when the pointer clicks or drags the scrollbar column.
-	// fraction is the position along the track, 0 at the top and 1 at the
-	// bottom; the application maps it to an offset and stores it. A nil handler
-	// draws the bar without handling pointer input.
-	OnScrollTo func(fraction float64)
-	// HideScrollBar hides the bar without changing the content width. The
-	// columns stay reserved so the content does not reflow when the bar appears
-	// and disappears. Clicks and drags on the hidden bar do nothing. It is the
-	// hook for an application-owned auto-hide timer.
-	HideScrollBar bool
-}
-
-// Measure implements Element. The child is measured at its full height so the
-// viewport height and the offset range follow the content.
-func (s ScrollView) Measure(c Constraints) Size {
-	availableWidth := c.MaxWidth
-	if s.Style.Width > 0 && (availableWidth <= 0 || s.Style.Width < availableWidth) {
-		availableWidth = s.Style.Width
-	}
-	var child Size
-	if s.Child != nil {
-		child = s.Child.Measure(Constraints{MaxWidth: availableWidth, Env: c.Env})
-	}
-	width := availableWidth
-	if s.Style.Width > 0 {
-		width = s.Style.Width
-	} else if width <= 0 {
-		width = child.Width
-	}
-	if c.MaxWidth > 0 {
-		width = min(width, c.MaxWidth)
-	}
-	height := child.Height
-	if s.Style.Height > 0 {
-		height = s.Style.Height
-	} else if !s.Style.ShrinkWrap && c.MaxHeight > 0 {
-		height = c.MaxHeight
-	}
-	if c.MaxHeight > 0 {
-		height = min(height, c.MaxHeight)
-	}
-	return Size{Width: max(width, 0), Height: max(height, 0)}
-}
-
-// Paint implements Element. It lays the child out at its full height, moves it up
-// by the resolved offset, and clips the painted cells to the viewport.
-func (s ScrollView) Paint(p *Painter) {
-	size := p.Size()
-	if s.Child == nil || size.Width <= 0 || size.Height <= 0 {
-		return
-	}
-	width := size.Width
-	env := p.Env()
-	// Measure every paint so a dirty child cannot keep a stale size.
-	bar := s.barWidth()
-	constraintWidth := width
-	if s.Style.Width > 0 && s.Style.Width < constraintWidth {
-		constraintWidth = s.Style.Width
-	}
-	child := s.Child.Measure(Constraints{MaxWidth: constraintWidth, Env: env})
-	contentHeight := max(child.Height, 1)
-	if bar > 0 && contentHeight > size.Height && constraintWidth > bar {
-		// The bar narrows the content width.
-		width = constraintWidth - bar
-		if width != constraintWidth {
-			child = s.Child.Measure(Constraints{MaxWidth: width, Env: env})
-			contentHeight = max(child.Height, 1)
-		}
-	} else {
-		bar = 0
-		width = constraintWidth
-	}
-	offset := s.Offset
-	maxOffset := max(contentHeight-size.Height, 0)
-	switch s.Style.Physics {
-	case ScrollNever:
-		offset = 0
-	case ScrollBounce:
-		offset = min(max(offset, -size.Height), maxOffset+size.Height)
-	default:
-		offset = min(max(offset, 0), maxOffset)
-	}
-	p.ChildClipped(s.Child, Rect{
-		X:      0,
-		Y:      -offset,
-		Width:  width,
-		Height: contentHeight,
-	}, Rect{Width: width, Height: size.Height})
-	if bar > 0 && !s.HideScrollBar {
-		rect := Rect{X: size.Width - bar, Y: 0, Width: bar, Height: size.Height}
-		metrics := ScrollBarMetrics{
-			ViewportHeight: size.Height,
-			ContentHeight:  contentHeight,
-			Offset:         offset,
-			MaxOffset:      maxOffset,
-		}
-		s.paintScrollBar(p, rect, metrics)
 	}
 }
 
@@ -251,28 +402,26 @@ func (s ScrollView) paintScrollBar(p *Painter, rect Rect, metrics ScrollBarMetri
 		return
 	}
 	start, length, trackRune, thumbRune := s.scrollBarGeometry(rect.Height, metrics.ContentHeight, metrics.Offset)
-	x := rect.X
 	for y := 0; y < rect.Height; y++ {
 		if y >= start && y < start+length {
-			p.Set(x, y, thumbRune, thumb)
+			p.Set(rect.X, y, thumbRune, thumb)
 			continue
 		}
-		p.Set(x, y, trackRune, track)
+		p.Set(rect.X, y, trackRune, track)
 	}
 }
 
 // scrollBarGeometry reports the first row and the number of rows of the thumb
 // along a track of trackLen rows, plus the track and thumb glyphs.
 func (s ScrollView) scrollBarGeometry(trackLen, contentHeight, offset int) (start, length int, trackRune, thumbRune rune) {
-	length = 1
+	length = int(math.Round(float64(trackLen) * float64(trackLen) / float64(contentHeight)))
+	length = min(max(length, 1), trackLen)
 	switch s.Style.ScrollBar {
 	case ScrollBarBox:
 		trackRune, thumbRune = '░', '█'
 	default:
 		trackRune, thumbRune = '│', '┃'
 	}
-	length = int(math.Round(float64(trackLen) * float64(trackLen) / float64(contentHeight)))
-	length = min(max(length, 1), trackLen)
 	maxOffset := max(contentHeight-trackLen, 0)
 	if maxOffset == 0 {
 		return 0, length, trackRune, thumbRune
@@ -283,10 +432,7 @@ func (s ScrollView) scrollBarGeometry(trackLen, contentHeight, offset int) (star
 	return start, length, trackRune, thumbRune
 }
 
-// railLayout reports where the parts of a tick rail sit in a viewport of the
-// given height. A page is one viewport of content: pages follow content order,
-// the active page is the one holding the viewport top, and the window of ticks
-// holds a fixed block of pages that slides as the active page crosses a block.
+// railLayout reports where the parts of a tick rail sit in a viewport.
 type railLayout struct {
 	pages  int
 	active int
@@ -308,35 +454,24 @@ func (s ScrollView) layoutRail(height, contentHeight, offset int) (railLayout, b
 	active := min(max(offset/max(height, 1), 0), pages-1)
 	start, count := 0, min(pages, maxTicks)
 	if pages > maxTicks {
-		// Keep the active page in a fixed block so its tick stays under the pointer.
 		start = (active / maxTicks) * maxTicks
 		count = min(maxTicks, pages-start)
 	}
 	top := (height - (count + 2)) / 2
 	ticksY := top + 1
 	return railLayout{
-		pages:  pages,
-		active: active,
-		start:  start,
-		count:  count,
-		top:    top,
-		ticksY: ticksY,
-		downY:  ticksY + count,
+		pages: pages, active: active, start: start, count: count,
+		top: top, ticksY: ticksY, downY: ticksY + count,
 	}, true
 }
 
-// paintRail draws the tick rail: an up chevron, one tick per visible page, and
-// a down chevron, centered in rect. The active page draws a double heavy tick,
-// an idle page a light tick in the last column, and a chevron dims when there
-// is no page past it.
+// paintRail draws the tick rail into rect.
 func (s ScrollView) paintRail(p *Painter, rect Rect, metrics ScrollBarMetrics, track, thumb style.Style) {
 	rail, ok := s.layoutRail(rect.Height, metrics.ContentHeight, metrics.Offset)
 	if !ok {
 		return
 	}
 	lastX := rect.X + rect.Width - 1
-	// An enabled chevron uses the track color without the Dim the idle ticks
-	// carry, so it reads brighter than a tick while there is a page to move to.
 	chevronStyle := style.Style{Fg: s.Style.ScrollBarTrackColor}
 	up := chevronStyle
 	if rail.start == 0 {
@@ -359,62 +494,5 @@ func (s ScrollView) paintRail(p *Painter, rect Rect, metrics ScrollBarMetrics, t
 	}
 }
 
-// clickAt implements positionClickable. A click in the scrollbar columns maps
-// the row to a position along the track and reports it as the fraction of
-// maxOffset, so the application's OnScrollTo turns it back into an offset. For
-// the rail a chevron is the previous or next page and a tick is its page. A
-// click on the content does nothing, so it still reaches a parent handler.
-func (s ScrollView) clickAt(x, y int, size Size) func() {
-	if s.OnScrollTo == nil || s.Child == nil || s.HideScrollBar || size.Width <= 0 || size.Height <= 0 || y < 0 || y >= size.Height {
-		return nil
-	}
-	bar := s.barWidth()
-	if bar == 0 || x < size.Width-bar || x >= size.Width {
-		return nil
-	}
-	width := size.Width - bar
-	if width <= 0 {
-		return nil
-	}
-	child := s.Child.Measure(Constraints{MaxWidth: width, Env: Env{Terminal: size, Element: size}})
-	contentHeight := max(child.Height, 1)
-	if contentHeight <= size.Height {
-		return nil
-	}
-	maxOffset := contentHeight - size.Height
-	fraction := 0.0
-	if s.Style.ScrollBarCustom.Paint == nil && s.Style.ScrollBar == ScrollBarRail {
-		target := s.railClickTarget(x, y, size, contentHeight)
-		fraction = float64(target) / float64(maxOffset)
-	} else if size.Height > 1 {
-		fraction = float64(y) / float64(size.Height-1)
-	}
-	return func() { s.OnScrollTo(clampFraction(fraction)) }
-}
-
-// railClickTarget reports the content offset a click at y lands on in the rail.
-// A chevron steps one page back or forward; a tick jumps to its page.
-func (s ScrollView) railClickTarget(x, y int, size Size, contentHeight int) int {
-	offset := min(max(s.Offset, 0), max(contentHeight-size.Height, 0))
-	rail, ok := s.layoutRail(size.Height, contentHeight, offset)
-	if !ok {
-		return 0
-	}
-	pageHeight := size.Height
-	snap := func(first int) int { return min(max(first, 0), rail.pages-1) * pageHeight }
-	switch {
-	case y == rail.top:
-		return snap(rail.active - 1)
-	case y == rail.downY:
-		return snap(rail.active + 1)
-	case y >= rail.ticksY && y < rail.ticksY+rail.count:
-		return snap(rail.start + (y - rail.ticksY))
-	default:
-		return 0
-	}
-}
-
 // clampFraction reports f clamped to the unit interval.
-func clampFraction(f float64) float64 {
-	return min(max(f, 0), 1)
-}
+func clampFraction(f float64) float64 { return min(max(f, 0), 1) }

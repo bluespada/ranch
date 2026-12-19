@@ -6,41 +6,19 @@ type Text struct {
 	Child string
 	// Style is the appearance of the text.
 	Style TextStyle
+	// OnPress runs when the pointer presses the text.
+	OnPress func()
 	// OnClick runs when the user clicks the text.
 	OnClick func()
 	// OnSelect runs when a drag selection ends on this text. It receives the
 	// selected text, and the application decides whether to copy it, store it, or
 	// ignore it.
 	OnSelect func(text string)
-	// Overflow selects how a line wider than the rect or past MaxLine is
-	// handled. The zero value wraps.
-	Overflow TextOverflow
-	// MaxLine limits the number of visible lines when positive.
-	MaxLine int
-	// SoftWrap wraps words before overflow applies. With Overflow set to a
-	// clipping mode and SoftWrap false, lines only break at newlines and each
-	// line is clipped to the width.
-	SoftWrap bool
-}
-
-// wrapStyle merges the direct Text fields over the style wrap settings.
-func (t Text) wrapStyle() WrapStyle {
-	wrap := t.Style.Wrap
-	if t.Overflow != TextOverflowWrap {
-		wrap.Overflow = t.Overflow
-	}
-	if t.MaxLine > 0 {
-		wrap.MaxLine = t.MaxLine
-	}
-	if t.SoftWrap {
-		wrap.SoftWrap = true
-	}
-	return wrap
 }
 
 // layout reports the visible lines and which lines fade at the end.
 func (t Text) layout(cache *LayoutCache, width int) textLayout {
-	wrap := t.wrapStyle()
+	wrap := t.Style.Wrap
 	if wrap == (WrapStyle{}) {
 		wrapped := wrapLayout(cache, t.Child, width)
 		return textLayout{lines: wrapped.lines}
@@ -70,7 +48,7 @@ func singleLineText(s string, width int) bool {
 // Measure implements Element. The width is the widest visible line and the
 // height the number of visible lines, after overflow and MaxLine.
 func (t Text) Measure(c Constraints) Size {
-	if t.wrapStyle() == (WrapStyle{}) && singleLineText(t.Child, c.MaxWidth) {
+	if t.Style.Wrap == (WrapStyle{}) && singleLineText(t.Child, c.MaxWidth) {
 		size := Size{Width: len(t.Child), Height: 1}
 		if c.MaxWidth > 0 && size.Width > c.MaxWidth {
 			size.Width = c.MaxWidth
@@ -99,7 +77,7 @@ func (t Text) Measure(c Constraints) Size {
 func (t Text) Paint(p *Painter) {
 	size := p.Size()
 	appearance := t.Style.appearance()
-	if t.wrapStyle() == (WrapStyle{}) && size.Height > 0 && singleLineText(t.Child, size.Width) {
+	if t.Style.Wrap == (WrapStyle{}) && size.Height > 0 && singleLineText(t.Child, size.Width) {
 		offset := t.Style.Alignment.horizontalOffset(len(t.Child), size.Width)
 		p.Text(offset, 0, t.Child, appearance)
 		return

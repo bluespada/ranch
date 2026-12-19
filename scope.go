@@ -9,24 +9,25 @@ import (
 	"github.com/bluespada/ranch/pkg/element"
 )
 
-// ScopeProps is the optional props argument of NewScope. Equal props leave a
+// scopeProps is the optional props argument of newScope. Equal props leave a
 // scope clean when its parent rebuilds; changed props dirty only that scope.
-// Key reuses the scope pointer across keyed-list rebuilds.
-type ScopeProps struct {
+type scopeProps struct {
 	Key   string
 	Value any
 }
 
-// ScopeBuild builds one scope's element tree.
-type ScopeBuild func() Element
+// scopeBuild builds one scope's element tree.
+type scopeBuild func() Element
 
 // Scope is one cached subtree of a ranch frame. The runtime owns its graph and
-// schedules rebuilds; the application keeps the pointer returned by NewScope so
-// a keyed list or a nested component can reuse it across frames.
+// schedules rebuilds; retained scopes are reused across frames.
 type Scope struct {
 	owner *Runtime
-	build ScopeBuild
-	props ScopeProps
+	build scopeBuild
+	props scopeProps
+
+	replayIndex    map[string]int
+	usedGeneration uint64
 
 	parent   *Scope
 	children []*Scope
@@ -52,7 +53,7 @@ type Scope struct {
 type scopeEffects struct {
 	images  []imageUse
 	animate bool
-	motions []*MotionValue
+	motions []*motionValue
 }
 
 type imageUse struct {
@@ -60,28 +61,24 @@ type imageUse struct {
 	sequence string
 }
 
-// NewScope returns a stable scope. Keep the pointer and return it from Render
-// or from a parent scope callback.
-func NewScope(build ScopeBuild, props ...ScopeProps) *Scope {
-	var p ScopeProps
+func newScope(build scopeBuild, props ...scopeProps) *Scope {
+	var p scopeProps
 	if len(props) > 0 {
 		p = props[0]
 	}
 	return &Scope{build: build, props: p, dirty: true}
 }
 
-// NewScope creates a scope owned by r.
-func (r *Runtime) NewScope(build ScopeBuild, props ...ScopeProps) *Scope {
-	s := NewScope(build, props...)
+func (r *Runtime) newScope(build scopeBuild, props ...scopeProps) *Scope {
+	s := newScope(build, props...)
 	if r != nil {
 		s.owner = r
 	}
 	return s
 }
 
-// NewScope creates a child scope owned by s.
-func (s *Scope) NewScope(build ScopeBuild, props ...ScopeProps) *Scope {
-	child := NewScope(build, props...)
+func (s *Scope) newScope(build scopeBuild, props ...scopeProps) *Scope {
+	child := newScope(build, props...)
 	if s != nil {
 		child.owner = s.owner
 		child.parent = s
@@ -90,9 +87,7 @@ func (s *Scope) NewScope(build ScopeBuild, props ...ScopeProps) *Scope {
 	return child
 }
 
-// ChildScope reuses or creates a keyed child scope. A stable key keeps the same
-// pointer across reorders; keys that disappear stop waking and damaging.
-func (s *Scope) ChildScope(key string, build ScopeBuild, props ...ScopeProps) *Scope {
+func (s *Scope) childScope(key string, build scopeBuild, props ...scopeProps) *Scope {
 	if s == nil {
 		return nil
 	}
@@ -110,7 +105,7 @@ func (s *Scope) ChildScope(key string, build ScopeBuild, props ...ScopeProps) *S
 			s.children = append(s.children, child)
 		}
 	}
-	var p ScopeProps
+	var p scopeProps
 	if len(props) > 0 {
 		p = props[0]
 	}
@@ -122,22 +117,12 @@ func (s *Scope) ChildScope(key string, build ScopeBuild, props ...ScopeProps) *S
 	}
 	child.removed = false
 	child.props = p
+	child.usedGeneration = s.runtimeGeneration()
 	return child
 }
 
-// Build evaluates fn in s's hook session and stores it as the scope's rebuild
-// callback. Use it inside Render or a parent scope callback so UseState,
-// UseStore, and UseMotion reads attach to this scope.
-func (s *Scope) Build(fn func() Element) Element {
-	if s == nil {
-		return nil
-	}
-	s.build = fn
-	return s
-}
-
-// MarkDirty asks the runtime to rebuild s on the next frame.
-func (s *Scope) MarkDirty() {
+// markDirty asks the runtime to rebuild s on the next frame.
+func (s *Scope) markDirty() {
 	if s == nil {
 		return
 	}
@@ -145,17 +130,6 @@ func (s *Scope) MarkDirty() {
 	if s.owner != nil && s.owner.engine != nil {
 		s.owner.engine.WakeState()
 	}
-}
-
-// scopePlaceholder renders a rebuilt scope inside a cached parent tree.
-type scopePlaceholder struct{ scope *Scope }
-
-func (p *scopePlaceholder) Measure(c element.Constraints) element.Size {
-	return p.scope.Measure(c)
-}
-
-func (p *scopePlaceholder) Paint(painter *Painter) {
-	p.scope.Paint(painter)
 }
 
 // sameConstraints compares the layout inputs that affect a scope's measure.
@@ -194,24 +168,28 @@ func (s *Scope) invalidateMeasure() {
 	}
 }
 
-// Paint implements Element. It paints the current tree and retains its cells.
-// The implicit root scope never retains cells. Only explicit scopes are cached
-// subtrees, and copying a whole frame per paint would defeat the cache.
+// Paint implements Element. It paints the current tree as a child so the
+// subtree root is recorded as its own node (keeping resizable and clickable
+// roots hit-testable), and retains its cells. The implicit root scope never
+// retains cells. Only explicit scopes are cached subtrees, and copying a
+// whole frame per paint would defeat the cache.
 func (s *Scope) Paint(p *Painter) {
 	if s == nil {
 		return
 	}
 	s.rect = p.Rect()
 	if s.tree == nil {
+		s.cells, s.marks = nil, nil
+		s.rect = element.Rect{}
 		return
 	}
-	s.tree.Paint(p)
+	p.Child(s.tree, Rect{Width: s.rect.Width, Height: s.rect.Height})
 	s.rect = s.rect.Intersect(p.ClipRect())
 	if s.implicit {
 		s.cells, s.marks = nil, nil
 		return
 	}
-	s.captureCells(p.Frame())
+	s.captureCells(p.Advanced().Frame())
 	s.captureEffects()
 }
 
@@ -254,8 +232,8 @@ func (s *Scope) captureEffects() {
 	s.effects.animate = containsAnimate(s.tree)
 	if s.deps != nil {
 		for _, d := range s.deps.deps {
-			if d.motion != nil {
-				s.effects.motions = append(s.effects.motions, d.motion)
+			if motion, ok := d.store.(*motionValue); ok {
+				s.effects.motions = append(s.effects.motions, motion)
 			}
 		}
 	}
@@ -308,7 +286,8 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 	sf := &scopeFrame{owner: r, env: env, viewport: frame.Viewport,
 		rect: element.Rect{Width: frame.Rect.Width, Height: frame.Rect.Height}}
 	previous := currentSession()
-	session := beginFrame(env, r.rootStates)
+	session := beginFrame(env)
+	session.setWake(r.engine.WakeState)
 	session.motions = r.motions
 	defer func() { endFrame(); frameSession.Store(previous) }()
 	if r.motions != nil {
@@ -364,7 +343,7 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 
 // rootBuild returns the implicit root scope's build callback. It runs inside
 // the root scope session, so Render and route hooks record into root.deps.
-func (r *Runtime) rootBuild() ScopeBuild {
+func (r *Runtime) rootBuild() scopeBuild {
 	return func() Element {
 		rendered := r.component.Render()
 		if rendered == nil {
@@ -466,9 +445,25 @@ func (r *Runtime) rebuildDirty(s *Scope, sf *scopeFrame) {
 	}
 }
 
-// collectRemovedScopes prunes keyed children whose keys the latest build did
-// not ask for. A removed scope stops waking, contributing damage, and retaining
-// its subtree; the application's pointer to it remains valid and reusable.
+// pruneUnusedKeys drops retained keys whose scopes the last build did not use.
+func (s *Scope) pruneUnusedKeys() {
+	for key, child := range s.keyed {
+		if child.usedGeneration != s.runtimeGeneration() {
+			if !child.removed {
+				markRemoved(child)
+			}
+			delete(s.keyed, key)
+		}
+	}
+}
+
+func (s *Scope) runtimeGeneration() uint64 {
+	if s.owner == nil {
+		return 0
+	}
+	return s.owner.scopeGeneration
+}
+
 func (r *Runtime) collectRemovedScopes(root *Scope) {
 	if root == nil {
 		return
@@ -534,6 +529,7 @@ func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {
 	s.built = true
 	s.built2 = true
 	s.invalidateMeasure()
+	clear(s.replayIndex)
 	env := r.frameEnv()
 	env.Element = s.measure
 	session := beginScopeSession(s, env)
@@ -586,6 +582,7 @@ func (r *Runtime) adoptScopeChildren(s *Scope) {
 	if len(found) > 0 {
 		r.usesScopes = true
 	}
+	s.pruneUnusedKeys()
 	r.collectRemovedScopes(s)
 }
 
@@ -643,10 +640,6 @@ func collectScopeChildren(tree Element, out *[]*Scope, seen map[*Scope]bool) {
 	case *modalLayer:
 		if value != nil {
 			collectScopeChildren(value.child, out, seen)
-		}
-	case *scopePlaceholder:
-		if value != nil {
-			collectScopeChildren(value.scope, out, seen)
 		}
 	}
 }

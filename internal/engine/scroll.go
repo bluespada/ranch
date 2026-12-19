@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/bluespada/ranch/pkg/element"
 	pkginput "github.com/bluespada/ranch/pkg/input"
 	"github.com/bluespada/ranch/pkg/screen"
 )
@@ -160,9 +161,10 @@ func (e *Engine) scrollWheel(mouse pkginput.Mouse) bool {
 	}
 	rows := e.wheel.next(direction, now)
 	if point, inside := e.framePoint(mouse); inside {
-		// A wheel up moves toward older rows, which is a negative ScrollView delta.
-		if handler, ok := e.root.ScrollAt(point); ok {
-			handler(-direction * rows)
+		// A wheel up moves toward earlier content, which is a negative delta.
+		if path, ok := e.root.ScrollAt(point); ok {
+			command := element.ScrollCommand{Path: e.scrollPath(path), Delta: -direction * rows}
+			e.applyScrollCommand(command, now)
 			return true
 		}
 		// A blocking layer such as a modal owns the wheel even when it contains

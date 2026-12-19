@@ -6,14 +6,20 @@ import (
 	"github.com/bluespada/ranch/pkg/style"
 )
 
-// Align places a cell inside its column.
-type Align uint8
+// TableAlign places a cell inside its column.
+type TableAlign uint8
 
-// Cell alignments. AlignLeft is the zero value.
+// Cell alignments. TableAlignLeft is the zero value.
 const (
-	AlignLeft Align = iota
-	AlignRight
-	AlignCenter
+	TableAlignLeft TableAlign = iota
+	TableAlignRight
+	TableAlignCenter
+)
+
+// Cell alignment shorthands.
+const (
+	AlignLeft  = TableAlignLeft
+	AlignRight = TableAlignRight
 )
 
 // Column describes one column of a Table. T is the row type.
@@ -23,7 +29,7 @@ type Column[T any] struct {
 	// Width fixes the content width when positive. Zero fits the widest cell.
 	Width int
 	// Align places a cell inside the column.
-	Align Align
+	Align TableAlign
 	// Cell returns the element drawn for one row. A nil result draws an empty
 	// cell.
 	Cell func(row T, index int) Element
@@ -109,13 +115,74 @@ type Table[T any] struct {
 	Width int
 	// Height fixes the table height when positive. Zero fits the rows.
 	Height int
-	// OnResize runs while the pointer drags an enabled edge of the table. The
-	// application owns Width and Height and renders the delta back on the next
-	// frame.
-	OnResize func(delta Size)
-	// Resize selects which edges the pointer can drag. Zero uses ResizeRight and
-	// ResizeBottom.
+	// RowHeight fixes each data row's extent in cells. Zero measures rows on
+	// demand, which builds every row's cells to compute the scroll extent.
+	RowHeight int
+	// OnResize runs while the pointer drags an enabled edge of the table. It
+	// receives the resolved size of the table. The application owns Width and
+	// Height and renders the next frame with them.
+	OnResize func(size Size)
+	// Resize selects which edges the pointer can drag. Zero disables resizing.
 	Resize ResizeEdges
+	// Scroll lays out the data rows as a scrollable viewport. The header and
+	// footer stay fixed. Zero uses an unsized view with no bar.
+	Scroll ScrollStyle
+	// Offset is the optional data-row scroll position. A nil store lets the engine
+	// retain the offset by painted path.
+	Offset IntStore
+}
+
+// ScrollViewMarker marks the table as a scrollable element for wheel routing.
+func (t Table[T]) ScrollViewMarker() {}
+
+// ScrollOffsetValue reports the application-owned offset.
+func (t Table[T]) ScrollOffsetValue() int {
+	if t.Offset == nil {
+		return 0
+	}
+	return t.Offset.Get()
+}
+
+// ScrollOffsetSet writes the application-owned offset.
+func (t Table[T]) ScrollOffsetSet(offset int) {
+	if t.Offset != nil {
+		t.Offset.Set(offset)
+	}
+}
+
+// HasScrollOffsetStore reports whether the table has an application-owned offset.
+func (t Table[T]) HasScrollOffsetStore() bool { return t.Offset != nil }
+
+// ScrollTargetPath reports the painted path of the table's inner scroll view.
+// The header row paints first, so the scroll view is child 1.
+func (t Table[T]) ScrollTargetPath(path []int) []int {
+	return append(append([]int(nil), path...), 1)
+}
+
+// ScrollExtent reports the content extent and viewport for scrollbar mapping.
+func (t Table[T]) ScrollExtent(size Size, env Env) (int, int) {
+	sample := t.sampleRows()
+	rows := newTableRows(t, t.columnWidths(env, size.Width, sample), env, 0, size.Width, size.Width, 0, "", style.Default)
+	return rows.Extent(), ScrollView{Style: t.Scroll}.ViewportSize(size)
+}
+
+// sampleRows reports the rows Measure, Paint, and ScrollExtent measure widths
+// from: the first Scroll.Height+1 rows when scrolling is sized.
+func (t Table[T]) sampleRows() []T {
+	limit := t.scrollSampleLimit()
+	if limit <= 0 {
+		return t.Rows
+	}
+	return t.Rows[:min(len(t.Rows), limit+1)]
+}
+
+// scrollSampleLimit reports the row sample used by Measure and Paint.
+func (t Table[T]) scrollSampleLimit() int {
+	limit := t.Scroll.Height
+	if t.Height > 0 && (limit <= 0 || t.Height < limit) {
+		limit = t.Height
+	}
+	return max(limit, 0)
 }
 
 // resolveStyle reports the horizontal padding, separator, and separator width.
@@ -147,7 +214,7 @@ func (t Table[T]) borderColor() style.Color {
 
 // columnWidths reports the content width of every column, without padding or
 // separators, shrunk to fit maxWidth when it is positive.
-func (t Table[T]) columnWidths(env Env, maxWidth int) []int {
+func (t Table[T]) columnWidths(env Env, maxWidth int, rows []T) []int {
 	if t.Width > 0 && (maxWidth <= 0 || t.Width < maxWidth) {
 		maxWidth = t.Width
 	}
@@ -159,12 +226,12 @@ func (t Table[T]) columnWidths(env Env, maxWidth int) []int {
 		width := column.Width
 		if width <= 0 {
 			width = StringWidth(column.Title)
-			for row := range t.Rows {
-				cell := t.dataCell(row, i)
+			for row, value := range rows {
+				cell := t.Columns[i].Cell
 				if cell == nil {
 					continue
 				}
-				width = max(width, cell.Measure(Constraints{Env: env}).Width)
+				width = max(width, cell(value, row).Measure(Constraints{Env: env}).Width)
 			}
 		}
 		widths[i] = max(width, 1)
@@ -245,8 +312,12 @@ func (t Table[T]) cellsRow(kind, row int, dst []Element) []Element {
 }
 
 // rowHeight reports the tallest cell in a row, at least one row. src selects
-// the row: -1 is the header, -2 the footer, otherwise a data row index.
+// the row: -1 is the header, -2 the footer, otherwise a data row index. When
+// RowHeight is fixed, data rows use it instead of building their cells.
 func (t Table[T]) rowHeight(src int, widths []int, env Env) int {
+	if src >= 0 && t.RowHeight > 0 {
+		return t.RowHeight
+	}
 	height := 1
 	for column, width := range widths {
 		var cell Element
@@ -271,6 +342,16 @@ func (t Table[T]) rowHeight(src int, widths []int, env Env) int {
 	return height
 }
 
+// rowRule reports the trailing rule painted after data row i. A data row paints
+// a rule only when another data row follows; Table.Paint paints the header,
+// footer, and bottom rules.
+func (t Table[T]) rowRule(i int) int {
+	if t.Style.Variant == TableVariantNone || i >= len(t.Rows)-1 {
+		return 0
+	}
+	return 1
+}
+
 // Measure implements Element. The width is every column plus its padding and the
 // separators, shrunk to the parent width. The height is the header, every row,
 // and the footer.
@@ -279,7 +360,8 @@ func (t Table[T]) Measure(c Constraints) Size {
 		return Size{}
 	}
 	padding, _, separatorWidth := t.resolveStyle()
-	widths := t.columnWidths(c.Env, c.MaxWidth)
+	sampleRows := t.sampleRows()
+	widths := t.columnWidths(c.Env, c.MaxWidth, sampleRows)
 	width := (len(widths) - 1) * separatorWidth
 	for _, columnWidth := range widths {
 		width += columnWidth + 2*padding
@@ -288,35 +370,39 @@ func (t Table[T]) Measure(c Constraints) Size {
 		width += 2
 	}
 	headerHeight := t.rowHeight(-1, widths, c.Env)
-	rowsHeight := 0
-	for row := range t.Rows {
-		rowsHeight += t.rowHeight(row, widths, c.Env)
-	}
 	footerHeight := 0
 	if len(t.Footer) > 0 {
 		footerHeight = t.rowHeight(-2, widths, c.Env)
 	}
-	height := headerHeight + rowsHeight + footerHeight
+	rowsHeight := 0
+	for row := range sampleRows {
+		rowsHeight += t.rowHeight(row, widths, c.Env) + t.rowRule(row)
+	}
+	if len(sampleRows) < len(t.Rows) {
+		rowsHeight += (len(t.Rows) - len(sampleRows)) * max(1, rowsHeight/max(len(sampleRows), 1))
+	}
+	frame := headerHeight + footerHeight
 	switch t.Style.Variant {
 	case TableVariantHorizontal:
-		height = headerHeight + 1 + rowsHeight + len(t.Rows)
+		frame += 2 // header rule and bottom rule
 		if footerHeight > 0 {
-			height += footerHeight + 1
+			frame++ // rule above the footer
 		}
 	case TableVariantGrid:
-		height = 2 + headerHeight + 1 + rowsHeight
-		if len(t.Rows) > 1 {
-			height += len(t.Rows) - 1
-		}
+		frame += 3 // top border, header rule, and bottom border
 		if footerHeight > 0 {
-			height += 1 + footerHeight
+			frame++ // rule above the footer
 		}
 	}
+	height := frame + rowsHeight
 	if t.Width > 0 {
 		width = t.Width
 	}
 	if t.Height > 0 {
 		height = t.Height
+	}
+	if t.Scroll.Height > 0 && height-frame > t.Scroll.Height {
+		height = frame + t.Scroll.Height
 	}
 	if c.MaxWidth > 0 {
 		width = min(width, c.MaxWidth)
@@ -336,7 +422,7 @@ func (t Table[T]) Paint(p *Painter) {
 	}
 	env := p.Env()
 	padding, separator, separatorWidth := t.resolveStyle()
-	widths := t.columnWidths(env, size.Width)
+	widths := t.columnWidths(env, size.Width, t.sampleRows())
 	variant := t.Style.Variant
 	tableWidth := (len(widths) - 1) * separatorWidth
 	for _, columnWidth := range widths {
@@ -392,10 +478,10 @@ func (t Table[T]) Paint(p *Painter) {
 			Children: t.rowChildren(cells, widths, padding, separator, separatorColor, env),
 			OnClick:  onClick,
 		}
-		previous := p.Overlay()
-		p.SetOverlay(overlay)
+		previous := p.Advanced().Overlay()
+		p.Advanced().SetOverlay(overlay)
 		p.Child(tableRow{row}, Rect{X: rowX, Y: rowY, Width: rowWidth, Height: height})
-		p.SetOverlay(previous)
+		p.Advanced().SetOverlay(previous)
 		if variant == TableVariantGrid {
 			for y := range height {
 				p.Text(0, rowY+y, "│", borderStyle)
@@ -415,57 +501,70 @@ func (t Table[T]) Paint(p *Painter) {
 	paintHeader := func() {
 		paintRow(-1, headerOverlay, t.Style.HeaderBackground, nil)
 	}
-	paintData := func(row int) {
-		var onClick func()
-		if t.OnSelect != nil {
-			index := row
-			onClick = func() { t.OnSelect(index) }
-		}
-		overlay := style.Style{}
-		background := style.Default
-		if row == t.Selected {
-			overlay = style.Style{Fg: t.Style.SelectedColor, Bg: t.Style.SelectedBackground}
-			background = t.Style.SelectedBackground
-		}
-		paintRow(row, overlay, background, onClick)
-	}
 	paintFooter := func() {
 		overlay := style.Style{Fg: t.Style.FooterColor, Bg: t.Style.FooterBackground}
 		paintRow(-2, overlay, t.Style.FooterBackground, nil)
 	}
 
+	if variant == TableVariantGrid {
+		paintRule(gridRule(widths, padding, "┌", "┬", "┐"))
+	}
+	paintHeader()
+	if variant == TableVariantGrid {
+		paintRule(gridRule(widths, padding, "├", "┼", "┤"))
+	} else if variant == TableVariantHorizontal {
+		paintRule(strings.Repeat("─", tableWidth))
+	}
+
+	scrollStyle := t.Scroll
+	if scrollStyle.Width <= 0 {
+		scrollStyle.Width = size.Width
+	}
+	footerHeight := 0
+	if len(t.Footer) > 0 {
+		footerHeight = t.rowHeight(-2, widths, env)
+	}
+	frame := rowY + footerHeight
+	switch variant {
+	case TableVariantHorizontal:
+		frame++ // bottom rule
+		if len(t.Footer) > 0 {
+			frame++ // rule above the footer
+		}
+	case TableVariantGrid:
+		if len(t.Footer) > 0 {
+			frame++ // rule above the footer
+		}
+		frame++ // bottom border
+	}
+	scrollHeight := max(size.Height-frame, 0)
+	if scrollStyle.Height > 0 {
+		scrollHeight = min(scrollHeight, scrollStyle.Height)
+	}
+	if scrollHeight > 0 && len(t.Rows) > 0 {
+		rows := newTableRows(t, widths, env, rowX, rowWidth, tableWidth, padding, separator, separatorColor)
+		if scrollStyle.Height <= 0 || scrollHeight < scrollStyle.Height {
+			scrollStyle.Height = scrollHeight
+		}
+		view := ScrollView{Style: scrollStyle, Child: rows, Store: AsScrollOffsetStore(t.Offset)}
+		p.Child(view, Rect{Y: rowY, Width: size.Width, Height: scrollHeight})
+		rowY += scrollHeight
+	}
+
 	switch variant {
 	case TableVariantGrid:
-		paintRule(gridRule(widths, padding, "┌", "┬", "┐"))
-		paintHeader()
-		paintRule(gridRule(widths, padding, "├", "┼", "┤"))
-		for row := range t.Rows {
-			paintData(row)
-			if row < len(t.Rows)-1 {
-				paintRule(gridRule(widths, padding, "├", "┼", "┤"))
-			}
-		}
 		if len(t.Footer) > 0 {
 			paintRule(gridRule(widths, padding, "├", "┼", "┤"))
 			paintFooter()
 		}
 		paintRule(gridRule(widths, padding, "└", "┴", "┘"))
 	case TableVariantHorizontal:
-		paintHeader()
-		paintRule(strings.Repeat("─", tableWidth))
-		for row := range t.Rows {
-			paintData(row)
-			paintRule(strings.Repeat("─", tableWidth))
-		}
 		if len(t.Footer) > 0 {
-			paintFooter()
 			paintRule(strings.Repeat("─", tableWidth))
+			paintFooter()
 		}
+		paintRule(strings.Repeat("─", tableWidth))
 	default:
-		paintHeader()
-		for row := range t.Rows {
-			paintData(row)
-		}
 		if len(t.Footer) > 0 {
 			paintFooter()
 		}
@@ -507,9 +606,9 @@ func (t Table[T]) rowChildren(cells []Element, widths []int, padding int, separa
 		}
 		offset := 0
 		switch t.Columns[column].Align {
-		case AlignRight:
+		case TableAlignRight:
 			offset = max(contentWidth-cellWidth, 0)
-		case AlignCenter:
+		case TableAlignCenter:
 			offset = max(contentWidth-cellWidth, 0) / 2
 		}
 		// The fixed width keeps a wrapped cell inside its column. Without it,
@@ -518,7 +617,7 @@ func (t Table[T]) rowChildren(cells []Element, widths []int, padding int, separa
 		box := Box{
 			Style: BoxStyle{
 				Width: contentWidth + 2*padding,
-				Padding: StylePadding{
+				Padding: Padding{
 					Left:  padding + offset,
 					Right: padding + max(contentWidth-offset-cellWidth, 0),
 				},

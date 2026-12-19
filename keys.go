@@ -11,8 +11,6 @@ type (
 	KeyCode = input.KeyCode
 	// KeyKind tells a press from a repeat and a release.
 	KeyKind = input.KeyKind
-	// Keybind pairs a key combination with a handler.
-	Keybind = input.Keybind
 	// Mods is a set of modifier keys.
 	Mods = input.Mods
 	// Mouse is one pointer event in frame cells.

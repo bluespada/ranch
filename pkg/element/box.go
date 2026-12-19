@@ -14,20 +14,23 @@ type Box struct {
 	Children []Element
 	// Style is the layout and appearance of the box.
 	Style BoxStyle
+	// OnPress runs when the pointer presses the box.
+	OnPress func()
 	// OnClick runs when the user clicks the box.
 	OnClick func()
 	// OnSelect runs when a drag selection ends on this box. It receives the
 	// selected text, and the application decides whether to copy it, store it, or
 	// ignore it.
 	OnSelect func(text string)
-	// OnResize runs while the pointer drags an enabled edge of this box. delta is
-	// the size change in cells since the previous motion; a positive width or
-	// height grows the box. The application owns the size and renders the next
-	// frame with it in BoxStyle.Width and BoxStyle.Height.
-	OnResize func(delta Size)
-	// Resize selects which edges the pointer can drag. Zero uses ResizeRight and
-	// ResizeBottom.
+	// OnResize runs while the pointer drags an enabled edge of this box. It
+	// receives the resolved size of the box. The application owns the size and
+	// renders the next frame with it in BoxStyle.Width and BoxStyle.Height.
+	OnResize func(size Size)
+	// Resize selects which edges the pointer can drag. Zero disables resizing.
 	Resize ResizeEdges
+	// Draw paints cells inside the box, under its children. Coordinates are local
+	// to the box; rect is the area the children occupy.
+	Draw func(p *Painter, rect Rect)
 }
 
 // chrome reports the cells the box spends on its border and padding.
@@ -56,30 +59,31 @@ func (b Box) Measure(c Constraints) Size {
 		inner.MaxHeight = max(outerHeight-marginHeight-chromeHeight, 1)
 	}
 	var width, height int
-	for i, child := range b.Children {
-		constraints := inner
-		if row {
-			if inner.MaxWidth > 0 {
-				constraints.MaxWidth = max(inner.MaxWidth-width, 1)
+	main := 0
+	if row {
+		main = inner.MaxWidth
+	} else {
+		main = inner.MaxHeight
+	}
+	if len(b.Children) > 0 {
+		sizes := flexSizes(len(b.Children))
+		measureChildren(b.Children, inner, row, main, b.Style.Gap, sizes)
+		for i, childSize := range sizes {
+			if i > 0 {
+				if row {
+					width += max(b.Style.Gap, 0)
+				} else {
+					height += max(b.Style.Gap, 0)
+				}
 			}
-		} else if inner.MaxHeight > 0 {
-			constraints.MaxHeight = max(inner.MaxHeight-height, 1)
-		}
-		size := child.Measure(constraints)
-		if i > 0 {
 			if row {
-				width += max(b.Style.Gap, 0)
+				width += childSize.Width
+				height = max(height, childSize.Height)
 			} else {
-				height += max(b.Style.Gap, 0)
+				height += childSize.Height
+				width = max(width, childSize.Width)
 			}
 		}
-		if row {
-			width += size.Width
-			height = max(height, size.Height)
-			continue
-		}
-		height += size.Height
-		width = max(width, size.Width)
 	}
 	size := Size{Width: width + chromeWidth + marginWidth, Height: height + chromeHeight + marginHeight}
 	if b.Style.Width > 0 {
@@ -118,12 +122,12 @@ func (b Box) Paint(p *Painter) {
 	}
 	// Background fills cells that leave their own background unset.
 	if b.Style.Background != style.Default {
-		overlay := p.Overlay()
+		overlay := p.Advanced().Overlay()
 		if overlay.Bg == style.Default {
 			previous := overlay
 			overlay.Bg = b.Style.Background
-			p.SetOverlay(overlay)
-			defer p.SetOverlay(previous)
+			p.Advanced().SetOverlay(overlay)
+			defer p.Advanced().SetOverlay(previous)
 		}
 	}
 	padding := b.Style.Padding
@@ -154,6 +158,9 @@ func (b Box) Paint(p *Painter) {
 	if inner.Width <= 0 || inner.Height <= 0 {
 		return
 	}
+	if b.Draw != nil {
+		b.Draw(p, inner)
+	}
 	row := b.Style.Flex == StyleFlexRow
 	mainAvailable, crossAvailable := inner.Height, inner.Width
 	if row {
@@ -170,65 +177,15 @@ func (b Box) Paint(p *Painter) {
 	}
 	p.reserveChildren(min(count, min(mainAvailable, clipExtent)))
 	gap := max(b.Style.Gap, 0)
-	align := b.Style.crossAlign()
-	if b.Style.Justify == JustifyStart {
-		// JustifyStart measures each child once, without a size slice.
-		cursor := 0
-		for i, child := range b.Children {
-			if i > 0 {
-				cursor += gap
-			}
-			if cursor >= mainAvailable {
-				return
-			}
-			if row {
-				if p.rect.X+inner.X+cursor >= p.clip.X+p.clip.Width {
-					return
-				}
-			} else if p.rect.Y+inner.Y+cursor >= p.clip.Y+p.clip.Height {
-				return
-			}
-			constraints := Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height, Env: p.Env()}
-			if row {
-				constraints.MaxWidth = max(inner.Width-cursor, 1)
-			} else {
-				constraints.MaxHeight = max(inner.Height-cursor, 1)
-			}
-			childSize := child.Measure(constraints)
-			rect := boxChildRect(row, inner, crossAvailable, align, childSize, cursor)
-			if row {
-				cursor += childSize.Width
-			} else {
-				cursor += childSize.Height
-			}
-			p.Child(child, rect)
-		}
-		return
-	}
-	var stackSizes [64]Size
-	var sizes []Size
-	if count <= len(stackSizes) {
-		sizes = stackSizes[:count]
-	} else {
-		sizes = make([]Size, count)
-	}
+	align := b.Style.Align
+	sizes := flexSizes(count)
+	measureChildren(b.Children, Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height, Env: p.Env()}, row, mainAvailable, gap, sizes)
 	used := 0
-	for i, child := range b.Children {
+	for i := range sizes {
 		if i > 0 {
 			used += gap
 		}
-		constraints := Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height, Env: p.Env()}
-		if row {
-			constraints.MaxWidth = max(inner.Width-used, 1)
-		} else {
-			constraints.MaxHeight = max(inner.Height-used, 1)
-		}
-		sizes[i] = child.Measure(constraints)
-		if row {
-			used += sizes[i].Width
-		} else {
-			used += sizes[i].Height
-		}
+		used += mainSize(row, sizes[i])
 	}
 	extra := max(mainAvailable-used, 0)
 	start, gapExtra := 0, 0
@@ -263,7 +220,7 @@ func (b Box) Paint(p *Painter) {
 
 // boxChildRect reports the rect rect gives a child at cursor along the main
 // axis, aligned across the other axis.
-func boxChildRect(row bool, inner Rect, crossAvailable int, align BoxAlign, childSize Size, cursor int) Rect {
+func boxChildRect(row bool, inner Rect, crossAvailable int, align Align, childSize Size, cursor int) Rect {
 	if row {
 		offset, extent := alignCross(align, childSize.Height, crossAvailable)
 		return Rect{
@@ -284,17 +241,17 @@ func boxChildRect(row bool, inner Rect, crossAvailable int, align BoxAlign, chil
 
 // alignCross reports where a child of size sits across the available cross axis
 // and how many cells it gets.
-func alignCross(align BoxAlign, size, available int) (offset, extent int) {
+func alignCross(align Align, size, available int) (offset, extent int) {
 	if available <= 0 {
 		return 0, 0
 	}
 	extent = min(max(size, 0), available)
 	switch align {
-	case BoxAlignStart:
+	case AlignStart:
 		return 0, extent
-	case BoxAlignCenter:
+	case AlignCenter:
 		return (available - extent) / 2, extent
-	case BoxAlignEnd:
+	case AlignEnd:
 		return available - extent, extent
 	default:
 		return 0, available

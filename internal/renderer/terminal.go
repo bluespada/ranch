@@ -22,21 +22,29 @@ const (
 // and a test see the same code path as a real terminal.
 var fallbackSize = element.Size{Width: 80, Height: 24}
 
+// VirtualTerminal describes a terminal an in-memory writer emulates. A writer
+// implementing it is treated as a terminal with the size it reports.
+type VirtualTerminal interface {
+	TerminalSize() (width, height int)
+}
+
 // Terminal is the terminal the engine draws to and reads keys from.
 type Terminal struct {
-	in     io.Reader
-	out    io.Writer
-	buffer *bufio.Writer
-	saved  *term.State
-	alt    bool
-	hidden bool
+	in      io.Reader
+	out     io.Writer
+	buffer  *bufio.Writer
+	saved   *term.State
+	virtual VirtualTerminal
+	alt     bool
+	hidden  bool
 }
 
 // OpenTerminal wraps the streams the engine works with. Neither stream has to be
 // a terminal: raw mode and the alternate screen are then skipped, and the size
 // falls back to 80x24.
 func OpenTerminal(in io.Reader, out io.Writer) *Terminal {
-	return &Terminal{in: in, out: out, buffer: bufio.NewWriter(out)}
+	virtual, _ := out.(VirtualTerminal)
+	return &Terminal{in: in, out: out, buffer: bufio.NewWriter(out), virtual: virtual}
 }
 
 // In reports the stream keys are read from.
@@ -56,6 +64,9 @@ func (t *Terminal) Flush() error {
 
 // IsTerminal reports whether the output stream is a terminal.
 func (t *Terminal) IsTerminal() bool {
+	if t.virtual != nil {
+		return true
+	}
 	fd, ok := fileDescriptor(t.out)
 	return ok && term.IsTerminal(fd)
 }
@@ -63,6 +74,13 @@ func (t *Terminal) IsTerminal() bool {
 // Size reports the terminal size and whether it is a real size. A stream that is
 // not a terminal reports the fallback size.
 func (t *Terminal) Size() (element.Size, bool) {
+	if t.virtual != nil {
+		width, height := t.virtual.TerminalSize()
+		if width > 0 && height > 0 {
+			return element.Size{Width: width, Height: height}, true
+		}
+		return fallbackSize, false
+	}
 	fd, ok := fileDescriptor(t.out)
 	if !ok {
 		return fallbackSize, false

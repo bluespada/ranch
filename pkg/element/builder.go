@@ -24,6 +24,7 @@ const (
 // BuilderBoxConfig is the reusable Box state stored in a flat node.
 type BuilderBoxConfig struct {
 	Style    BoxStyle
+	OnPress  func()
 	OnClick  func()
 	OnSelect func(string)
 	OnResize func(Size)
@@ -34,11 +35,9 @@ type BuilderBoxConfig struct {
 type BuilderTextConfig struct {
 	Text     string
 	Style    TextStyle
+	OnPress  func()
 	OnClick  func()
 	OnSelect func(string)
-	Overflow TextOverflow
-	MaxLine  int
-	SoftWrap bool
 	lines    []string
 	fade     []bool
 }
@@ -60,17 +59,19 @@ type BuilderTableConfig struct {
 	Resize   ResizeEdges
 }
 
+// ScrollOffsetValue reports the offset stored on a built-in ScrollView node.
+func (c *BuilderScrollViewConfig) ScrollOffsetValue() int { return c.Offset }
+
+// ScrollOffsetSet writes the clamped offset back to a built-in ScrollView node.
+func (c *BuilderScrollViewConfig) ScrollOffsetSet(offset int) { c.Offset = offset }
+
 // BuilderScrollViewConfig is the reusable ScrollView state stored in a flat node.
 type BuilderScrollViewConfig struct {
-	Style      ScrollStyle
-	Offset     int
-	HideBar    bool
-	OnScroll   func(int)
-	OnScrollTo func(float64)
+	Style  ScrollStyle
+	Offset int
 	// measuredHeight caches the content height from the last measure at the
 	// current width, so scrollbar hit testing does not remeasure every row.
 	measuredHeight int
-	measuredWidth  int
 }
 
 // BuilderNode is one node of a Builder. Nodes live in one contiguous slice;
@@ -161,25 +162,23 @@ func (b *Builder) Element(id BuilderNodeID) Element {
 	return BuilderRoot{b: b, id: id}
 }
 
-// onWheel implements Scrollable for built-in ScrollView handles.
-func (r BuilderRoot) onWheel() func(int) {
-	n := r.b.node(r.id)
-	if n == nil || n.kind != BuilderKindScrollView {
-		return nil
+// ScrollViewMarker implements Scrollable for built-in ScrollView handles.
+func (r BuilderRoot) ScrollViewMarker() {
+	if n := r.b.node(r.id); n != nil && n.kind == BuilderKindScrollView {
+		return
 	}
-	return n.scroll.OnScroll
 }
 
-// scrollBarDrag implements scrollBarDraggable for built-in ScrollView handles.
+// ScrollBarDrag implements ScrollBarDraggable for built-in ScrollView handles.
 // It uses the height cached by Measure instead of measuring the whole tree again.
-func (r BuilderRoot) scrollBarDrag(local Point, rect Rect, env Env) func(Point) {
+func (r BuilderRoot) ScrollBarDrag(local Point, rect Rect, env Env, path []int) (func(Point) ScrollCommand, ScrollCommand, bool) {
 	n := r.b.node(r.id)
-	if n == nil || n.kind != BuilderKindScrollView || n.scroll.OnScrollTo == nil || n.scroll.HideBar {
-		return nil
+	if n == nil || n.kind != BuilderKindScrollView {
+		return nil, ScrollCommand{}, false
 	}
 	size := rect.Size()
 	if size.Width <= 0 || size.Height <= 0 || local.Y < 0 || local.Y >= size.Height {
-		return nil
+		return nil, ScrollCommand{}, false
 	}
 	bar := 0
 	if n.scroll.Style.ScrollBarCustom.Paint != nil {
@@ -193,30 +192,27 @@ func (r BuilderRoot) scrollBarDrag(local Point, rect Rect, env Env) func(Point) 
 		}
 	}
 	if bar == 0 || local.X < size.Width-bar || local.X >= size.Width {
-		return nil
+		return nil, ScrollCommand{}, false
 	}
 	width := size.Width - bar
 	if width <= 0 || n.firstChild == 0 {
-		return nil
+		return nil, ScrollCommand{}, false
 	}
 	contentHeight := max(n.scroll.measuredHeight, 1)
 	if n.scroll.measuredHeight == 0 {
 		contentHeight = max(r.b.measureBuilderBox(n.firstChild, Constraints{MaxWidth: width, Env: env}).Height, 1)
 	}
 	if contentHeight <= size.Height {
-		return nil
+		return nil, ScrollCommand{}, false
 	}
-	view := ScrollView{Style: n.scroll.Style, OnScrollTo: n.scroll.OnScrollTo}
-	last := view.scrollBarDragFraction(local.Y, size, contentHeight)
-	return func(pointer Point) {
+	view := ScrollView{Style: n.scroll.Style}
+	fraction := view.scrollBarFraction(local.Y, size, contentHeight)
+	command := ScrollCommand{Path: path, Fraction: fraction, UseFraction: true}
+	drag := func(pointer Point) ScrollCommand {
 		y := min(max(pointer.Y-rect.Y, 0), size.Height-1)
-		fraction := view.scrollBarDragFraction(y, size, contentHeight)
-		if fraction == last {
-			return
-		}
-		last = fraction
-		n.scroll.OnScrollTo(fraction)
+		return ScrollCommand{Path: path, Fraction: view.scrollBarFraction(y, size, contentHeight), UseFraction: true}
 	}
+	return drag, command, true
 }
 
 // BuilderRoot is the Element handle for one flat node.
@@ -247,6 +243,29 @@ func (r BuilderRoot) BuiltinInput() (Input, bool) {
 		return Input{}, false
 	}
 	return n.input.Input, true
+}
+
+// SetBuiltinInput writes the edited input state back to a Builder's flat node.
+// BuilderRoot is the painted Element, so edits cannot be stored on it directly.
+func (r BuilderRoot) SetBuiltinInput(field Input) {
+	if n := r.b.node(r.id); n != nil && n.kind == BuilderKindInput {
+		n.input.Input = field
+	}
+}
+
+// onPress implements Pressable for built-in Box and Text nodes.
+func (r BuilderRoot) onPress() func() {
+	n := r.b.node(r.id)
+	if n == nil {
+		return nil
+	}
+	switch n.kind {
+	case BuilderKindBox:
+		return n.box.OnPress
+	case BuilderKindText:
+		return n.text.OnPress
+	}
+	return nil
 }
 
 // onClick implements Clickable for built-in Box and Text nodes.
@@ -288,18 +307,10 @@ func (r BuilderRoot) ResizeHandle() (func(Size), ResizeEdges) {
 		return nil, 0
 	}
 	if n.kind == BuilderKindBox {
-		edges := n.box.Resize
-		if edges == 0 {
-			edges = defaultResizeEdges
-		}
-		return n.box.OnResize, edges
+		return n.box.OnResize, n.box.Resize
 	}
 	if n.kind == BuilderKindTable {
-		edges := n.table.Resize
-		if edges == 0 {
-			edges = defaultResizeEdges
-		}
-		return nil, edges
+		return nil, n.table.Resize
 	}
 	return nil, 0
 }
@@ -323,6 +334,19 @@ func (b *Builder) OpenBox(style BoxStyle) BuilderNodeID {
 	return id
 }
 
+// SetBoxHandlers installs pointer callbacks on a built-in Box node.
+func (b *Builder) SetBoxHandlers(id BuilderNodeID, onPress, onClick func(), onSelect func(string), onResize func(Size), resize ResizeEdges) {
+	n := b.node(id)
+	if n == nil || n.kind != BuilderKindBox {
+		return
+	}
+	n.box.OnPress = onPress
+	n.box.OnClick = onClick
+	n.box.OnSelect = onSelect
+	n.box.OnResize = onResize
+	n.box.Resize = resize
+}
+
 // OpenScrollView opens a built-in ScrollView container and returns its ID.
 func (b *Builder) OpenScrollView(style ScrollStyle, offset int) BuilderNodeID {
 	id := b.add(BuilderKindScrollView)
@@ -336,17 +360,6 @@ func (b *Builder) OpenScrollView(style ScrollStyle, offset int) BuilderNodeID {
 
 // Close ends the innermost open container. Closing with no open container is a
 // no-op.
-// SetScrollViewHandlers installs wheel and scrollbar callbacks on a built-in
-// ScrollView node after OpenScrollView returns its ID.
-func (b *Builder) SetScrollViewHandlers(id BuilderNodeID, onScroll func(int), onScrollTo func(float64)) {
-	n := b.node(id)
-	if n == nil || n.kind != BuilderKindScrollView {
-		return
-	}
-	n.scroll.OnScroll = onScroll
-	n.scroll.OnScrollTo = onScrollTo
-}
-
 func (b *Builder) Close() {
 	if len(b.stack) == 0 {
 		return
@@ -461,11 +474,9 @@ func (c *BuilderTextConfig) textElement() Text {
 	return Text{
 		Child:    c.Text,
 		Style:    c.Style,
+		OnPress:  c.OnPress,
 		OnClick:  c.OnClick,
 		OnSelect: c.OnSelect,
-		Overflow: c.Overflow,
-		MaxLine:  c.MaxLine,
-		SoftWrap: c.SoftWrap,
 	}
 }
 
@@ -503,7 +514,7 @@ func (b *Builder) measureNode(id BuilderNodeID, c Constraints) Size {
 // single-line path avoids a wrapping allocation; other layouts use the same
 // wrapping implementation as Text.Measure.
 func (b *Builder) measureBuilderText(c *BuilderTextConfig, cons Constraints) Size {
-	if c.wrapStyle() == (WrapStyle{}) && singleLineText(c.Text, cons.MaxWidth) {
+	if c.Style.Wrap == (WrapStyle{}) && singleLineText(c.Text, cons.MaxWidth) {
 		size := Size{Width: utf8.RuneCountInString(c.Text), Height: 1}
 		if cons.MaxWidth > 0 {
 			size.Width = min(size.Width, cons.MaxWidth)
@@ -686,7 +697,6 @@ func (b *Builder) measureBuilderScrollView(id BuilderNodeID, c Constraints) Size
 		width = min(width, c.MaxWidth)
 	}
 	n.scroll.measuredHeight = child.Height
-	n.scroll.measuredWidth = child.Width
 	height := child.Height
 	if style.Height > 0 {
 		height = style.Height
