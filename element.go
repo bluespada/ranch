@@ -21,6 +21,20 @@ type (
 	InputBlocker = element.InputBlocker
 	// Box groups children and draws a border and a background around them.
 	Box = element.Box
+	// Stack paints children over one another in the same rect.
+	Stack = element.Stack
+	// Positioned places a child at an offset inside a Stack.
+	Positioned = element.Positioned
+	// Wrap lays children out in lines that break at the available width.
+	Wrap = element.Wrap
+	// Clip drops child cells outside a rect.
+	Clip = element.Clip
+	// Separator draws a one-cell horizontal or vertical rule.
+	Separator = element.Separator
+	// LayoutBuilder builds a child from the constraints it receives.
+	LayoutBuilder = element.LayoutBuilder
+	// PointerRegion wraps a child with pointer callbacks.
+	PointerRegion = element.PointerRegion
 	// Builder builds a reusable flat tree that paints as an Element.
 	Builder = element.Builder
 	// BuilderNodeID identifies one node in a Builder.
