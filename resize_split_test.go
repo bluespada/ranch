@@ -129,4 +129,29 @@ func TestSplit(t *testing.T) {
 			t.Fatalf("Divider.Measure = %v, want {1 1}", got)
 		}
 	})
+
+	t.Run("vertical split fills the height above a footer", func(t *testing.T) {
+		split := Split{
+			Axis:   SplitVertical,
+			Size:   11,
+			Min:    3,
+			Max:    19,
+			First:  Box{Style: BoxStyle{Height: 11, Border: BorderOutline{}}, Children: []Element{Text{Child: "top"}}},
+			Second: Box{Style: BoxStyle{Height: 11, Border: BorderOutline{}}, Children: []Element{Text{Child: "bottom"}}},
+		}
+		root := Box{
+			Style:    BoxStyle{Flex: StyleFlexCol},
+			Children: []Element{split, Text{Child: "footer"}},
+		}
+		lines := paintLines(t, root, 40, 24)
+		if len(lines) != 24 {
+			t.Fatalf("lines = %d, want 24", len(lines))
+		}
+		if !strings.Contains(lines[0], "┌") || !strings.Contains(lines[11], "─") {
+			t.Fatalf("split rows = %q, %q, want the top pane frame and the divider", lines[0], lines[11])
+		}
+		if !strings.Contains(lines[22], "└") || !strings.Contains(lines[23], "footer") {
+			t.Fatalf("bottom rows = %q, %q, want the second pane frame and the footer", lines[22], lines[23])
+		}
+	})
 }

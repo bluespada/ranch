@@ -10,6 +10,48 @@ type flexItem interface {
 	flexMinMax(row bool) (lower, upper int)
 }
 
+// FlexItem is how an element outside this package joins flex sizing. A parent
+// box reads these methods the same way it reads a Box's Grow, Shrink, and
+// MinWidth, MaxWidth, MinHeight, and MaxHeight fields. Box and the elements in
+// this package implement flex sizing directly and do not need this interface.
+type FlexItem interface {
+	// FlexGrow reports the share of free main-axis space the element takes.
+	FlexGrow() int
+	// FlexShrink reports the share of missing main-axis space the element absorbs.
+	FlexShrink() int
+	// FlexMinMax bounds the main-axis size the element can take. Zero means
+	// unbounded.
+	FlexMinMax(row bool) (lower, upper int)
+}
+
+// flexWeights reports the grow or shrink weight of child.
+func flexWeights(child Element, growing bool) (int, bool) {
+	if item, ok := child.(flexItem); ok {
+		if growing {
+			return item.flexGrow(), item.flexGrow() > 0
+		}
+		return item.flexShrink(), item.flexShrink() > 0
+	}
+	if item, ok := child.(FlexItem); ok {
+		if growing {
+			return item.FlexGrow(), item.FlexGrow() > 0
+		}
+		return item.FlexShrink(), item.FlexShrink() > 0
+	}
+	return 0, false
+}
+
+// flexBounds reports the main-axis bounds of child.
+func flexBounds(row bool, child Element) (lower, upper int) {
+	if item, ok := child.(flexItem); ok {
+		return item.flexMinMax(row)
+	}
+	if item, ok := child.(FlexItem); ok {
+		return item.FlexMinMax(row)
+	}
+	return 0, 0
+}
+
 // mainSize reports the size of s along the main axis of a row or column box.
 func mainSize(row bool, s Size) int {
 	if row {
@@ -42,10 +84,7 @@ func (b Box) flexShrink() int { return b.Style.Shrink }
 
 // clampFlex bounds a measured main-axis size for a child.
 func clampFlex(row bool, child Element, size int) int {
-	minSize, maxSize := 0, 0
-	if item, ok := child.(flexItem); ok {
-		minSize, maxSize = item.flexMinMax(row)
-	}
+	minSize, maxSize := flexBounds(row, child)
 	if minSize > size {
 		size = minSize
 	}
@@ -167,14 +206,7 @@ func sign(growing bool) int {
 
 // flexWeight reports the grow or shrink weight of child, and whether it has one.
 func flexWeight(child Element, growing bool) (int, bool) {
-	item, ok := child.(flexItem)
-	if !ok {
-		return 0, false
-	}
-	if growing {
-		return item.flexGrow(), item.flexGrow() > 0
-	}
-	return item.flexShrink(), item.flexShrink() > 0
+	return flexWeights(child, growing)
 }
 
 // flexSizes returns a stack-backed slice of n sizes, allocating only for large

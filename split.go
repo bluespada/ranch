@@ -54,6 +54,18 @@ type Split struct {
 	OnResize func(size int)
 }
 
+// FlexGrow reports that a Split takes the free main-axis space in its parent,
+// so a split tree fills the frame instead of shrinking to its first pane plus
+// a divider and the second pane's content.
+func (Split) FlexGrow() int { return 1 }
+
+// FlexShrink reports that a Split gives up main-axis space down to its minimum
+// when its parent is too short for its measured size.
+func (Split) FlexShrink() int { return 1 }
+
+// FlexMinMax reports no bounds beyond the sizes the panes already clamp.
+func (Split) FlexMinMax(bool) (lower, upper int) { return 0, 0 }
+
 // Measure implements Element.
 func (s Split) Measure(c Constraints) Size {
 	return s.box(c.MaxWidth, c.MaxHeight).Measure(c)

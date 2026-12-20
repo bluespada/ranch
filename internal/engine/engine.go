@@ -932,6 +932,19 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		MaxWidth: viewport.Width,
 		Env:      frameEnv,
 	})
+	if e.state.Mode() == screen.Alt && measured.Height < viewport.Height {
+		// The alternate screen frame owns the viewport. A tree that fills with
+		// Grow only reports its filled height when it is measured against a
+		// bounded height, so measure again there and keep the taller result.
+		filled := tree.Measure(element.Constraints{
+			MaxWidth:  viewport.Width,
+			MaxHeight: viewport.Height,
+			Env:       frameEnv,
+		})
+		if filled.Height > measured.Height {
+			measured = filled
+		}
+	}
 	treeHeight := max(measured.Height, 1)
 	windowRows := min(treeHeight, viewport.Height)
 	offset := treeHeight - windowRows

@@ -93,6 +93,10 @@ type (
 	ResizeLimits = element.ResizeLimits
 	// Flex is the axis a box stacks its children along.
 	Flex = element.Flex
+	// FlexItem is implemented by elements that take grow or shrink weight in a
+	// parent box's main axis. Split implements it so a split tree fills its
+	// parent.
+	FlexItem = element.FlexItem
 	// Padding is the space between a border and its children.
 	Padding = element.Padding
 	// BorderStyle is the frame a box draws: BorderOutline, BorderNone, or
