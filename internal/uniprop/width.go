@@ -14,16 +14,14 @@ func RuneWidth(r rune) int {
 		}
 		return 0
 	}
-	if zeroWidth(r) {
+	props := propOf(r)
+	switch uint8(props & propGCBMask) {
+	case gcbControl, gcbCR, gcbLF, gcbExtend, gcbZWJ, gcbPrepend:
 		return 0
-	}
-	if gcbOf(r) == gcbRegionalIndicator {
+	case gcbRegionalIndicator:
 		return 1
 	}
-	if isEmojiPresentation(r) {
-		return 2
-	}
-	if isWide(r) {
+	if props&(propEmojiPres|propWide) != 0 {
 		return 2
 	}
 	return 1

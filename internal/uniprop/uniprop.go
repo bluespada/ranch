@@ -76,7 +76,7 @@ func gcbOf(r rune) uint8 {
 	if r < 0x80 {
 		return asciiGCB(byte(r))
 	}
-	return classAt(r, gcbRanges[:])
+	return uint8(propOf(r) & propGCBMask)
 }
 
 func asciiGCB(b byte) uint8 {
@@ -96,33 +96,33 @@ func incbOf(r rune) uint8 {
 	if r < 0x80 {
 		return incbNone
 	}
-	return classAt(r, incbRanges[:])
+	return uint8((propOf(r) >> propINCBShift) & 0x3)
 }
 
 func isExtendedPictographic(r rune) bool {
 	if r < 0x80 {
 		return false
 	}
-	return inPairs(r, extPictRanges[:])
+	return propOf(r)&propEP != 0
 }
 
 func isEmojiPresentation(r rune) bool {
 	if r < 0x80 {
 		return false
 	}
-	return inPairs(r, emojiPresentationRanges[:])
+	return propOf(r)&propEmojiPres != 0
 }
 
 func isEmoji(r rune) bool {
 	if r < 0x80 {
 		return r == '#' || r == '*' || (r >= '0' && r <= '9')
 	}
-	return inPairs(r, emojiRanges[:])
+	return propOf(r)&propEmoji != 0
 }
 
 func isWide(r rune) bool {
 	if r < 0x80 {
 		return false
 	}
-	return inPairs(r, wideRanges[:])
+	return propOf(r)&propWide != 0
 }
