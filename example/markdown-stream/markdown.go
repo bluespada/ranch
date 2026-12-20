@@ -804,7 +804,7 @@ func (m markdownView) Measure(c ranch.Constraints) ranch.Size {
 	}
 	height := len(lines)
 	if c.MaxWidth > 0 {
-		used = min(used, c.MaxWidth)
+		used = c.MaxWidth
 	}
 	if c.MaxHeight > 0 {
 		height = min(height, c.MaxHeight)

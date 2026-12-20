@@ -1,10 +1,11 @@
 // Command markdown-stream streams Markdown into a prepared view. A timer advances
 // the source, a worker parses and lays it out, and a custom element paints it.
 //
-// It draws inline by default. With -alt it uses a scrolling viewport.
+// It draws on the alternate screen with a scrolling viewport by default. With
+// -inline it draws inline.
 //
-// Drag to copy text. Press s to speed up, r to restart, j/k to scroll in -alt,
-// and q, Q, or Esc to quit.
+// Drag to copy text. Press s to speed up, r to restart, j/k to scroll, and q, Q,
+// or Esc to quit.
 package main
 
 import (
@@ -359,15 +360,26 @@ func (app *App) Render() ranch.Element {
 	if notice != "" {
 		status = notice + " · " + status
 	}
-	header := ranch.Box{
-		Style: ranch.BoxStyle{Flex: ranch.StyleFlexRow, Justify: ranch.JustifySpaceBetween},
-		Children: []ranch.Element{
-			ranch.Text{
-				Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan},
-				Child: "markdown-stream",
+	var header ranch.Element
+	if window.Width < 50 {
+		header = ranch.Box{
+			Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol},
+			Children: []ranch.Element{
+				ranch.Text{Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan}, Child: "markdown-stream"},
+				ranch.Text{Style: ranch.TextStyle{Dim: true}, Child: status},
 			},
-			ranch.Text{Style: ranch.TextStyle{Dim: true}, Child: status},
-		},
+		}
+	} else {
+		header = ranch.Box{
+			Style: ranch.BoxStyle{Flex: ranch.StyleFlexRow, Justify: ranch.JustifySpaceBetween},
+			Children: []ranch.Element{
+				ranch.Text{
+					Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan},
+					Child: "markdown-stream",
+				},
+				ranch.Text{Style: ranch.TextStyle{Dim: true}, Child: status},
+			},
+		}
 	}
 	transcript := ranch.Box{
 		OnSelect: app.copySelection,
@@ -395,9 +407,16 @@ func (app *App) Render() ranch.Element {
 	storedOffset := ranch.Use(app.Scroll, func(offset *int) int { return *offset })
 	follow := ranch.Use(app.Store, func(state *AppState) bool { return state.Follow })
 
-	visibleRows := max(min(window.Height-6, 14), 5)
-	app.pageRows = visibleRows
 	innerWidth := max(window.Width-4, 16)
+	footerText := "drag to copy · s speed up 10x · r restart · j/k scroll · PgUp/PgDn page · q quits"
+	headerRows := 1
+	if window.Width < 50 {
+		headerRows = 2
+	}
+	footerRows := max((ranch.StringWidth(footerText)+innerWidth-1)/innerWidth, 1)
+	visibleRows := max(window.Height-headerRows-footerRows-4, 3)
+	visibleRows = min(visibleRows, 14)
+	app.pageRows = visibleRows
 	contentHeight := md.height(innerWidth)
 	if contentHeight > visibleRows {
 		contentHeight = md.height(max(innerWidth-1, 12))
@@ -436,23 +455,23 @@ func (app *App) Render() ranch.Element {
 			},
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true},
-				Child: "drag to copy · s speed up 10x · r restart · j/k scroll · PgUp/PgDn page · q quits",
+				Child: footerText,
 			},
 		},
 	}
 }
 
 func main() {
-	alt := flag.Bool("alt", false, "draw on the alternate screen with a scrollable viewport")
+	inline := flag.Bool("inline", false, "draw inline instead of on the alternate screen")
 	flag.Parse()
-	mode := ranch.InlineRenderer
-	if *alt {
-		mode = ranch.AltRenderer
+	mode := ranch.AltRenderer
+	if *inline {
+		mode = ranch.InlineRenderer
 	}
 	render, err := ranch.New(ranch.Options{
 		ScreenMode:   mode,
 		MaxFPS:       30,
-		DisableMouse: !*alt,
+		DisableMouse: *inline,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "markdown-stream:", err)
@@ -460,7 +479,7 @@ func main() {
 	}
 	defer render.Close()
 
-	if err := render.Render(NewApp(*alt)); err != nil {
+	if err := render.Render(NewApp(!*inline)); err != nil {
 		fmt.Fprintln(os.Stderr, "markdown-stream:", err)
 		os.Exit(1)
 	}
