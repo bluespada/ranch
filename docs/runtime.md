@@ -46,13 +46,13 @@ A component that handles keys implements `KeyHandler`; see [Input](input.md#key-
 
 ## Panics
 
-`Render` recovers a panic raised on the render goroutine, including a panic from ranch's own render code. This covers `Component.Render`, a scope build callback, a store `Update` closure called on the render goroutine, an `Element`'s `Measure` or `Paint`, a key or pointer handler, `OnMount`, and `OnUnmount`.
+`Render` recovers a panic raised on the render goroutine, including a panic from ranch's own render code. This covers `Component.Render`, a scope build callback, a store `Update` closure called on the render goroutine, an `Element`'s `Measure` or `Paint`, a key or pointer handler, `OnMount`, and `OnUnmount`. See [Error handling](error-handling.md) for when to panic, when to keep an expected error in state, and how workers report panics.
 
 `Render` restores the terminal and returns a `*ranch.PanicError` with two fields. `Value` is the argument passed to `panic`. `Stack` is the stack captured when the panic was recovered, starting at the call that panicked and continuing through its callers. The error matches `ranch.ErrPanic` with `errors.Is`, and it unwraps to the panic value when that value is an error.
 
 Recovering ends the loop. Call `Render` again only after the fault is understood.
 
-A panic on a goroutine the application starts is not recovered. A worker recovers its own panics. Workers also read stores with `Get`, because hooks belong to the render goroutine.
+A panic on a goroutine started with plain `go` is not recovered. Start application workers with `ranch.Go` or `Runtime.Go` instead: `ranch.Go` uses the running runtime, while `Runtime.Go` targets a specific one. A panic in that worker stops the loop and `Render` returns the `*PanicError` with the worker's stack, the same as a panic on the render goroutine. Without a running loop, `ranch.Go` starts the goroutine like `go`, and `Runtime.Go` re-raises a panic that the loop cannot receive. Workers read stores with `Get`, because hooks belong to the render goroutine.
 
 With `Options.Debug` set, `Render` prints an inline report after it restores the terminal and before it returns. The report shows the panic message, the `file:line` of the panic site, the source lines around it with the panic line highlighted, the call stack, and an `ERROR` badge. It writes to `Out` like ordinary command output, so it stays in the scrollback and needs no key press to dismiss. The report reads the source files named in the stack. When a file cannot be read, as with a binary built elsewhere or with `-trimpath`, the source block is omitted and the location and stack remain. When `Options.Out` is not a terminal, nothing is printed and `Render` returns the `*PanicError` as usual. `Options.Debug` adds no work to normal frames.
 

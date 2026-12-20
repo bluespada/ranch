@@ -66,6 +66,7 @@ State lives in a `ranch.Store[T]`. `Get`, `Set`, `Update`, and `Subscribe` work 
 
 - [Documentation index](docs/README.md)
 - [Runtime and options](docs/runtime.md) covers the frame loop, options, lifecycle, panics, frame skipping, scopes, scrolling, and testing.
+- [Error handling](docs/error-handling.md) covers render errors, panics, worker goroutines, and error state on screen.
 - [State and stores](docs/state.md) covers stores, selectors, subscriptions, and frame skipping.
 - [Input](docs/input.md) covers key routing, pointer events, selection, and resizing.
 - [Routing](docs/routing.md) covers pages, modals, payloads, and results.
