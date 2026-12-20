@@ -402,7 +402,7 @@ func TestReadEvents(t *testing.T) {
 		events := newEventQueue()
 		reports := make(chan int, 1)
 
-		readEvents(reader, events, reports)
+		readEventsWithColors(reader, events, reports, nil)
 
 		got := <-reports
 		if got != 3 {
@@ -425,7 +425,7 @@ func TestReadEvents(t *testing.T) {
 		events := newEventQueue()
 		reports := make(chan int)
 
-		readEvents(reader, events, reports)
+		readEventsWithColors(reader, events, reports, nil)
 
 		pending := events.drain()
 		if len(pending) != 1 {

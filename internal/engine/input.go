@@ -68,16 +68,8 @@ func quitKey(key pkginput.Key, ctrlC bool) bool {
 	return false
 }
 
-// readEvents forwards decoded input events to the loop until the reader ends.
-// Cursor position reports go to reports, which is how the engine learns the row
-// an inline block starts on. Keys and pointer events are queued rather than
-// dropped.
-func readEvents(reader *input.Reader, events *eventQueue, reports chan<- int) {
-	readEventsWithColors(reader, events, reports, nil)
-}
-
-// readEventsWithColors forwards events like readEvents and also parses the
-// terminal's selection highlight color reports when colors is not nil.
+// readEventsWithColors forwards decoded input to the loop and parses selection
+// highlight color reports when colors is not nil.
 func readEventsWithColors(reader *input.Reader, events *eventQueue, reports chan<- int, colors chan<- selectionColorReport) {
 	for {
 		batch, err := reader.ReadBatch()

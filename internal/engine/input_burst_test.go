@@ -19,7 +19,7 @@ func TestInputBurstAppliesAllKeysInOrder(t *testing.T) {
 	}
 	defer reader.Close()
 	queue := newEventQueue()
-	readEvents(reader, queue, nil)
+	readEventsWithColors(reader, queue, nil, nil)
 
 	pending := queue.drain()
 	if len(pending) != len(source) {
