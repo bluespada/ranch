@@ -2,8 +2,12 @@
 package rentest
 
 import (
+	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -82,6 +86,45 @@ func (h *Handle) Key(key ranch.KeyCode) {
 	h.settle()
 }
 
+// Press sends one key press with modifiers and kind. Use it for Tab,
+// Shift+Tab, Ctrl+letter, and modified navigation keys.
+func (h *Handle) Press(key ranch.Key) {
+	h.write(keyEventBytes(key))
+	h.settle()
+}
+
+// Wheel sends delta wheel notches at the viewport center. Positive delta
+// scrolls down, negative scrolls up.
+func (h *Handle) Wheel(delta int) {
+	width, height := h.term.TerminalSize()
+	h.WheelAt(width/2, height/2, delta)
+}
+
+// WheelAt sends delta wheel notches at cell x, y.
+func (h *Handle) WheelAt(x, y, delta int) {
+	button := 65
+	if delta < 0 {
+		button = 64
+		delta = -delta
+	}
+	for i := 0; i < delta; i++ {
+		h.write(mouseDown(button, x, y))
+	}
+	h.settle()
+}
+
+// Hover moves the pointer without a button at cell x, y.
+func (h *Handle) Hover(x, y int) {
+	h.write(mouseDown(35, x, y))
+	h.settle()
+}
+
+// Release sends a left button release at cell x, y.
+func (h *Handle) Release(x, y int) {
+	h.write(mouseUp(0, x, y))
+	h.settle()
+}
+
 // Type sends one key press for each rune of text.
 func (h *Handle) Type(text string) {
 	for _, r := range text {
@@ -130,6 +173,55 @@ func (h *Handle) Tick(d time.Duration) {
 // Text reports the current screen as rows joined by newlines.
 func (h *Handle) Text() string {
 	return h.term.text()
+}
+
+// Lines reports the current screen as one full-width row per line.
+func (h *Handle) Lines() []string {
+	return h.term.lines()
+}
+
+// Cell reports the text in cell x, y, or a single space for an empty cell.
+func (h *Handle) Cell(x, y int) string {
+	return h.term.cellText(x, y)
+}
+
+// Size reports the current viewport size.
+func (h *Handle) Size() Size {
+	width, height := h.term.TerminalSize()
+	return Size{Width: width, Height: height}
+}
+
+// Frames reports how many frames completed so far.
+func (h *Handle) Frames() uint64 {
+	return h.currentFrame()
+}
+
+// Wait waits until the screen is stable after a wake request.
+func (h *Handle) Wait() {
+	h.settle()
+}
+
+// WaitFor polls pred until it reports true or a timeout expires. It reports
+// whether pred became true.
+func (h *Handle) WaitFor(pred func() bool) bool {
+	h.tb.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if pred() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// WaitText waits until the screen contains substr. It reports whether the text
+// appeared before the timeout.
+func (h *Handle) WaitText(substr string) bool {
+	h.tb.Helper()
+	return h.WaitFor(func() bool { return strings.Contains(h.Text(), substr) })
 }
 
 // Close stops the runtime and waits for its goroutine to return.
@@ -252,11 +344,88 @@ func keyBytes(key ranch.KeyCode) []byte {
 		return []byte("\x1b[5~")
 	case ranch.KeyPgDown:
 		return []byte("\x1b[6~")
+	case ranch.KeyInsert:
+		return []byte("\x1b[2~")
+	case ranch.KeyDelete:
+		return []byte("\x1b[3~")
 	}
 	if key > 0 && key <= 0x10ffff {
 		return []byte(string(rune(key)))
 	}
 	panic(fmt.Sprintf("rentest: unsupported key %d", key))
+}
+
+// keyEventBytes encodes one key with modifiers. Unmodified keys use keyBytes.
+func keyEventBytes(key ranch.Key) []byte {
+	if key.Mods == 0 {
+		return keyBytes(key.Code)
+	}
+	if key.Code == ranch.KeyTab && key.Mods&ranch.ModShift != 0 {
+		return []byte("\x1b[Z")
+	}
+	modifier := 1
+	if key.Mods&ranch.ModShift != 0 {
+		modifier += 1
+	}
+	if key.Mods&ranch.ModAlt != 0 {
+		modifier += 2
+	}
+	if key.Mods&ranch.ModCtrl != 0 {
+		modifier += 4
+	}
+	if key.Mods&ranch.ModSuper != 0 {
+		modifier += 8
+	}
+	letter := byte(0)
+	switch key.Code {
+	case ranch.KeyUp:
+		letter = 'A'
+	case ranch.KeyDown:
+		letter = 'B'
+	case ranch.KeyRight:
+		letter = 'C'
+	case ranch.KeyLeft:
+		letter = 'D'
+	case ranch.KeyHome:
+		letter = 'H'
+	case ranch.KeyEnd:
+		letter = 'F'
+	}
+	if letter != 0 {
+		return []byte(fmt.Sprintf("\x1b[1;%d%c", modifier, letter))
+	}
+	if key.Mods&ranch.ModCtrl != 0 && key.Code >= 'a' && key.Code <= 'z' {
+		return []byte{byte(key.Code) - 'a' + 1}
+	}
+	if key.Mods&ranch.ModCtrl != 0 && key.Code >= 'A' && key.Code <= 'Z' {
+		return []byte{byte(key.Code) - 'A' + 1}
+	}
+	return keyBytes(key.Code)
+}
+
+var updateGolden = flag.Bool("update", false, "rewrite golden files")
+
+// AssertGolden compares got with testdata/name.golden. Run the test with
+// -update to write the file instead.
+func AssertGolden(tb testing.TB, name, got string) {
+	tb.Helper()
+	path := filepath.Join("testdata", name+".golden")
+	if *updateGolden {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			tb.Fatalf("rentest: create golden dir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			tb.Fatalf("rentest: write golden %s: %v", path, err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		tb.Fatalf("rentest: read golden %s: %v", path, err)
+	}
+	if string(want) != got {
+		tb.Fatalf("rentest: golden %s differs\nwant:\n%s\ngot:\n%s", name, string(want), got)
+	}
 }
 
 func mouseDown(button, x, y int) []byte {

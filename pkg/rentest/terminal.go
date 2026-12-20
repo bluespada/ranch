@@ -85,6 +85,48 @@ func (t *fakeTerminal) resize(width, height int) {
 	t.wrap = false
 }
 
+func (t *fakeTerminal) lines() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	cells := append([]cell(nil), t.cells...)
+	shadow := &fakeTerminal{
+		width: t.width, height: t.height, cells: cells,
+		row: t.row, col: t.col, wrap: t.wrap,
+		pending: t.pending,
+	}
+	shadow.flushPending()
+	lines := make([]string, t.height)
+	for y := 0; y < t.height; y++ {
+		var b strings.Builder
+		for x := 0; x < t.width; x++ {
+			c := cells[y*t.width+x]
+			if c.cont {
+				continue
+			}
+			if c.text == "" {
+				b.WriteByte(' ')
+				continue
+			}
+			b.WriteString(c.text)
+		}
+		lines[y] = b.String()
+	}
+	return lines
+}
+
+func (t *fakeTerminal) cellText(x, y int) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if x < 0 || y < 0 || x >= t.width || y >= t.height {
+		return ""
+	}
+	c := t.cells[y*t.width+x]
+	if c.cont || c.text == "" {
+		return " "
+	}
+	return c.text
+}
+
 func (t *fakeTerminal) text() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
