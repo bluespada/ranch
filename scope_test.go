@@ -43,6 +43,24 @@ func (c *countedWidget) Render() Element {
 	return Text{Child: fmt.Sprintf("%s:%d", c.label, Use(c.store, func(v *int) int { return *v }))}
 }
 
+type elementSizeProbe struct {
+	size Size
+}
+
+func (p *elementSizeProbe) Render() Element {
+	p.size = ElementSize()
+	return Text{Child: "probe"}
+}
+
+func TestRootElementSizeUsesFrame(t *testing.T) {
+	probe := &elementSizeProbe{}
+	runtime := mountRuntime(t, probe)
+	runtime.prepareFrame()(testEngineFrame())
+	if got := probe.size; got != (Size{Width: 80, Height: 24}) {
+		t.Fatalf("ElementSize() at root = %v, want the frame size {80 24}", got)
+	}
+}
+
 func TestScopeIsolation(t *testing.T) {
 	t.Run("sibling widgets rebuild independently", func(t *testing.T) {
 		countA := NewStore(0)

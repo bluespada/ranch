@@ -168,11 +168,7 @@ func (s *Scope) invalidateMeasure() {
 	}
 }
 
-// Paint implements Element. It paints the current tree as a child so the
-// subtree root is recorded as its own node (keeping resizable and clickable
-// roots hit-testable), and retains its cells. The implicit root scope never
-// retains cells. Only explicit scopes are cached subtrees, and copying a
-// whole frame per paint would defeat the cache.
+// Paint implements Element and retains the cells of an explicit scope.
 func (s *Scope) Paint(p *Painter) {
 	if s == nil {
 		return
@@ -531,7 +527,10 @@ func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {
 	s.invalidateMeasure()
 	clear(s.replayIndex)
 	env := r.frameEnv()
-	env.Element = s.measure
+	if s.parent != nil {
+		env.Element = s.measure
+		env.Parent = s.parent.measure
+	}
 	session := beginScopeSession(s, env)
 	func() {
 		// Restore the enclosing session even when the build panics, so the
@@ -548,10 +547,8 @@ func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {
 	sf.rebuilds = append(sf.rebuilds, s)
 }
 
-// adoptScopeChildren discovers the child scopes a rebuilt scope's tree returns
-// and drops the children it no longer contains. Discovery lets a clean parent
-// keep a dirty child's scope pointer in its cached tree while the runtime
-// walks the scope graph to rebuild that child.
+// adoptScopeChildren discovers the child scopes a rebuilt tree returns and
+// drops the children it no longer contains.
 func (r *Runtime) adoptScopeChildren(s *Scope) {
 	old := s.children
 	var found []*Scope
