@@ -58,9 +58,19 @@ type session struct {
 	scope *Scope
 	// payload is the payload of the route being rendered.
 	payload any
+	// readers caches one selection and selector reader per dependency slot so a
+	// steady scope rebuild does not allocate them again.
+	readers []storeReader
 	// parent is the session that was active when this scope session opened, so
 	// closing the scope restores the enclosing frame or parent scope session.
 	parent *session
+}
+
+type storeReader struct {
+	selection any
+	read      any
+	current   func() (any, bool)
+	changed   func(any) bool
 }
 
 // frameSession is the session of the frame being rendered. The render goroutine
@@ -98,29 +108,54 @@ func currentWakeFor(session *session) func() {
 }
 
 // noteStore records one store dependency for the current frame and scope.
-func (s *session) noteStore[T, S any](store *Store[T], version uint64, selection any, versionOnly bool, read func(*S)) {
-	readCurrent := func() (any, bool) {
-		if read == nil {
-			return nil, false
-		}
-		var current S
-		read(&current)
-		return current, true
-	}
+func (s *session) noteStore[T, S any](store *Store[T], version uint64, value S, equal func(S, S) bool, versionOnly bool, selector func(*T) S) {
 	s.mu.Lock()
+	index := len(s.stores)
+	for len(s.readers) <= index {
+		s.readers = append(s.readers, storeReader{})
+	}
+	slot := &s.readers[index]
+	selection, ok := slot.selection.(*storeSelection[S])
+	if !ok || selection == nil {
+		selection = &storeSelection[S]{}
+		slot.selection = selection
+		slot.read = nil
+		slot.current = nil
+		slot.changed = selection.changed
+	}
+	selection.set(value, equal, versionOnly)
+	if slot.current == nil {
+		if versionOnly || selector == nil {
+			slot.current = func() (any, bool) { return nil, false }
+		} else {
+			read, ok := slot.read.(func(*S))
+			if !ok || read == nil {
+				read = func(out *S) {
+					store.mu.Lock()
+					*out = selector(&store.value)
+					store.mu.Unlock()
+				}
+				slot.read = read
+			}
+			r := read
+			slot.current = func() (any, bool) {
+				var current S
+				r(&current)
+				return current, true
+			}
+		}
+	}
+	current := slot.current
 	s.stores = append(s.stores, storeRead{
 		store:       store,
 		version:     version,
 		selected:    selection,
-		read:        readCurrent,
+		read:        current,
 		versionOnly: versionOnly,
 		volatile:    versionOnly,
 	})
 	if s.deps != nil {
-		d := dependency{store: store, version: version, selected: selection, read: readCurrent}
-		if compare, ok := selection.(interface{ changed(any) bool }); ok {
-			d.changed = compare.changed
-		}
+		d := dependency{store: store, version: version, selected: selection, read: current, changed: slot.changed}
 		s.deps.add(d)
 	}
 	s.mu.Unlock()

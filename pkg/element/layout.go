@@ -1,11 +1,14 @@
 package element
 
+import "math"
+
 // LayoutCache reuses wrapped text across Measure and Paint. One cache belongs
 // to one runtime and is not safe for concurrent use. It keeps a bounded number
 // of entries so an application that renders changing text does not grow it
 // without limit.
 type LayoutCache struct {
 	wraps map[wrapKey]wrappedText
+	spans map[spanLayoutKey]spanLayout
 }
 
 const maxLayoutEntries = 4096
@@ -20,9 +23,26 @@ type wrappedText struct {
 	width int
 }
 
+// spanLayoutKey identifies one span layout. The hash is verified against the
+// cached source before reuse, so a collision only costs a recompute.
+type spanLayoutKey struct {
+	hash  uint64
+	width int
+	wrap  bool
+}
+
+type spanLayout struct {
+	source [][]Span
+	lines  [][]Span
+	widths []int
+}
+
 // NewLayoutCache returns an empty layout cache.
 func NewLayoutCache() *LayoutCache {
-	return &LayoutCache{wraps: make(map[wrapKey]wrappedText)}
+	return &LayoutCache{
+		wraps: make(map[wrapKey]wrappedText),
+		spans: make(map[spanLayoutKey]spanLayout),
+	}
 }
 
 // WithLayoutCache returns env with cache attached. A nil cache gets a fresh one,
@@ -63,4 +83,137 @@ func computeWrap(text string, width int) wrappedText {
 		}
 	}
 	return entry
+}
+
+// spanLayoutFor returns the lines and widths of spans at width, using cache when
+// it is present. A nil cache computes the layout directly and leaves widths nil
+// for the caller to measure.
+func spanLayoutFor(cache *LayoutCache, lines [][]Span, width int, wrap bool) ([][]Span, []int) {
+	if cache == nil {
+		return computeSpanLines(lines, width, wrap), nil
+	}
+	key := spanLayoutKey{hash: spansHash(lines), width: width, wrap: wrap}
+	if entry, ok := cache.spans[key]; ok && sameSpanLines(entry.source, lines) {
+		return entry.lines, entry.widths
+	}
+	if len(cache.spans) >= maxLayoutEntries {
+		clear(cache.spans)
+	}
+	out := computeSpanLines(lines, width, wrap)
+	widths := make([]int, len(out))
+	for i, line := range out {
+		widths[i] = spansLineWidth(line)
+	}
+	cache.spans[key] = spanLayout{
+		source: copySpanLines(lines),
+		lines:  out,
+		widths: widths,
+	}
+	return out, widths
+}
+
+func computeSpanLines(lines [][]Span, width int, wrap bool) [][]Span {
+	if wrap {
+		if width <= 0 {
+			width = math.MaxInt
+		}
+		return WrapSpans(flattenSpans(lines), width)
+	}
+	if width <= 0 {
+		return lines
+	}
+	for _, line := range lines {
+		if spansLineWidth(line) > width {
+			out := make([][]Span, len(lines))
+			for i, line := range lines {
+				out[i] = clipSpansLine(line, width)
+			}
+			return out
+		}
+	}
+	return lines
+}
+
+func copySpanLines(lines [][]Span) [][]Span {
+	out := make([][]Span, len(lines))
+	for i, line := range lines {
+		out[i] = append([]Span(nil), line...)
+	}
+	return out
+}
+
+func sameSpanLines(a, b [][]Span) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if len(a[i]) != len(b[i]) {
+			return false
+		}
+		for j := range a[i] {
+			if a[i][j].Text != b[i][j].Text || a[i][j].Style != b[i][j].Style {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func spansHash(lines [][]Span) uint64 {
+	const offset = 14695981039346656037
+	const prime = 1099511628211
+	h := uint64(offset)
+	mix := func(v uint64) {
+		h ^= v
+		h *= prime
+	}
+	for _, line := range lines {
+		mix(0xff)
+		for _, span := range line {
+			mix(uint64(len(span.Text)))
+			for i := 0; i < len(span.Text); i++ {
+				mix(uint64(span.Text[i]))
+			}
+			st := span.Style
+			mix(uint64(st.Color)<<32 | uint64(st.Background))
+			mix(uint64(st.Alignment) | uint64(st.Wrap.Overflow)<<8 | uint64(st.Wrap.MaxLine)<<16)
+			var flags uint64
+			if st.Wrap.SoftWrap {
+				flags |= 1
+			}
+			if st.Bold {
+				flags |= 2
+			}
+			if st.Dim {
+				flags |= 4
+			}
+			if st.Italic {
+				flags |= 8
+			}
+			if st.Underline {
+				flags |= 16
+			}
+			if st.Blink {
+				flags |= 32
+			}
+			if st.Reverse {
+				flags |= 64
+			}
+			if st.Strike {
+				flags |= 128
+			}
+			if st.Hidden {
+				flags |= 256
+			}
+			if st.Overline {
+				flags |= 512
+			}
+			mix(flags)
+			mix(uint64(len(st.Link)))
+			for i := 0; i < len(st.Link); i++ {
+				mix(uint64(st.Link[i]))
+			}
+		}
+	}
+	return h
 }

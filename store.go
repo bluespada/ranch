@@ -129,7 +129,7 @@ func (s *Store[T]) Use() T {
 	session := currentSession()
 	if session != nil {
 		s.bindWake()
-		session.noteStore[T, T](s, version, storeSelection[T]{value: value, volatile: true}, true, nil)
+		session.noteStore[T, T](s, version, value, nil, true, nil)
 	}
 	return value
 }
@@ -142,22 +142,12 @@ func Use[T, S any](s *Store[T], selector func(*T) S) S {
 	}
 	version := s.version.Load()
 	session := currentSession()
-	var selected S
-	var read func(*S)
 	s.mu.Lock()
-	selected = selector(&s.value)
-	if session != nil {
-		read = func(out *S) {
-			s.mu.Lock()
-			*out = selector(&s.value)
-			s.mu.Unlock()
-		}
-	}
+	selected := selector(&s.value)
 	s.mu.Unlock()
 	if session != nil {
 		s.bindWake()
-		selection := newStoreSelection(selected, nil)
-		session.noteStore[T, S](s, version, selection, false, read)
+		session.noteStore[T, S](s, version, selected, nil, false, selector)
 	}
 	return selected
 }
@@ -171,22 +161,12 @@ func UseEqual[T, S any](s *Store[T], selector func(*T) S, equal func(a, b S) boo
 	}
 	version := s.version.Load()
 	session := currentSession()
-	var selected S
-	var read func(*S)
 	s.mu.Lock()
-	selected = selector(&s.value)
-	if session != nil {
-		read = func(out *S) {
-			s.mu.Lock()
-			*out = selector(&s.value)
-			s.mu.Unlock()
-		}
-	}
+	selected := selector(&s.value)
 	s.mu.Unlock()
 	if session != nil {
 		s.bindWake()
-		selection := newStoreSelection(selected, equal)
-		session.noteStore[T, S](s, version, selection, false, read)
+		session.noteStore[T, S](s, version, selected, equal, false, selector)
 	}
 	return selected
 }

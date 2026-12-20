@@ -1,7 +1,6 @@
 package element
 
 import (
-	"math"
 	"strings"
 
 	"github.com/bluespada/ranch/pkg/style"
@@ -163,10 +162,16 @@ func spansLineWidth(line []Span) int {
 // Measure implements Element. It reports the widest visible line and the number
 // of visible lines.
 func (s Spans) Measure(c Constraints) Size {
-	lines := s.layout(c.MaxWidth)
+	lines, widths := spanLayoutFor(c.Env.layout, s.Lines, c.MaxWidth, s.Wrap)
 	width := 0
-	for _, line := range lines {
-		width = max(width, spansLineWidth(line))
+	if widths != nil {
+		for _, w := range widths {
+			width = max(width, w)
+		}
+	} else {
+		for _, line := range lines {
+			width = max(width, spansLineWidth(line))
+		}
 	}
 	if c.MaxWidth > 0 {
 		width = min(width, c.MaxWidth)
@@ -184,13 +189,19 @@ func (s Spans) Paint(p *Painter) {
 	if size.Height <= 0 || size.Width <= 0 {
 		return
 	}
-	lines := s.layout(size.Width)
+	lines, widths := spanLayoutFor(p.Env().layout, s.Lines, size.Width, s.Wrap)
 	base := s.Style.appearance()
 	for y, line := range lines {
 		if y >= size.Height {
 			return
 		}
-		x := s.Style.Alignment.horizontalOffset(spansLineWidth(line), size.Width)
+		lineWidth := 0
+		if widths != nil && y < len(widths) {
+			lineWidth = widths[y]
+		} else {
+			lineWidth = spansLineWidth(line)
+		}
+		x := s.Style.Alignment.horizontalOffset(lineWidth, size.Width)
 		for _, span := range line {
 			appearance := base
 			mergeStyle(&appearance, span.Style.appearance())
@@ -198,33 +209,6 @@ func (s Spans) Paint(p *Painter) {
 			x += StringWidth(span.Text)
 		}
 	}
-}
-
-func (s Spans) layout(width int) [][]Span {
-	if s.Wrap {
-		if width <= 0 {
-			width = math.MaxInt
-		}
-		return WrapSpans(flattenSpans(s.Lines), width)
-	}
-	if width <= 0 {
-		return s.Lines
-	}
-	needsClip := false
-	for _, line := range s.Lines {
-		if spansLineWidth(line) > width {
-			needsClip = true
-			break
-		}
-	}
-	if !needsClip {
-		return s.Lines
-	}
-	lines := make([][]Span, len(s.Lines))
-	for i, line := range s.Lines {
-		lines[i] = clipSpansLine(line, width)
-	}
-	return lines
 }
 
 func flattenSpans(lines [][]Span) []Span {
