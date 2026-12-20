@@ -270,6 +270,10 @@ type Engine struct {
 	selection *renderer.Selection
 	// pressing reports whether the left button is down.
 	pressing bool
+	// hoverPath is the painted path of the hovered node on the last motion.
+	hoverPath []int
+	// hoverLeave runs when the pointer leaves the hovered node.
+	hoverLeave func()
 	// pressPoint is the frame cell where the active left press landed.
 	pressPoint element.Point
 	// pressSelectable reports whether the press landed on a node or parent that
@@ -1147,7 +1151,11 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 			return err
 		}
 	} else if repaintWindow {
-		if err := e.writer.WriteRows(e.back, e.windowTop, windowRows); err != nil {
+		top := 0
+		if e.state.Mode() == screen.Inline {
+			top = max(e.blockTop, 0)
+		}
+		if err := e.writer.WriteRowsAt(e.back, e.windowTop, windowRows, top); err != nil {
 			return err
 		}
 	} else if e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop {

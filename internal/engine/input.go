@@ -30,6 +30,10 @@ const (
 	pointerSequence = "\x1b]22;%s\x1b\\"
 	// pointerDefault is the pointer shape that returns the terminal's own pointer.
 	pointerDefault = "default"
+	// pointerHand marks a clickable element.
+	pointerHand = "pointer"
+	// pointerText marks a text field.
+	pointerText = "text"
 	// disableMouseTracking undoes enableMouseTracking.
 	disableMouseTracking = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
 	// enableKeyEvents asks for key release and repeat events with the Kitty
@@ -295,20 +299,30 @@ func pointerShapeFor(edges element.ResizeEdges) string {
 	}
 }
 
-// updatePointer sets the pointer shape from the resizable edge under the mouse,
-// and returns it to the terminal's own pointer anywhere else.
+// updatePointer sets the pointer shape from the resizable edge or clickable
+// element under the mouse, and returns it to the terminal's own pointer
+// anywhere else.
 func (e *Engine) updatePointer(mouse pkginput.Mouse) {
 	point, inside := e.framePoint(mouse)
 	if !inside {
 		e.setPointer(pointerDefault)
 		return
 	}
-	_, edges, ok := e.root.ResizeAt(point)
-	if !ok {
-		e.setPointer(pointerDefault)
+	if _, edges, ok := e.root.ResizeAt(point); ok {
+		e.setPointer(pointerShapeFor(edges))
 		return
 	}
-	e.setPointer(pointerShapeFor(edges))
+	if node, ok := e.root.Hit(point); ok {
+		if _, isInput := node.Element.(element.Input); isInput {
+			e.setPointer(pointerText)
+			return
+		}
+	}
+	if e.root.ClickableAt(point) {
+		e.setPointer(pointerHand)
+		return
+	}
+	e.setPointer(pointerDefault)
 }
 
 // framePoint reports the frame cell a screen cell points at, and whether it lands inside
@@ -364,6 +378,30 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 		}
 	}
 	return false
+}
+
+// clearHover leaves the hovered node when the pointer moves off it or out of
+// the frame.
+func (e *Engine) clearHover() {
+	if e.hoverLeave != nil {
+		e.hoverLeave()
+		e.hoverLeave = nil
+		e.forceDraw.Store(true)
+	}
+	e.hoverPath = e.hoverPath[:0]
+}
+
+// samePath reports whether two painted paths identify the same node.
+func samePath(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // setSelection replaces the pointer selection and marks the frame view changed only
@@ -523,6 +561,27 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		if !e.pressing {
 			if e.config.Hover {
 				e.updatePointer(mouse)
+				point, inside := e.framePoint(mouse)
+				if !inside {
+					e.clearHover()
+					return
+				}
+				path, local, handler, leave, ok := e.root.HoverTargetAt(point)
+				if !ok {
+					e.clearHover()
+					return
+				}
+				if !samePath(path, e.hoverPath) {
+					if e.hoverLeave != nil {
+						e.hoverLeave()
+					}
+					e.hoverPath = append(e.hoverPath[:0], path...)
+					e.forceDraw.Store(true)
+				}
+				e.hoverLeave = leave
+				if handler != nil {
+					handler(local)
+				}
 			}
 			return
 		}

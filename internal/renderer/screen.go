@@ -399,11 +399,19 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 // of it. It repaints a window that moved inside the frame, where the cells of the screen
 // change although the buffer did not.
 func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
+	return w.WriteRowsAt(next, from, rows, 0)
+}
+
+// WriteRowsAt writes rows rows of next starting at buffer row from onto screen
+// rows starting at top. Inline blocks use top to keep their first row where the
+// terminal placed them instead of overwriting the rows above the block.
+func (w *Writer) WriteRowsAt(next *Buffer, from, rows, top int) error {
 	w.startFrame()
 	hasMarks := next.markCount != 0
 	for i := 0; i < rows; i++ {
-		w.frame = appendPosition(w.frame, i)
-		w.row = i
+		row := top + i
+		w.frame = appendPosition(w.frame, row)
+		w.row = row
 		w.col = 0
 		for x, extent := 0, next.RowExtent(from+i); x < extent; x++ {
 			cell := next.Cell(x, from+i)
@@ -425,7 +433,7 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 			w.frame = appendCSI(w.frame, rows-1, 'A')
 		}
 		w.frame = append(w.frame, '\r')
-		w.row = 0
+		w.row = top
 		w.col = 0
 	}
 	w.wrapped = false

@@ -119,6 +119,38 @@ func TestMouseHoverPointer(t *testing.T) {
 		}
 	})
 
+	t.Run("should_set_the_pointer_hand_when_hovering_a_clickable_element", func(t *testing.T) {
+		var out strings.Builder
+		engine := hoverEngine(&out, Config{Mouse: true, Hover: true})
+		clickable := func(Frame) element.Element {
+			return element.Text{Child: "click me", OnClick: func() {}}
+		}
+		if err := engine.draw(clickable); err != nil {
+			t.Fatalf("draw() error = %v, want nil", err)
+		}
+		engine.dispatch(motion(1, 0), Hooks{})
+		engine.term.Flush()
+		if !strings.Contains(out.String(), "\x1b]22;pointer\x1b\\") {
+			t.Fatalf("output = %q, want the pointer hand", out.String())
+		}
+	})
+
+	t.Run("should_set_the_text_pointer_when_hovering_an_input", func(t *testing.T) {
+		var out strings.Builder
+		engine := hoverEngine(&out, Config{Mouse: true, Hover: true})
+		field := func(Frame) element.Element {
+			return element.Input{Value: "abc"}
+		}
+		if err := engine.draw(field); err != nil {
+			t.Fatalf("draw() error = %v, want nil", err)
+		}
+		engine.dispatch(motion(1, 0), Hooks{})
+		engine.term.Flush()
+		if !strings.Contains(out.String(), "\x1b]22;text\x1b\\") {
+			t.Fatalf("output = %q, want the text pointer", out.String())
+		}
+	})
+
 	t.Run("should_restore_the_default_pointer_on_stop", func(t *testing.T) {
 		var out strings.Builder
 		engine := hoverEngine(&out, Config{Mouse: true, Hover: true})
