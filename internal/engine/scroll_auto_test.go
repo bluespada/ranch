@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,6 +174,9 @@ func TestScrollStylePhysicsAndHideAfter(t *testing.T) {
 		if c := eng.front.Cell(9, 0).Rune; c == ' ' || c == 0 {
 			t.Fatalf("bar cell right after activity = %q, want bar visible", c)
 		}
+		if want := now.Add(time.Second); !eng.hideAt.Equal(want) {
+			t.Fatalf("hideAt = %v, want the auto-hide deadline %v", eng.hideAt, want)
+		}
 
 		// Advance the engine clock past HideAfter. Paint reads nowFor from
 		// the path store, which reports the engine clock via NowAt.
@@ -183,7 +187,44 @@ func TestScrollStylePhysicsAndHideAfter(t *testing.T) {
 		if c := eng.front.Cell(9, 0).Rune; c != ' ' && c != 0 {
 			t.Fatalf("bar cell after HideAfter elapsed = %q, want hidden (blank)", c)
 		}
+		if !eng.hideAt.IsZero() {
+			t.Fatalf("hideAt = %v, want cleared once the bar is hidden", eng.hideAt)
+		}
 	})
+}
+
+func TestAutoHideWakesIdleLoop(t *testing.T) {
+	store := &scrollStore{}
+	var engine atomic.Pointer[Engine]
+	var armed atomic.Bool
+	root := func(Frame) element.Element {
+		if armed.CompareAndSwap(true, false) {
+			if e := engine.Load(); e != nil {
+				e.applyScrollCommand(element.ScrollCommand{Path: nil, Delta: 1}, time.Now())
+			}
+		}
+		return element.ScrollView{
+			Style: element.ScrollStyle{Width: 10, Height: 3, ScrollBar: element.ScrollBarThin, HideAfter: 25 * time.Millisecond},
+			Child: column("a", "b", "c", "d", "e", "f"),
+			Store: store,
+		}
+	}
+	harness := startLoop(t, Config{Mode: screen.Alt}, true, root)
+	defer harness.stop(t)
+
+	before := harness.renders.Load()
+	engine.Store(harness.engine)
+	armed.Store(true)
+	harness.engine.Wake()
+	waitRenders(t, harness, before+1, time.Second)
+
+	// The hide deadline must draw a frame without any input or wake.
+	waitRenders(t, harness, before+2, time.Second)
+	settled := harness.renders.Load()
+	time.Sleep(60 * time.Millisecond)
+	if got := harness.renders.Load(); got != settled {
+		t.Fatalf("renders after hide = %d, want no further frames beyond %d", got, settled)
+	}
 }
 
 func TestEngineElementKeyRouting(t *testing.T) {

@@ -35,6 +35,17 @@ func (e *Engine) SetProgress(path []int, fraction float64) {
 // NowAt implements element.PathOffsetStore.
 func (e *Engine) NowAt() time.Time { return e.nowTime() }
 
+// RequestFrameAt records the earliest time a timed repaint is due. Paint calls
+// it through element.RequestFrameAt, so the loop can draw without input.
+func (e *Engine) RequestFrameAt(at time.Time) {
+	if at.IsZero() {
+		return
+	}
+	if e.hideAt.IsZero() || at.Before(e.hideAt) {
+		e.hideAt = at
+	}
+}
+
 // ClearProgress removes the pending scrollbar fraction for one painted path.
 func (e *Engine) ClearProgress(path []int) {
 	delete(e.scroll.progress, pathKey(path))

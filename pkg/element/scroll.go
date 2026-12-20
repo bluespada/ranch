@@ -292,12 +292,19 @@ func (s ScrollView) Paint(p *Painter) {
 	} else {
 		s.paintChild(p, width, contentExtent, offset, viewport)
 	}
-	if bar > 0 && !s.Style.hidden(s.now(p), ScrollActivityAt(p)) {
-		rect := Rect{X: size.Width - bar, Y: 0, Width: bar, Height: size.Height}
-		s.paintScrollBar(p, rect, ScrollBarMetrics{
-			ViewportHeight: viewport, ContentHeight: contentExtent,
-			Offset: offset, MaxOffset: maxOffset,
-		})
+	if bar > 0 {
+		now := s.now(p)
+		activity := ScrollActivityAt(p)
+		if !s.Style.hidden(now, activity) {
+			rect := Rect{X: size.Width - bar, Y: 0, Width: bar, Height: size.Height}
+			s.paintScrollBar(p, rect, ScrollBarMetrics{
+				ViewportHeight: viewport, ContentHeight: contentExtent,
+				Offset: offset, MaxOffset: maxOffset,
+			})
+			if s.Style.HideAfter > 0 && !activity.IsZero() {
+				RequestFrameAt(p, activity.Add(s.Style.HideAfter))
+			}
+		}
 	}
 }
 

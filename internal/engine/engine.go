@@ -247,6 +247,9 @@ type Engine struct {
 	wheel wheelScroll
 	// scroll owns offsets and activity for automatic scroll views.
 	scroll scrollState
+	// hideAt is the earliest time a timed repaint is due, such as a scrollbar
+	// auto-hide. Paint replaces it on every frame; zero means none.
+	hideAt time.Time
 	// now is the clock the wheel accelerator reads; nil means time.Now.
 	now func() time.Time
 	// manualResize carries synthetic terminal size changes into the frame loop.
@@ -524,9 +527,25 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 			frameC = nil
 		}
 	}
+	var hideTimer *time.Timer
+	var hideC <-chan time.Time
+	stopHide := func() {
+		if hideTimer != nil && hideC != nil {
+			if !hideTimer.Stop() {
+				select {
+				case <-hideTimer.C:
+				default:
+				}
+			}
+			hideC = nil
+		}
+	}
 	defer func() {
 		if frameTimer != nil {
 			frameTimer.Stop()
+		}
+		if hideTimer != nil {
+			hideTimer.Stop()
 		}
 	}()
 	var lastFrame time.Time
@@ -601,9 +620,37 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 		} else {
 			stopTimer()
 		}
+		// Schedule the next timed repaint, such as a scrollbar auto-hide, when
+		// no frame is already pending.
+		switch {
+		case dirty || e.hideAt.IsZero():
+			stopHide()
+		default:
+			wait := e.hideAt.Sub(e.nowTime())
+			if wait <= 0 {
+				stopHide()
+				e.forceDraw.Store(true)
+				dirty = true
+				immediate = true
+				continue
+			}
+			if hideC == nil {
+				if hideTimer == nil {
+					hideTimer = time.NewTimer(wait)
+				} else {
+					hideTimer.Reset(wait)
+				}
+				hideC = hideTimer.C
+			}
+		}
 		select {
 		case <-frameC:
 			frameC = nil
+		case <-hideC:
+			hideC = nil
+			e.forceDraw.Store(true)
+			dirty = true
+			immediate = true
 		case <-e.events.wake:
 			pending := e.events.drain()
 			if len(pending) == 0 {
@@ -1005,6 +1052,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	e.back.Prepare(e.front, viewport.Width, treeHeight)
 	e.restoreRetained(&plan)
 	painter := element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+	e.hideAt = time.Time{}
 	tree.Paint(painter)
 	fullRepaint := plan.Full || e.reflow || e.printStart && e.state.Mode() == screen.Inline || repaintWindow ||
 		(e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop) || e.writer.IsInline()
@@ -1029,6 +1077,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		e.back.Prepare(e.front, viewport.Width, treeHeight)
 		e.restoreRetained(&plan)
 		painter = element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+		e.hideAt = time.Time{}
 		tree.Paint(painter)
 		e.back.FinishFrame(e.front)
 	}

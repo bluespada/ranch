@@ -186,3 +186,17 @@ func ScrollActivityAt(p *Painter) time.Time {
 	}
 	return p.env.scrollOffset.ActivityAt(p.inputPath())
 }
+
+// RequestFrameAt asks the engine to draw a frame at or after at. An auto-hide
+// scrollbar uses it so the bar disappears on time without waiting for input.
+// Stores that do not implement RequestFrameAt ignore the request.
+func RequestFrameAt(p *Painter, at time.Time) {
+	if p == nil || p.env.scrollOffset == nil || at.IsZero() {
+		return
+	}
+	source, ok := p.env.scrollOffset.(interface{ RequestFrameAt(time.Time) })
+	if !ok {
+		return
+	}
+	source.RequestFrameAt(at)
+}
