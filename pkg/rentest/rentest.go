@@ -27,7 +27,6 @@ type Handle struct {
 	done    chan struct{}
 	clock   *element.AnimationClock
 	now     *fakeClock
-	frames  chan uint64
 	mu      sync.Mutex
 	frame   uint64
 	closed  bool
@@ -48,13 +47,12 @@ func Render(tb testing.TB, app any, size Size) *Handle {
 	clock := element.NewAnimationClock()
 	now := &fakeClock{time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	h := &Handle{
-		tb:     tb,
-		input:  input,
-		term:   term,
-		clock:  clock,
-		now:    now,
-		frames: make(chan uint64, 64),
-		done:   make(chan struct{}),
+		tb:    tb,
+		input: input,
+		term:  term,
+		clock: clock,
+		now:   now,
+		done:  make(chan struct{}),
 	}
 	rt, err := ranch.New(ranch.Options{In: in, Out: term})
 	if err != nil {
@@ -69,10 +67,6 @@ func Render(tb testing.TB, app any, size Size) *Handle {
 			h.frame = count
 		}
 		h.mu.Unlock()
-		select {
-		case h.frames <- count:
-		default:
-		}
 	})
 	go func() {
 		defer close(h.done)
@@ -127,7 +121,7 @@ func (h *Handle) Tick(d time.Duration) {
 		h.settle()
 		return
 	}
-	base := h.runtime.Frames()
+	base := h.currentFrame()
 	h.now.advance(d)
 	h.runtime.Wake()
 	h.waitFrame(base)
@@ -170,27 +164,34 @@ func (h *Handle) write(data []byte) {
 	}
 }
 
+// currentFrame reports how many frames completed.
+func (h *Handle) currentFrame() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.frame
+}
+
 func (h *Handle) waitFrame(previous uint64) {
-	deadline := time.After(5 * time.Second)
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(time.Millisecond)
+	defer poll.Stop()
 	for {
-		h.mu.Lock()
-		count := h.frame
-		h.mu.Unlock()
-		if count > previous {
+		if h.currentFrame() > previous {
 			return
 		}
 		select {
 		case <-h.done:
 			h.tb.Fatal("rentest: runtime exited before drawing a frame")
-		case <-deadline:
+		case <-deadline.C:
 			h.tb.Fatal("rentest: timed out waiting for a frame")
-		case <-h.frames:
+		case <-poll.C:
 		}
 	}
 }
 
 func (h *Handle) settle() {
-	base := h.runtime.Frames()
+	base := h.currentFrame()
 	h.runtime.Wake()
 	h.waitStable(base)
 }
@@ -198,12 +199,11 @@ func (h *Handle) settle() {
 // waitStable drains the wake request and any frames it produces, then waits for
 // the tree of state updates to stop producing new frames.
 func (h *Handle) waitStable(base uint64) {
-	deadline := time.After(5 * time.Second)
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
 	quiet := 0
 	for {
-		h.mu.Lock()
-		count := h.frame
-		h.mu.Unlock()
+		count := h.currentFrame()
 		if count > base {
 			quiet = 0
 			base = count
@@ -218,11 +218,9 @@ func (h *Handle) waitStable(base uint64) {
 		case <-h.done:
 			timer.Stop()
 			return
-		case <-deadline:
+		case <-deadline.C:
 			timer.Stop()
 			return
-		case <-h.frames:
-			timer.Stop()
 		case <-timer.C:
 		}
 	}
