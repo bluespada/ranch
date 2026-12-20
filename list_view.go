@@ -202,8 +202,25 @@ func (l ListView) centeredOffset(viewport int) int {
 
 // scrollView wraps the row source in the shared ScrollView/Virtual core.
 func (l ListView) scrollView() ScrollView {
-	return ScrollView{Style: l.Style, Child: l.Items(), Offset: l.Offset}
+	var items Element = l.Items()
+	if l.RowHeight > 0 {
+		items = fixedItems{list: l}
+	}
+	return ScrollView{Style: l.Style, Child: items, Offset: l.Offset}
 }
+
+// fixedItems reports a fixed row extent directly so a ListView with RowHeight
+// does not sum every row to find its scroll extent.
+type fixedItems struct {
+	list ListView
+}
+
+func (v fixedItems) Measure(Constraints) Size { return Size{} }
+func (v fixedItems) Paint(*Painter)           {}
+func (v fixedItems) ItemCount() int           { return max(v.list.Count, 0) }
+func (v fixedItems) Item(i int) Element       { return listItems{list: v.list}.Item(i) }
+func (v fixedItems) ItemExtent(i int) int     { return v.list.RowHeight }
+func (v fixedItems) Extent() int              { return max(v.list.Count, 0) * v.list.RowHeight }
 
 // listItems adapts Row and RowHeight to the shared Virtual protocol.
 type listItems struct {

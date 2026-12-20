@@ -127,6 +127,19 @@ func TestSpansMeasurePaint(t *testing.T) {
 		}
 	})
 
+	t.Run("should_not_allocate_when_every_line_fits", func(t *testing.T) {
+		spans := element.Spans{Lines: [][]element.Span{{{Text: "hello"}}, {{Text: "hi"}}}}
+		frame := newFrameRecorder(10, 2)
+		painter := element.NewPainterIn(frame, element.Rect{Width: 10, Height: 2}, element.Env{Terminal: element.Size{Width: 10, Height: 2}})
+		allocs := testing.AllocsPerRun(100, func() {
+			spans.Measure(element.Constraints{MaxWidth: 10})
+			spans.Paint(painter)
+		})
+		if allocs != 0 {
+			t.Fatalf("fitting spans allocated %v times, want 0", allocs)
+		}
+	})
+
 	t.Run("should_align_lines_with_the_base_style", func(t *testing.T) {
 		spans := element.Spans{
 			Style: element.TextStyle{Alignment: element.AlignmentRight},

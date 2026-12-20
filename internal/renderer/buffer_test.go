@@ -140,3 +140,32 @@ func TestBufferTruncate(t *testing.T) {
 		}
 	})
 }
+
+func TestBufferSetText(t *testing.T) {
+	t.Run("should_write_a_run_and_report_its_extent_when_tracked", func(t *testing.T) {
+		buffer := renderer.NewBuffer(6, 1)
+		buffer.Prepare(nil, 6, 1)
+
+		buffer.SetText(1, 0, "abc", style.Style{})
+
+		if got := buffer.Lines()[0]; got != " abc  " {
+			t.Fatalf("row = %q, want %q", got, " abc  ")
+		}
+		if got := buffer.RowExtent(0); got != 4 {
+			t.Fatalf("RowExtent(0) = %d, want 4", got)
+		}
+	})
+
+	t.Run("should_keep_the_extent_when_a_repainted_cell_is_unchanged", func(t *testing.T) {
+		previous := renderer.NewBuffer(6, 1)
+		previous.SetText(0, 0, "abc", style.Style{})
+		buffer := renderer.NewBuffer(6, 1)
+		buffer.Prepare(previous, 6, 1)
+
+		buffer.SetText(0, 0, "abc", style.Style{})
+
+		if got := buffer.RowExtent(0); got != 3 {
+			t.Fatalf("RowExtent(0) = %d, want 3 after an unchanged repaint", got)
+		}
+	})
+}

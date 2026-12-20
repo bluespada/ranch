@@ -61,8 +61,20 @@ func wrapSpansParagraph(spans []Span, width int) [][]Span {
 	}
 	var lines [][]Span
 	line := make([]Span, 0, len(spans))
+	var run []byte
+	var runStyle TextStyle
+	hasRun := false
 	used := 0
+	flushRun := func() {
+		if !hasRun {
+			return
+		}
+		line = append(line, Span{Text: string(run), Style: runStyle})
+		run = run[:0]
+		hasRun = false
+	}
 	flush := func() {
+		flushRun()
 		lines = append(lines, spanRuns(line))
 		line = line[:0]
 		used = 0
@@ -82,14 +94,17 @@ func wrapSpansParagraph(spans []Span, width int) [][]Span {
 			} else {
 				used += w
 			}
-			if n := len(line); n > 0 && line[n-1].Style == span.Style {
-				line[n-1].Text += cluster
-			} else {
-				line = append(line, Span{Text: cluster, Style: span.Style})
+			if hasRun && runStyle != span.Style {
+				flushRun()
 			}
+			if !hasRun {
+				runStyle = span.Style
+				hasRun = true
+			}
+			run = append(run, cluster...)
 		}
 	}
-	if len(line) > 0 || len(lines) == 0 {
+	if len(line) > 0 || hasRun || len(lines) == 0 {
 		flush()
 	}
 	return lines
@@ -103,9 +118,17 @@ func clipSpansLine(spans []Span, width int) []Span {
 	if width <= 0 {
 		return nil
 	}
+	if spansLineWidth(spans) <= width {
+		return spans
+	}
 	line := make([]Span, 0, len(spans))
 	used := 0
 	for _, span := range spans {
+		if w := StringWidth(span.Text); used+w <= width {
+			line = append(line, span)
+			used += w
+			continue
+		}
 		i, end := 0, 0
 		for i < len(span.Text) {
 			_, rest, w := nextCluster(span.Text[i:])
@@ -178,11 +201,24 @@ func (s Spans) Paint(p *Painter) {
 }
 
 func (s Spans) layout(width int) [][]Span {
-	if width <= 0 && !s.Wrap {
-		width = math.MaxInt
-	}
 	if s.Wrap {
+		if width <= 0 {
+			width = math.MaxInt
+		}
 		return WrapSpans(flattenSpans(s.Lines), width)
+	}
+	if width <= 0 {
+		return s.Lines
+	}
+	needsClip := false
+	for _, line := range s.Lines {
+		if spansLineWidth(line) > width {
+			needsClip = true
+			break
+		}
+	}
+	if !needsClip {
+		return s.Lines
 	}
 	lines := make([][]Span, len(s.Lines))
 	for i, line := range s.Lines {

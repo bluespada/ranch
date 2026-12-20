@@ -440,6 +440,9 @@ type batchFrame interface {
 	// SetRun writes count cells starting at x, y. Every cell carries r and st and
 	// no zero-width marks.
 	SetRun(x, y int, count int, r rune, st style.Style)
+	// SetText writes a run of printable ASCII cells starting at x, y with no
+	// zero-width marks.
+	SetText(x, y int, s string, st style.Style)
 }
 
 func (p *Painter) setWidth(x, y int, r rune, width int, st style.Style) {
@@ -607,6 +610,14 @@ func (p *Painter) textASCII(x, y int, s string, st style.Style) {
 	}
 	if end := absX + len(s); end > damageRight {
 		s = s[:max(damageRight-absX, 0)]
+	}
+	if s == "" {
+		return
+	}
+	if !p.damageEnabled && p.batch != nil {
+		p.batch.SetText(absX, p.rect.Y+y, s, appearance)
+		p.addInk(absX, p.rect.Y+y, len(s))
+		return
 	}
 	start, i := 0, 1
 	for i <= len(s) {

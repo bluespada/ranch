@@ -1008,21 +1008,25 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	}
 	frameEnv = element.WithInputCursor(frameEnv, e.cursorSource)
 	frameEnv = element.WithScrollOffset(frameEnv, e)
-	measured := tree.Measure(element.Constraints{
+	constraints := element.Constraints{
 		MaxWidth: viewport.Width,
 		Env:      frameEnv,
-	})
-	if e.state.Mode() == screen.Alt && measured.Height < viewport.Height {
-		// The alternate screen frame owns the viewport. A tree that fills with
-		// Grow only reports its filled height when it is measured against a
-		// bounded height, so measure again there and keep the taller result.
-		filled := tree.Measure(element.Constraints{
-			MaxWidth:  viewport.Width,
-			MaxHeight: viewport.Height,
-			Env:       frameEnv,
+	}
+	if e.state.Mode() == screen.Alt {
+		constraints.MaxHeight = viewport.Height
+	}
+	measured := tree.Measure(constraints)
+	if e.state.Mode() == screen.Alt && measured.Height >= viewport.Height {
+		// A bounded measure fills a Grow tree to the viewport, so a result at
+		// viewport height may be either a filled short tree or a tall tree that
+		// was clamped. Measure unbounded to learn the true content height for
+		// scrolling and keep the taller result.
+		full := tree.Measure(element.Constraints{
+			MaxWidth: viewport.Width,
+			Env:      frameEnv,
 		})
-		if filled.Height > measured.Height {
-			measured = filled
+		if full.Height > measured.Height {
+			measured = full
 		}
 	}
 	treeHeight := max(measured.Height, 1)

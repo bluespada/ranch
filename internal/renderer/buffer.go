@@ -614,8 +614,101 @@ func (b *Buffer) Set(x, y int, r rune, st style.Style) {
 // SetRun writes count identical cells on one row. It is the batched frame path
 // painters use for text, fills, and horizontal border runs.
 func (b *Buffer) SetRun(x, y int, count int, r rune, st style.Style) {
+	if count <= 0 || y < 0 || y >= b.height {
+		return
+	}
+	if x < 0 {
+		count += x
+		x = 0
+	}
+	if count <= 0 || x >= b.width {
+		return
+	}
+	if x+count > b.width {
+		count = b.width - x
+	}
+	width := 1
+	if r < 0x20 || r >= 0x7F {
+		width = element.ClusterWidth(r, "")
+	}
+	if width == 0 {
+		return
+	}
+	if width != 1 {
+		for i := 0; i < count; i++ {
+			b.SetCluster(x+i, y, r, "", st)
+		}
+		return
+	}
+	base := y*b.width + x
 	for i := 0; i < count; i++ {
-		b.Set(x+i, y, r, st)
+		b.writeWidth1(x+i, y, base+i, r, st)
+	}
+}
+
+// SetText writes a run of printable ASCII cells on one row. The painter calls
+// it for every contiguous text run so a string costs one call instead of one
+// call per character.
+func (b *Buffer) SetText(x, y int, s string, st style.Style) {
+	if len(s) == 0 || y < 0 || y >= b.height {
+		return
+	}
+	if x < 0 {
+		s = s[min(-x, len(s)):]
+		x = 0
+	}
+	if x >= b.width {
+		return
+	}
+	if limit := b.width - x; limit < len(s) {
+		s = s[:limit]
+	}
+	base := y*b.width + x
+	for i := 0; i < len(s); i++ {
+		b.writeWidth1(x+i, y, base+i, rune(s[i]), st)
+	}
+}
+
+// writeWidth1 writes one single-cell rune at x, y and index, keeping the
+// damage bits and cached row extent accurate without redoing the width lookup.
+func (b *Buffer) writeWidth1(x, y, index int, r rune, st style.Style) {
+	old := b.cells[index]
+	marks := ""
+	if b.markCount != 0 {
+		marks = b.markAt(index)
+	}
+	if old.Rune == r && old.Style == st && !old.Wide && marks == "" {
+		if b.tracked {
+			b.markPainted(index)
+			if y < len(b.extents) && b.extents[y] >= 0 && r != ' ' && r != 0 && x+1 > b.extents[y] {
+				b.extents[y] = x + 1
+			}
+		}
+		return
+	}
+	oldWide := old.Wide
+	if !oldWide && old.Rune != 0 && (old.Rune < 0x20 || old.Rune >= 0x7F) {
+		oldWide = b.cellWidth(index) == 2
+	}
+	if oldWide {
+		b.resetCell(x, y)
+	} else {
+		if b.markCount != 0 && marks != "" {
+			b.clearMark(index)
+		}
+		if b.tracked && y < len(b.extents) && b.extents[y] >= 0 {
+			switch {
+			case r != ' ' && r != 0 && x+1 > b.extents[y]:
+				b.extents[y] = x + 1
+			case (r == ' ' || r == 0) && b.extents[y] == x+1:
+				b.extents[y] = -1
+			}
+		}
+	}
+	b.cells[index] = Cell{Rune: r, Style: st}
+	if b.tracked {
+		b.markPainted(index)
+		b.markChanged(index)
 	}
 }
 
@@ -634,6 +727,10 @@ func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 		return
 	}
 	index := y*b.width + x
+	if width == 1 && marks == "" {
+		b.writeWidth1(x, y, index, r, st)
+		return
+	}
 	if !b.tracked {
 		if width == 1 && b.cellWidth(index) == 1 {
 			b.cells[index] = Cell{Rune: r, Style: st}
