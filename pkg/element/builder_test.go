@@ -294,6 +294,95 @@ func TestBuilderShouldHaveZeroSteadyStateAllocationsWhenResetAndRebuilt(t *testi
 	}
 }
 
+func TestBuilderShouldHaveZeroSteadyStatePaintAllocations(t *testing.T) {
+	builder := element.NewBuilder(520)
+	text := "ranch builder benchmark row"
+	env := element.Env{Terminal: element.Size{Width: 100, Height: 40}, Element: element.Size{Width: 100, Height: 40}}
+	buffer := renderer.NewBuffer(100, 40)
+	buildBuilder500(builder, text)
+	painter := element.NewPainterIn(buffer, element.Rect{Width: 100, Height: 40}, env)
+	root := builder.Root()
+	root.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
+	root.Paint(painter)
+	allocs := testing.AllocsPerRun(100, func() {
+		builder.Reset()
+		buildBuilder500(builder, text)
+		painter.Advanced().ResetPainters()
+		root := builder.Root()
+		root.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
+		root.Paint(painter)
+	})
+	if allocs != 0 {
+		t.Fatalf("reset/build/measure/paint allocations = %v, want 0", allocs)
+	}
+}
+
+func BenchmarkBuilderBuild500(b *testing.B) {
+	builder := element.NewBuilder(520)
+	text := "ranch builder benchmark row"
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		builder.Reset()
+		buildBuilder500(builder, text)
+	}
+	benchSinkElement = builder.Root()
+}
+
+func BenchmarkBuilderMeasure500(b *testing.B) {
+	builder := element.NewBuilder(520)
+	text := "ranch builder benchmark row"
+	env := element.Env{Terminal: element.Size{Width: 100, Height: 40}}
+	builder.Reset()
+	buildBuilder500(builder, text)
+	root := builder.Root()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSinkSize = root.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
+	}
+}
+
+func buildValueTree500(text string) []element.Element {
+	groups := make([]element.Element, 0, 50)
+	boxStyle := element.BoxStyle{
+		Border:  element.BorderOutline{},
+		Padding: element.Padding{Left: 1, Right: 1},
+		Gap:     1,
+	}
+	for group := 0; group < 50; group++ {
+		rows := make([]element.Element, 0, 9)
+		for row := 0; row < 9; row++ {
+			rows = append(rows, element.Text{Child: text})
+		}
+		groups = append(groups, element.Box{Style: boxStyle, Children: rows})
+	}
+	return groups
+}
+
+func BenchmarkValueTreeBuild500(b *testing.B) {
+	text := "ranch builder benchmark row"
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSinkElements = buildValueTree500(text)
+	}
+}
+
+func BenchmarkValueTreeMeasure500(b *testing.B) {
+	text := "ranch builder benchmark row"
+	tree := element.Box{
+		Style:    element.BoxStyle{Flex: element.StyleFlexCol},
+		Children: buildValueTree500(text),
+	}
+	env := element.Env{Terminal: element.Size{Width: 100, Height: 40}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSinkSize = tree.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
+	}
+}
+
 func BenchmarkBuilder500(b *testing.B) {
 	builder := element.NewBuilder(520)
 	text := "ranch builder benchmark row"

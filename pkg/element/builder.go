@@ -102,6 +102,7 @@ type BuilderNode struct {
 type Builder struct {
 	nodes   []BuilderNode
 	stack   []BuilderNodeID
+	handles []BuilderRoot
 	root    BuilderNodeID
 	current BuilderNodeID
 }
@@ -119,6 +120,10 @@ func (b *Builder) Reset() {
 		b.nodes[i] = BuilderNode{}
 	}
 	b.nodes = b.nodes[:0]
+	for i := range b.handles {
+		b.handles[i] = BuilderRoot{}
+	}
+	b.handles = b.handles[:0]
 	b.stack = b.stack[:0]
 	b.root = 0
 	b.current = 0
@@ -129,6 +134,7 @@ func (b *Builder) Reset() {
 func (b *Builder) add(kind BuilderKind) BuilderNodeID {
 	b.nodes = append(b.nodes, BuilderNode{kind: kind})
 	id := BuilderNodeID(len(b.nodes))
+	b.handles = append(b.handles, BuilderRoot{b: b, id: id})
 	if b.current != 0 {
 		parent := &b.nodes[b.current-1]
 		if parent.count == 0 {
@@ -150,16 +156,16 @@ func (b *Builder) Root() Element {
 	if b == nil || b.root == 0 {
 		return nil
 	}
-	return BuilderRoot{b: b, id: b.root}
+	return &b.handles[b.root-1]
 }
 
 // Element returns a handle for any node of the builder. Handles stay valid
 // until Reset reuses the tree.
 func (b *Builder) Element(id BuilderNodeID) Element {
-	if b == nil || int(id) <= 0 || int(id) > len(b.nodes) {
+	if b == nil || int(id) <= 0 || int(id) > len(b.handles) {
 		return nil
 	}
-	return BuilderRoot{b: b, id: id}
+	return &b.handles[id-1]
 }
 
 // ScrollViewMarker implements Scrollable for built-in ScrollView handles.

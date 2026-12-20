@@ -10,8 +10,10 @@ import (
 )
 
 var (
-	benchSinkSize  element.Size
-	benchSinkWidth int
+	benchSinkSize     element.Size
+	benchSinkWidth    int
+	benchSinkElement  element.Element
+	benchSinkElements []element.Element
 )
 
 const benchParagraph = "ranch draws only the cells that changed: " +
