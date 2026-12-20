@@ -625,6 +625,14 @@ func collectScopeChildren(tree Element, out *[]*Scope, seen map[*Scope]bool) {
 		if value != nil {
 			collectScopeChildren(value.Child, out, seen)
 		}
+	case Split:
+		collectScopeChildren(value.First, out, seen)
+		collectScopeChildren(value.Second, out, seen)
+	case *Split:
+		if value != nil {
+			collectScopeChildren(value.First, out, seen)
+			collectScopeChildren(value.Second, out, seen)
+		}
 	case navLayers:
 		for _, layer := range value.layers {
 			collectScopeChildren(layer, out, seen)

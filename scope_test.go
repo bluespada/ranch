@@ -118,6 +118,26 @@ func TestMountRetention(t *testing.T) {
 		}
 	})
 
+	t.Run("components mounted inside a split keep their scopes", func(t *testing.T) {
+		shared := NewStore(0)
+		left := &countedWidget{store: shared, label: "left"}
+		right := &countedWidget{store: shared, label: "right"}
+		app := componentFunc(func() Element {
+			return Split{First: Mount(left), Second: Mount(right)}
+		})
+		runtime := mountRuntime(t, app)
+		runtime.prepareFrame()(testEngineFrame())
+
+		if left.renders != 1 || right.renders != 1 {
+			t.Fatalf("renders = %d, %d, want 1, 1", left.renders, right.renders)
+		}
+		shared.Set(1)
+		runtime.prepareFrame()(testEngineFrame())
+		if left.renders != 2 || right.renders != 2 {
+			t.Fatalf("renders after update = %d, %d, want 2, 2", left.renders, right.renders)
+		}
+	})
+
 	t.Run("mounting nil returns nil", func(t *testing.T) {
 		if got := Mount(nil); got != nil {
 			t.Fatalf("Mount(nil) = %v, want nil", got)
