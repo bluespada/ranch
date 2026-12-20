@@ -66,6 +66,9 @@ type Buffer struct {
 	preparePrevious *Buffer
 	// prevExtents caches the previous frame's row extents for delta erase decisions.
 	prevExtents []int
+	// extentCache backs cacheExtents across frames so reading this buffer as the
+	// previous frame does not allocate per row array.
+	extentCache []int
 	// reuse marks this buffer as a scratch copy whose cells Prepare replaces from
 	// the previous frame's slice rather than copying in place.
 	reuse bool
@@ -741,7 +744,10 @@ func (b *Buffer) Truncate(height int) {
 // cacheExtents resolves every row extent once, for writers that print whole
 // rows and would otherwise rescan each one.
 func (b *Buffer) cacheExtents() []int {
-	extents := make([]int, b.height)
+	if cap(b.extentCache) < b.height {
+		b.extentCache = make([]int, b.height)
+	}
+	extents := b.extentCache[:b.height]
 	for y := range extents {
 		extents[y] = b.RowExtent(y)
 	}

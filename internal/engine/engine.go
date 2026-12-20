@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -312,9 +313,16 @@ type Engine struct {
 	// running reports that the loop owns the engine fields, so ScrollBy queues
 	// for the loop instead of changing them directly.
 	running atomic.Bool
-	// selectionText caches the selected text so SelectedText can be called from
-	// another goroutine while the loop owns the selection and frame buffers.
-	selectionText atomic.Pointer[string]
+	// selectionMu guards selectionText, which caches the selected text so
+	// SelectedText can be called from another goroutine while the loop owns the
+	// selection and frame buffers.
+	selectionMu   sync.RWMutex
+	selectionText string
+	// painter is the root painter reused across frames, keeping its arena and
+	// node slice capacity so a steady frame does not allocate them.
+	painter *element.Painter
+	// cursorSource is the input cursor source bound once for the frame env.
+	cursorSource element.InputCursorSource
 	// readerDone closes when the input reader goroutine exits, so stop can wait
 	// for it before closing the reader it is using.
 	readerDone chan struct{}
@@ -373,14 +381,16 @@ func New(config Config) (*Engine, error) {
 		config.MaxFPS = DefaultMaxFPS
 	}
 	config.MaxFPS = min(config.MaxFPS, maxFPS)
-	return &Engine{
+	engine := &Engine{
 		config:       config,
 		wake:         make(chan struct{}, 1),
 		stateWake:    make(chan struct{}, 1),
 		manualResize: make(chan struct{}, 1),
 		layout:       element.NewLayoutCache(),
 		clock:        element.NewAnimationClock(),
-	}, nil
+	}
+	engine.cursorSource = engine.resolveDefaultInputCursor
+	return engine, nil
 }
 
 // Wake asks the loop to draw before the next tick regardless of the frame's
@@ -769,7 +779,9 @@ func (e *Engine) start() error {
 	e.blockTop = -1
 	e.readerDone = nil
 	e.pendingScroll.Store(0)
-	e.selectionText.Store(nil)
+	e.selectionMu.Lock()
+	e.selectionText = ""
+	e.selectionMu.Unlock()
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
 	e.graphics = newImageSession(element.ResolveImageCapability(e.config.ImageProtocol, e.output))
 	e.printStart = mode == screen.Inline
@@ -973,7 +985,10 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		previousWindowRows = min(e.treeHeight, viewport.Height)
 	}
 	frameEnv := element.WithAnimationClock(element.WithLayoutCache(element.Env{Terminal: viewport, Graphics: e.graphics.graphics()}, e.layout), e.clock)
-	frameEnv = element.WithInputCursor(frameEnv, e.resolveDefaultInputCursor)
+	if e.cursorSource == nil {
+		e.cursorSource = e.resolveDefaultInputCursor
+	}
+	frameEnv = element.WithInputCursor(frameEnv, e.cursorSource)
 	frameEnv = element.WithScrollOffset(frameEnv, e)
 	measured := tree.Measure(element.Constraints{
 		MaxWidth: viewport.Width,
@@ -1051,7 +1066,8 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	}
 	e.back.Prepare(e.front, viewport.Width, treeHeight)
 	e.restoreRetained(&plan)
-	painter := element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+	e.painter = element.ResetPainter(e.painter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+	painter := e.painter
 	e.hideAt = time.Time{}
 	tree.Paint(painter)
 	fullRepaint := plan.Full || e.reflow || e.printStart && e.state.Mode() == screen.Inline || repaintWindow ||
@@ -1076,7 +1092,8 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		fullRepaint = true
 		e.back.Prepare(e.front, viewport.Width, treeHeight)
 		e.restoreRetained(&plan)
-		painter = element.NewPainterIn(e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+		e.painter = element.ResetPainter(e.painter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+		painter = e.painter
 		e.hideAt = time.Time{}
 		tree.Paint(painter)
 		e.back.FinishFrame(e.front)

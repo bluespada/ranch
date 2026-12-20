@@ -1058,19 +1058,20 @@ func digitsOnly(text string) bool {
 // SelectedText reports the text the current selection covers, and the empty string
 // when nothing is selected.
 func (e *Engine) SelectedText() string {
-	if text := e.selectionText.Load(); text != nil {
-		return *text
-	}
-	return ""
+	e.selectionMu.RLock()
+	defer e.selectionMu.RUnlock()
+	return e.selectionText
 }
 
 // cacheSelectedText refreshes the text SelectedText reports. The selection and
 // the frame buffer it reads are owned by the loop goroutine, so the result is
-// copied where they change and read atomically from other goroutines.
+// copied where they change and read under the mutex from other goroutines.
 func (e *Engine) cacheSelectedText() {
 	text := ""
 	if e.selection != nil && e.front != nil {
 		text = e.selection.Text(e.front)
 	}
-	e.selectionText.Store(&text)
+	e.selectionMu.Lock()
+	e.selectionText = text
+	e.selectionMu.Unlock()
 }

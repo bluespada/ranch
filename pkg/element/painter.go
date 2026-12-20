@@ -62,6 +62,7 @@ const painterBlockSize = 8
 // without it being overwritten by a later sibling.
 type painterArena struct {
 	blocks []*[painterBlockSize]Painter
+	block  int
 	next   int
 }
 
@@ -69,13 +70,19 @@ func (a *painterArena) alloc() *Painter {
 	if a == nil {
 		return &Painter{}
 	}
-	if len(a.blocks) == 0 || a.next >= painterBlockSize {
-		a.blocks = append(a.blocks, new([painterBlockSize]Painter))
+	if a.next >= painterBlockSize {
+		a.block++
 		a.next = 0
 	}
-	painter := &a.blocks[len(a.blocks)-1][a.next]
+	if a.block >= len(a.blocks) {
+		a.blocks = append(a.blocks, new([painterBlockSize]Painter))
+	}
+	painter := &a.blocks[a.block][a.next]
 	a.next++
+	children := painter.children[:cap(painter.children)]
+	clear(children)
 	*painter = Painter{}
+	painter.children = children[:0]
 	return painter
 }
 
@@ -86,6 +93,7 @@ func (a *painterArena) Reset() {
 	if a == nil {
 		return
 	}
+	a.block = 0
 	a.next = 0
 }
 
@@ -123,19 +131,40 @@ func NewPainter(frame Frame, r Rect) *Painter {
 // NewPainterIn returns a painter for r inside frame with an explicit environment,
 // which is how a nested element receives the viewport size and its parent box.
 func NewPainterIn(frame Frame, r Rect, env Env) *Painter {
+	p := &Painter{arena: &painterArena{}}
+	return ResetPainter(p, frame, r, env)
+}
+
+// ResetPainter returns p ready to paint r inside frame with env, reusing its
+// child-painter arena and node slices from the previous frame. It is the
+// allocation-free form of NewPainterIn for a runtime that keeps one root
+// painter across frames. A nil p starts a new painter.
+func ResetPainter(p *Painter, frame Frame, r Rect, env Env) *Painter {
+	if p == nil {
+		return NewPainterIn(frame, r, env)
+	}
+	arena := p.arena
+	if arena == nil {
+		arena = &painterArena{}
+	}
+	arena.Reset()
+	children := p.children[:cap(p.children)]
+	clear(children)
 	bounds := Rect{Width: frame.Size().Width, Height: frame.Size().Height}
 	rect := r.Intersect(bounds)
 	cluster, _ := frame.(clusterFrame)
 	batch, _ := frame.(batchFrame)
-	return &Painter{
-		frame:   frame,
-		cluster: cluster,
-		batch:   batch,
-		rect:    rect,
-		clip:    rect,
-		env:     env,
-		arena:   &painterArena{},
+	*p = Painter{
+		frame:    frame,
+		cluster:  cluster,
+		batch:    batch,
+		rect:     rect,
+		clip:     rect,
+		env:      env,
+		children: children[:0],
+		arena:    arena,
 	}
+	return p
 }
 
 // SetDamage limits cell writes to rect, in frame coordinates. Layout, child

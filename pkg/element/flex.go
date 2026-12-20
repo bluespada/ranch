@@ -129,12 +129,17 @@ func gapTotal(n, gap int) int {
 // child that reaches its min or max gives its unused share back, which is
 // redistributed among the remaining weighted children.
 func distributeFlex(children []Element, sizes []Size, row bool, delta int, growing bool) {
-	weighted := make([]int, 0, len(children))
+	var buffers [2][64]int
+	weighted := buffers[0][:0]
+	if len(children) > len(buffers[0]) {
+		weighted = make([]int, 0, len(children))
+	}
 	for i, child := range children {
 		if _, ok := flexWeight(child, growing); ok {
 			weighted = append(weighted, i)
 		}
 	}
+	slot := 0
 	// Give each weighted child its floored share, then hand the leftover cells
 	// to the weighted children in order. A child at its bound cannot take its
 	// share, so redistribute that share among the remaining weighted children.
@@ -147,7 +152,11 @@ func distributeFlex(children []Element, sizes []Size, row bool, delta int, growi
 		if weightSum <= 0 {
 			return
 		}
-		active := make([]int, 0, len(weighted))
+		slot ^= 1
+		active := buffers[slot][:0]
+		if len(weighted) > len(buffers[slot]) {
+			active = make([]int, 0, len(weighted))
+		}
 		allocated := 0
 		for _, i := range weighted {
 			weight, _ := flexWeight(children[i], growing)
