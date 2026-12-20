@@ -341,10 +341,8 @@ func (n *navigator) snapshot() []navEntry {
 	return entries
 }
 
-// view builds the tree for one frame from the base tree and the route stack.
-// The topmost page is opaque and hides everything below it; every modal above
-// that page is painted as a blocking layer over it. With no pushed page the
-// base tree is the page and every route is a modal over it.
+// view builds the frame tree from the base tree and the route stack. The top
+// page is opaque; modals above it block input.
 func (n *navigator) view(base Element) Element {
 	n.mountPending()
 	entries := n.snapshot()

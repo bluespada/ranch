@@ -170,12 +170,9 @@ type Event interface {
 	event()
 }
 
-// Keybind pairs a key combination with a handler.
-//
-// Mods and Key are matched exactly and the event kind is ignored, so one bind
-// answers a press, a repeat and a release alike. Keys lists alternative key
-// codes under the same modifiers, so aliases such as KeyUp and KeyK share one
-// bind.
+// Keybind pairs a key combination with a handler. Mods and Key are matched
+// exactly; the event kind is ignored. Keys lists alternative codes under the
+// same modifiers.
 type Keybind struct {
 	// Mods are the modifiers the key must carry.
 	Mods Mods

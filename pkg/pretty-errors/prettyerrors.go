@@ -1,10 +1,6 @@
-// Package prettyerrors turns a recovered panic into a readable report: the
-// panic message, the source line that raised it, and the call stack. Write
-// prints the report as styled terminal text after the terminal is restored, so
-// the error stays in the scrollback like any other command output.
-//
-// The runtime calls FromPanic and Write when Options.Debug is set and the
-// render loop recovers a panic.
+// Package prettyerrors turns a recovered panic into a readable report with the
+// panic message, source line, and call stack. Write prints it after the
+// terminal is restored. The runtime calls FromPanic and Write with Debug set.
 package prettyerrors
 
 import (
