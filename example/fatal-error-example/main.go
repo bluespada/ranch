@@ -131,15 +131,24 @@ func (app *App) Render() ranch.Element {
 	cursor := ranch.Use(app.Store, func(state *AppState) int { return state.Cursor })
 	rows := make([]ranch.Element, 0, len(choices))
 	for index, item := range choices {
-		prefix := "  "
+		marker := ""
 		style := ranch.TextStyle{Color: ranch.ColorBrightBlack}
 		if index == cursor {
-			prefix = "› "
+			marker = "›"
 			style = ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan}
 		}
-		rows = append(rows, ranch.Text{
-			Style: style,
-			Child: fmt.Sprintf("%s%d. %s", prefix, index+1, item.Label),
+		rows = append(rows, ranch.Box{
+			Style: ranch.BoxStyle{Flex: ranch.StyleFlexRow},
+			Children: []ranch.Element{
+				ranch.Box{
+					Style:    ranch.BoxStyle{Width: 2},
+					Children: []ranch.Element{ranch.Text{Style: style, Child: marker}},
+				},
+				ranch.Text{
+					Style: style,
+					Child: fmt.Sprintf("%d. %s", index+1, item.Label),
+				},
+			},
 		})
 	}
 	return ranch.Box{
