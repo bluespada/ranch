@@ -98,14 +98,6 @@ func (c csi) subCount(field int) int {
 	return len(c.params[field].subs)
 }
 
-func (c csi) has(field, sub int) bool {
-	if field < 0 || field >= len(c.params) {
-		return false
-	}
-	subs := c.params[field].subs
-	return sub >= 0 && sub < len(subs) && subs[sub] >= 0
-}
-
 func (c csi) flatCount() int {
 	total := 0
 	for _, field := range c.params {
