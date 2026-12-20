@@ -25,8 +25,7 @@ type spinnerStyle struct {
 // cardBackground is the card fill shared by every spinner.
 var cardBackground = ranch.ColorHex("#1E232C")
 
-// The frame sets are runes, not bytes: every frame is one cell wide. The frame
-// children are built once at startup rather than on every animated frame.
+// Frame children are built once at startup.
 var spinnerStyles = buildSpinnerStyles([]spinnerStyle{
 	{name: "braille", frames: "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏", durationMs: 800, color: ranch.ColorBrightCyan},
 	{name: "claude", frames: "·✢✳✶✻✽✽✻✶✳✢·", durationMs: 1440, color: ranch.ColorHex("#D97757")},
@@ -72,12 +71,18 @@ func columns(width int) int {
 // it is on screen.
 type App struct{}
 
-// Keybinds implements ranch.KeyBinder. CtrlCExit is enabled in main; this app
-// also binds q, Q, and Esc so the documented keys quit.
-func (app App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+// OnKey implements ranch.KeyHandler. Ctrl+C exits by default; this app also
+// binds q, Q, and Esc so the documented keys quit.
+func (app App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+		return true
+	}
+	return false
 }
 
 // Render implements ranch.Component.
@@ -98,7 +103,7 @@ func (app App) Render() ranch.Element {
 				Style: ranch.BoxStyle{
 					Width:      cardWidth,
 					Height:     3,
-					Padding:    ranch.StylePadding{Left: 1, Right: 1},
+					Padding:    ranch.Padding{Left: 1, Right: 1},
 					Background: cardBackground,
 				},
 				Children: []ranch.Element{
@@ -127,7 +132,7 @@ func (app App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Bottom: 1, Left: 1, Right: 1},
+			Padding: ranch.Padding{Top: 1, Bottom: 1, Left: 1, Right: 1},
 		},
 		Children: []ranch.Element{
 			ranch.Text{Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan}, Child: "ranch spinner styles"},
@@ -150,7 +155,6 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: mode,
 		MaxFPS:     30,
-		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "spinner:", err)

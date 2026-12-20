@@ -1,13 +1,8 @@
-// Command fatal-error-example shows the debug panic report. Pick one of the
-// panics and press Enter (or its number): the handler panics, the render loop
-// recovers it, the terminal is restored, and with Options.Debug the example
-// prints a report of the panic message, the source line, and the call stack
-// inline, like ordinary command output.
+// Command fatal-error-example shows the debug panic report. Pick a panic and
+// press Enter. The loop recovers one panic per run and, with Options.Debug,
+// prints the message, source line, and stack to the terminal.
 //
-// The loop recovers one panic per run. The list carries several panics so each
-// kind of site can be checked: a runtime type assertion, a nil dereference, an
-// index out of range, a panic with an error value, and a panic inside a scope
-// build. Pass -alt to draw on the alternate screen buffer.
+// Pass -alt for the alternate screen.
 package main
 
 import (
@@ -27,7 +22,6 @@ type choice struct {
 
 // AppState is the component state.
 type AppState struct {
-	ranch.State
 	Cursor int
 	// ScopePanic makes Render return a scope whose build panics.
 	ScopePanic bool
@@ -35,8 +29,7 @@ type AppState struct {
 
 // App is the application component.
 type App struct {
-	ranch.StateSet
-	State AppState
+	Store *ranch.Store[AppState]
 }
 
 var choices = []choice{
@@ -45,7 +38,7 @@ var choices = []choice{
 	{Label: "Index out of range (slice bounds)", Fire: statePanic(triggerIndexError)},
 	{Label: "Error value (errors.New panic)", Fire: statePanic(triggerErrorPanic)},
 	{Label: "Scope build panic", Fire: func(app *App) {
-		app.State.Update(func() { app.State.ScopePanic = true })
+		app.Store.Update(func(state *AppState) { state.ScopePanic = true })
 	}},
 }
 
@@ -53,7 +46,7 @@ var choices = []choice{
 // render goroutine before the next frame.
 func statePanic(panicFn func()) func(app *App) {
 	return func(app *App) {
-		app.State.Update(panicFn)
+		app.Store.Update(func(*AppState) { panicFn() })
 	}
 }
 
@@ -84,16 +77,14 @@ func triggerErrorPanic() {
 
 // NewApp returns the application with the cursor on the first choice.
 func NewApp() *App {
-	app := &App{}
-	app.Use(&app.State)
-	return app
+	return &App{Store: ranch.NewStore(AppState{})}
 }
 
 // move shifts the cursor by delta and wraps at the ends.
 func (app *App) move(delta int) {
-	app.State.Update(func() {
+	app.Store.Update(func(state *AppState) {
 		count := len(choices)
-		app.State.Cursor = (app.State.Cursor + delta + count) % count
+		state.Cursor = (state.Cursor + delta + count) % count
 	})
 }
 
@@ -105,29 +96,39 @@ func (app *App) fire(index int) {
 	choices[index].Fire(app)
 }
 
-// Keybinds implements ranch.KeyBinder. Each choice has a digit key from 1 to
+// OnKey implements ranch.KeyHandler. Each choice has a digit key from 1 to
 // the list length.
-func (app *App) Keybinds() []ranch.Keybind {
-	binds := []ranch.Keybind{
-		{Key: ranch.KeyUp, Handler: func() { app.move(-1) }},
-		{Key: ranch.KeyDown, Handler: func() { app.move(1) }},
-		{Key: ranch.KeyEnter, Handler: func() { app.fire(app.State.Cursor) }},
-		{Keys: []ranch.KeyCode{ranch.KeyQ, ranch.KeyEsc}, Handler: ranch.Quit},
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
-	for index := range choices {
-		binds = append(binds, ranch.Keybind{Key: ranch.KeyCode('1' + index), Handler: func() { app.fire(index) }})
+	switch key.Code {
+	case ranch.KeyUp:
+		app.move(-1)
+	case ranch.KeyDown:
+		app.move(1)
+	case ranch.KeyEnter:
+		app.fire(app.Store.Get().Cursor)
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+	default:
+		if key.Code >= '1' && key.Code <= '0'+ranch.KeyCode(len(choices)) {
+			app.fire(int(key.Code - '1'))
+			return true
+		}
+		return false
 	}
-	return binds
+	return true
 }
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	if ranch.UseState(&app.State.ScopePanic) {
-		return ranch.NewScope(func() ranch.Element {
+	if ranch.Use(app.Store, func(state *AppState) bool { return state.ScopePanic }) {
+		return ranch.Widget(func() ranch.Element {
 			panic("scope build boom")
 		})
 	}
-	cursor := ranch.UseState(&app.State.Cursor)
+	cursor := ranch.Use(app.Store, func(state *AppState) int { return state.Cursor })
 	rows := make([]ranch.Element, 0, len(choices))
 	for index, item := range choices {
 		prefix := "  "
@@ -145,7 +146,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Padding: ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 		},
 		Children: []ranch.Element{
 			ranch.Text{
@@ -175,7 +176,6 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: mode,
 		MaxFPS:     30,
-		CtrlCExit:  true,
 		Debug:      true,
 	})
 	if err != nil {

@@ -1,14 +1,8 @@
-// Command sheeplexer embeds pty-backed shells in a split view.
+// Command sheeplexer embeds pty-backed shells in a split view on the alternate
+// screen. Ctrl+B is the prefix: c makes a tab, n/p switch tabs, a autotiles,
+// v/h split, x closes, and o or the arrows move focus. PgUp/PgDn scroll.
 //
-// It draws only on the alternate screen. Ctrl+B is the prefix: c makes a tab,
-// n and p switch tabs, a autotiles a new pane based on the focused pane's
-// shape, v splits side by side, h splits top and bottom, x closes the focused
-// pane or tab, o or the arrows move focus, PgUp/PgDn scroll the focused pane,
-// and q quits. Ctrl+C is sent to the focused pane. Each pane is an independent
-// component with its own state, pty session, scrollback, and screen contents
-// that survive resizes. The pointer focuses a pane on click and drags a divider;
-// the wheel scrolls the pane under it, and a pane whose shell exits closes
-// itself, with a fresh shell replacing it when it is the only pane left.
+// Click to focus a pane and drag a divider. q quits.
 package main
 
 import (
@@ -46,7 +40,6 @@ func fitText(text string, width int) string {
 
 // AppState is the component state.
 type AppState struct {
-	ranch.State
 	Tab    int
 	Focus  int
 	Prefix bool
@@ -54,24 +47,14 @@ type AppState struct {
 }
 
 // tile is one node of a tab's split tree. A leaf holds one pane; a split node
-// places its two children side by side when vertical is true (a vertical
-// divider) or stacks them when false (a horizontal divider). split is the first
-// child's size in cells along the split axis, zero for half. w and h are the
-// leaf's last laid-out box size, which autotile reads to pick a direction.
+// places its children side by side when vertical and stacks them otherwise.
 type tile struct {
 	pane     *pane
 	first    *tile
 	second   *tile
 	vertical bool
 	split    int
-	// splitFirst is the first child's last laid-out extent, and splitLow and
-	// splitHigh are the last drag clamp bounds. The engine keeps the divider
-	// handler grabbed on press across frames, so drag state lives here instead
-	// of in the closure.
-	splitFirst int
-	splitLow   int
-	splitHigh  int
-	w, h       int
+	w, h     int
 }
 
 // tab is one group of panes with its own focus and split tree.
@@ -83,44 +66,43 @@ type tab struct {
 
 // App owns the tabs, panes, and split tree.
 type App struct {
-	ranch.StateSet
-	State   AppState
-	runtime *ranch.Runtime
-	tabs    []*tab
-	shell   string
+	Store *ranch.Store[AppState]
+	tabs  []*tab
+	shell string
 	// spawnMu guards closed and pending panes while shell creation runs off the
 	// render goroutine.
 	spawnMu sync.Mutex
 	closed  bool
 	pending map[*pane]struct{}
+	// opsMu guards tree operations queued by worker goroutines.
+	opsMu sync.Mutex
+	ops   []func(*AppState)
 }
 
 // NewApp prepares the app; OnMount starts the first shell pane.
-func NewApp(render *ranch.Runtime, shell string) *App {
-	app := &App{runtime: render, shell: shell}
-	app.Use(&app.State)
-	return app
+func NewApp(shell string) *App {
+	return &App{
+		Store: ranch.NewStore(AppState{}),
+		shell: shell,
+	}
 }
 
 // OnMount starts the first shell pane off the render goroutine.
 func (app *App) OnMount() {
-	app.spawnPane("1", func(p *pane) bool {
+	app.spawnPane("1", func(p *pane, state *AppState) bool {
 		app.tabs = []*tab{{root: &tile{pane: p}, panes: []*pane{p}}}
-		app.State.Tab = 0
-		app.State.Focus = 0
-		app.State.Prefix = false
+		state.Tab = 0
+		state.Focus = 0
+		state.Prefix = false
 		return true
 	})
 }
 
 // spawnPane starts a shell on a worker goroutine and attaches the ready pane
 // through a state mutation on the render goroutine.
-func (app *App) spawnPane(title string, attach func(*pane) bool) {
+func (app *App) spawnPane(title string, attach func(*pane, *AppState) bool) {
 	go func() {
 		p := newPane(title, app.shell)
-		if app.runtime != nil {
-			app.runtime.BindState(&p.State)
-		}
 		app.spawnMu.Lock()
 		if app.closed {
 			app.spawnMu.Unlock()
@@ -132,7 +114,7 @@ func (app *App) spawnPane(title string, attach func(*pane) bool) {
 		}
 		app.pending[p] = struct{}{}
 		app.spawnMu.Unlock()
-		app.State.Update(func() {
+		app.queue(func(state *AppState) {
 			app.spawnMu.Lock()
 			if app.closed {
 				delete(app.pending, p)
@@ -146,22 +128,51 @@ func (app *App) spawnPane(title string, attach func(*pane) bool) {
 			}
 			delete(app.pending, p)
 			app.spawnMu.Unlock()
-			if !attach(p) {
+			if !attach(p, state) {
 				p.close()
 				return
 			}
 			app.watch(p)
-			app.State.Draw++
+			state.Draw++
 		})
 	}()
 }
 
-func (app *App) currentTab() *tab {
+// queue schedules a tree mutation for the render goroutine and wakes the loop.
+func (app *App) queue(fn func(*AppState)) {
+	app.opsMu.Lock()
+	app.ops = append(app.ops, fn)
+	app.opsMu.Unlock()
+	app.Store.Update(func(state *AppState) { state.Draw++ })
+}
+
+// drainOps runs queued tree mutations on the render goroutine.
+func (app *App) drainOps() {
+	app.opsMu.Lock()
+	ops := app.ops
+	app.ops = nil
+	app.opsMu.Unlock()
+	if len(ops) == 0 {
+		return
+	}
+	app.Store.Update(func(state *AppState) {
+		for _, op := range ops {
+			op(state)
+		}
+		state.Draw++
+	})
+}
+
+// tabAt reports the tab at index, clamped to the tab list.
+func (app *App) tabAt(index int) *tab {
 	if len(app.tabs) == 0 {
 		return &tab{}
 	}
-	index := clamp(app.State.Tab, 0, len(app.tabs)-1)
-	return app.tabs[index]
+	return app.tabs[clamp(index, 0, len(app.tabs)-1)]
+}
+
+func (app *App) currentTab() *tab {
+	return app.tabAt(app.Store.Get().Tab)
 }
 
 func (app *App) currentPanes() []*pane {
@@ -170,7 +181,7 @@ func (app *App) currentPanes() []*pane {
 
 // saveActive stores the active tab's focus before switching away.
 func (app *App) saveActive() {
-	app.currentTab().focus = app.State.Focus
+	app.currentTab().focus = app.Store.Get().Focus
 }
 
 // watch forwards pty output into the screen and wakes the frame loop.
@@ -186,29 +197,19 @@ func (app *App) watch(p *pane) {
 				if replies := p.screen.Feed(buffer[:n]); len(replies) > 0 && p.session != nil {
 					_ = p.session.Write(replies)
 				}
-				p.State.Update(func() { p.State.Draw++ })
+				p.Store.Update(func(state *PaneState) { state.Draw++ })
 			}
 			if err != nil {
-				app.State.Update(func() {
-					if !app.removePane(p) {
+				app.queue(func(state *AppState) {
+					if !app.removePane(state, p) {
 						app.respawnPane(p)
 					}
-					app.State.Draw++
+					state.Draw++
 				})
 				return
 			}
 		}
 	}()
-}
-
-// ApplyStateUpdates applies queued mutations for every pane. The root App state
-// is registered through StateSet, so the runtime applies it before this runs.
-func (app *App) ApplyStateUpdates() {
-	for _, t := range app.tabs {
-		for _, p := range t.panes {
-			p.State.Apply()
-		}
-	}
 }
 
 // OnUnmount marks the app closed, drops pending spawns, and closes every pty
@@ -232,9 +233,7 @@ func (app *App) OnUnmount() {
 	}
 }
 
-// autotile splits the focused pane along its longer visual axis. Terminal cells
-// are about twice as tall as wide, so a pane wider than twice its height splits
-// side by side and a taller pane stacks. Explicit v and h still pick a side.
+// autotile splits the focused pane along its longer visual axis.
 func (app *App) autotile() {
 	vertical := true
 	t := app.currentTab()
@@ -255,7 +254,7 @@ func (app *App) split(vertical bool) {
 	if target == nil {
 		return
 	}
-	app.spawnPane("", func(p *pane) bool {
+	app.spawnPane("", func(p *pane, state *AppState) bool {
 		if !containsTab(app.tabs, t) || len(t.panes) >= 4 {
 			return false
 		}
@@ -271,8 +270,8 @@ func (app *App) split(vertical bool) {
 		leaf.split = 0
 		t.panes = append(t.panes, p)
 		p.title = fmt.Sprintf("%d", len(t.panes))
-		app.State.Focus = len(t.panes) - 1
-		app.State.Prefix = false
+		state.Focus = len(t.panes) - 1
+		state.Prefix = false
 		return true
 	})
 }
@@ -288,11 +287,11 @@ func containsTab(tabs []*tab, target *tab) bool {
 
 func (app *App) newTab() {
 	app.saveActive()
-	app.spawnPane("1", func(p *pane) bool {
+	app.spawnPane("1", func(p *pane, state *AppState) bool {
 		app.tabs = append(app.tabs, &tab{root: &tile{pane: p}, panes: []*pane{p}})
-		app.State.Tab = len(app.tabs) - 1
-		app.State.Focus = 0
-		app.State.Prefix = false
+		state.Tab = len(app.tabs) - 1
+		state.Focus = 0
+		state.Prefix = false
 		return true
 	})
 }
@@ -303,29 +302,28 @@ func (app *App) switchTab(delta int) {
 	if count == 0 {
 		return
 	}
-	next := (clamp(app.State.Tab, 0, count-1) + delta + count) % count
+	next := (clamp(app.Store.Get().Tab, 0, count-1) + delta + count) % count
 	t := app.tabs[next]
-	app.State.Update(func() {
-		app.State.Tab = next
-		app.State.Focus = t.focus
-		app.State.Prefix = false
+	app.Store.Update(func(state *AppState) {
+		state.Tab = next
+		state.Focus = t.focus
+		state.Prefix = false
 	})
 }
 
 func (app *App) closePane() {
-	app.State.Update(func() {
-		app.State.Prefix = false
-		if p := app.active(); p != nil {
-			app.removePane(p)
+	app.Store.Update(func(state *AppState) {
+		state.Prefix = false
+		if p := app.activePane(state); p != nil {
+			app.removePane(state, p)
 		}
-		app.State.Draw++
+		state.Draw++
 	})
 }
 
-// removePane closes one pane and drops it from its tab. A tab with no panes
-// left is removed, and the next tab becomes active. It reports false when the
-// pane is the only one left in the whole app, so the app keeps one window.
-func (app *App) removePane(p *pane) bool {
+// removePane closes one pane and drops it from its tab. It reports false when
+// the pane is the only one left in the app.
+func (app *App) removePane(state *AppState, p *pane) bool {
 	tabIndex, paneIndex := -1, -1
 	for ti, t := range app.tabs {
 		for pi, pane := range t.panes {
@@ -348,27 +346,27 @@ func (app *App) removePane(p *pane) bool {
 	p.close()
 	t.panes = append(t.panes[:paneIndex], t.panes[paneIndex+1:]...)
 	t.root = pruneTile(t.root, p)
-	active := clamp(app.State.Tab, 0, len(app.tabs)-1)
+	active := clamp(state.Tab, 0, len(app.tabs)-1)
 	if len(t.panes) > 0 {
 		if tabIndex == active {
-			if app.State.Focus >= len(t.panes) {
-				app.State.Focus = len(t.panes) - 1
+			if state.Focus >= len(t.panes) {
+				state.Focus = len(t.panes) - 1
 			}
-			if app.State.Focus > paneIndex {
-				app.State.Focus--
+			if state.Focus > paneIndex {
+				state.Focus--
 			}
-			app.State.Focus = clamp(app.State.Focus, 0, len(t.panes)-1)
+			state.Focus = clamp(state.Focus, 0, len(t.panes)-1)
 		}
 		return true
 	}
 	app.tabs = append(app.tabs[:tabIndex], app.tabs[tabIndex+1:]...)
-	if tabIndex < app.State.Tab {
-		app.State.Tab--
+	if tabIndex < state.Tab {
+		state.Tab--
 	}
-	app.State.Tab = clamp(app.State.Tab, 0, len(app.tabs)-1)
+	state.Tab = clamp(state.Tab, 0, len(app.tabs)-1)
 	if tabIndex == active {
-		next := app.tabs[app.State.Tab]
-		app.State.Focus = clamp(next.focus, 0, max(len(next.panes)-1, 0))
+		next := app.tabs[state.Tab]
+		state.Focus = clamp(next.focus, 0, max(len(next.panes)-1, 0))
 	}
 	return true
 }
@@ -384,7 +382,7 @@ func (app *App) respawnPane(p *pane) {
 			tab := t
 			index := i
 			old := p
-			app.spawnPane("1", func(next *pane) bool {
+			app.spawnPane("1", func(next *pane, _ *AppState) bool {
 				if index < 0 || index >= len(tab.panes) || tab.panes[index] != old || !containsTab(app.tabs, tab) {
 					return false
 				}
@@ -399,13 +397,13 @@ func (app *App) respawnPane(p *pane) {
 }
 
 func (app *App) moveFocus(delta int) {
-	app.State.Update(func() {
-		count := len(app.currentPanes())
+	app.Store.Update(func(state *AppState) {
+		count := len(app.tabAt(state.Tab).panes)
 		if count == 0 {
 			return
 		}
-		app.State.Focus = (clamp(app.State.Focus, 0, count-1) + delta + count) % count
-		app.State.Prefix = false
+		state.Focus = (clamp(state.Focus, 0, count-1) + delta + count) % count
+		state.Prefix = false
 	})
 }
 
@@ -430,13 +428,18 @@ func (app *App) scrollActiveTo(top bool) {
 	p.scrollTail()
 }
 
-func (app *App) active() *pane {
-	panes := app.currentPanes()
+func (app *App) activePane(state *AppState) *pane {
+	panes := app.tabAt(state.Tab).panes
 	if len(panes) == 0 {
 		return nil
 	}
-	index := clamp(app.State.Focus, 0, len(panes)-1)
+	index := clamp(state.Focus, 0, len(panes)-1)
 	return panes[index]
+}
+
+func (app *App) active() *pane {
+	state := app.Store.Get()
+	return app.activePane(&state)
 }
 
 func (app *App) forward(data []byte) {
@@ -457,104 +460,108 @@ func (app *App) forwardText(text string) {
 }
 
 func (app *App) togglePrefix() {
-	app.State.Update(func() { app.State.Prefix = !app.State.Prefix })
+	app.Store.Update(func(state *AppState) { state.Prefix = !state.Prefix })
 }
 
 // command runs action when the prefix is active, otherwise forwards key bytes.
 func (app *App) command(action func(), fallback func()) {
-	if app.State.Prefix {
+	if app.Store.Get().Prefix {
 		action()
 		return
 	}
 	fallback()
 }
 
-func (app *App) OnKeyPress(key ranch.Key) {
+// OnKey implements ranch.KeyHandler and forwards plain keys to the focus.
+func (app *App) OnKey(key ranch.Key) bool {
 	if key.Kind == ranch.KeyRelease {
-		return
+		return false
 	}
-	if app.State.Prefix {
-		app.State.Update(func() { app.State.Prefix = false })
+	if key.Mods == ranch.ModCtrl && key.Code == ranch.KeyB {
+		app.togglePrefix()
+		return true
 	}
-	app.forward(encodeKey(key))
-}
-
-// Keybinds implements ranch.KeyBinder.
-func (app *App) Keybinds() []ranch.Keybind {
 	forwardKey := func(code ranch.KeyCode) func() {
 		return func() { app.forwardCode(code) }
 	}
-	return []ranch.Keybind{
-		{Mods: ranch.ModCtrl, Key: ranch.KeyB, Handler: app.togglePrefix},
-		{Key: ranch.KeyA, Handler: func() {
+	if key.Mods == 0 {
+		switch key.Code {
+		case ranch.KeyA:
 			app.command(app.autotile, func() { app.forwardText("a") })
-		}},
-		{Key: ranch.KeyV, Handler: func() {
+			return true
+		case ranch.KeyV:
 			app.command(func() { app.split(true) }, func() { app.forwardText("v") })
-		}},
-		{Key: ranch.KeyH, Handler: func() {
+			return true
+		case ranch.KeyH:
 			app.command(func() { app.split(false) }, func() { app.forwardText("h") })
-		}},
-		{Key: ranch.KeyC, Handler: func() {
+			return true
+		case ranch.KeyC:
 			app.command(app.newTab, func() { app.forwardText("c") })
-		}},
-		{Key: ranch.KeyN, Handler: func() {
+			return true
+		case ranch.KeyN:
 			app.command(func() { app.switchTab(1) }, func() { app.forwardText("n") })
-		}},
-		{Key: ranch.KeyP, Handler: func() {
+			return true
+		case ranch.KeyP:
 			app.command(func() { app.switchTab(-1) }, func() { app.forwardText("p") })
-		}},
-		{Key: ranch.KeyX, Handler: func() {
+			return true
+		case ranch.KeyX:
 			app.command(app.closePane, func() { app.forwardText("x") })
-		}},
-		{Key: ranch.KeyO, Handler: func() {
+			return true
+		case ranch.KeyO:
 			app.command(func() { app.moveFocus(1) }, func() { app.forwardText("o") })
-		}},
-		{Key: ranch.KeyTab, Handler: func() {
+			return true
+		case ranch.KeyTab:
 			app.command(func() { app.moveFocus(1) }, func() { app.forwardText("\t") })
-		}},
-		{Key: ranch.KeyLeft, Handler: func() {
+			return true
+		case ranch.KeyLeft:
 			app.command(func() { app.moveFocus(-1) }, forwardKey(ranch.KeyLeft))
-		}},
-		{Key: ranch.KeyRight, Handler: func() {
+			return true
+		case ranch.KeyRight:
 			app.command(func() { app.moveFocus(1) }, forwardKey(ranch.KeyRight))
-		}},
-		{Key: ranch.KeyUp, Handler: func() {
+			return true
+		case ranch.KeyUp:
 			app.command(func() { app.moveFocus(-1) }, forwardKey(ranch.KeyUp))
-		}},
-		{Key: ranch.KeyDown, Handler: func() {
+			return true
+		case ranch.KeyDown:
 			app.command(func() { app.moveFocus(1) }, forwardKey(ranch.KeyDown))
-		}},
-		{Key: ranch.KeyPgUp, Handler: func() {
+			return true
+		case ranch.KeyPgUp:
 			app.command(func() { app.scrollActive(1) }, forwardKey(ranch.KeyPgUp))
-		}},
-		{Key: ranch.KeyPgDown, Handler: func() {
+			return true
+		case ranch.KeyPgDown:
 			app.command(func() { app.scrollActive(-1) }, forwardKey(ranch.KeyPgDown))
-		}},
-		{Key: ranch.KeyHome, Handler: func() {
+			return true
+		case ranch.KeyHome:
 			app.command(func() { app.scrollActiveTo(true) }, forwardKey(ranch.KeyHome))
-		}},
-		{Key: ranch.KeyEnd, Handler: func() {
+			return true
+		case ranch.KeyEnd:
 			app.command(func() { app.scrollActiveTo(false) }, forwardKey(ranch.KeyEnd))
-		}},
-		{Key: ranch.KeyQ, Handler: func() {
+			return true
+		case ranch.KeyQ:
 			app.command(ranch.Quit, func() { app.forwardText("q") })
-		}},
-		{Key: ranch.KeyCode('Q'), Handler: func() {
+			return true
+		case ranch.KeyCode('Q'):
 			app.command(ranch.Quit, func() { app.forwardText("Q") })
-		}},
-		{Key: ranch.KeyEsc, Handler: func() {
+			return true
+		case ranch.KeyEsc:
 			app.command(func() { app.togglePrefix() }, func() { app.forwardText("\x1b") })
-		}},
+			return true
+		}
 	}
+	if app.Store.Get().Prefix {
+		app.Store.Update(func(state *AppState) { state.Prefix = false })
+	}
+	app.forward(encodeKey(key))
+	return true
 }
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	tabIndex := ranch.UseState(&app.State.Tab)
-	focus := ranch.UseState(&app.State.Focus)
-	prefix := ranch.UseState(&app.State.Prefix)
-	_ = ranch.UseState(&app.State.Draw)
+	app.drainOps()
+	tabIndex := ranch.Use(app.Store, func(state *AppState) int { return state.Tab })
+	focus := ranch.Use(app.Store, func(state *AppState) int { return state.Focus })
+	prefix := ranch.Use(app.Store, func(state *AppState) bool { return state.Prefix })
+	_ = ranch.Use(app.Store, func(state *AppState) int { return state.Draw })
 	window := ranch.TerminalSize()
 	width := max(window.Width, 1)
 	height := max(window.Height, 2)
@@ -588,7 +595,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:       ranch.StyleFlexRow,
 			Background: ranch.ColorHex(barBackground),
-			Padding:    ranch.StylePadding{Left: 1},
+			Padding:    ranch.Padding{Left: 1},
 		},
 		Children: []ranch.Element{
 			ranch.Text{Style: ranch.TextStyle{Color: ranch.ColorBrightCyan, Background: ranch.ColorHex(barBackground), Bold: prefix}, Child: hint},
@@ -609,15 +616,6 @@ const (
 // divider are left off so the divider is the one border between two panes.
 type paneEdges struct {
 	left, right, top, bottom bool
-}
-
-// dividerColor is the accent when the focused pane touches the divider, and
-// the inactive gray otherwise.
-func dividerColor(accent bool) ranch.Color {
-	if accent {
-		return ranch.ColorHex(borderActive)
-	}
-	return ranch.ColorHex(borderInactive)
 }
 
 const (
@@ -650,66 +648,64 @@ func (app *App) layoutTile(node *tile, width, height int, focus *pane, edges pan
 	}
 	if node.vertical {
 		first, second, low, high := splitExtent(width, leafCount(node.first), leafCount(node.second), node.split, minPaneWidth)
-		node.splitFirst, node.splitLow, node.splitHigh = first, low, high
 		e1, t1 := app.layoutTile(node.first, first, height, focus, paneEdges{
 			left: edges.left, top: edges.top, bottom: edges.bottom,
 		})
 		e2, t2 := app.layoutTile(node.second, second, height, focus, paneEdges{
 			right: edges.right, top: edges.top, bottom: edges.bottom,
 		})
-		accent := (t1.inside && t1.edges.right) || (t2.inside && t2.edges.left)
-		divider := dividerView{
-			vertical: true,
-			color:    dividerColor(accent),
-			edges:    ranch.ResizeRight,
-			onResize: func(delta ranch.Size) {
-				app.dragSplit(node, delta.Width)
-			},
-		}
 		var touch focusTouch
 		if t1.inside {
 			touch = focusTouch{inside: true, edges: paneEdges{left: t1.edges.left, top: t1.edges.top, bottom: t1.edges.bottom}}
 		} else if t2.inside {
 			touch = focusTouch{inside: true, edges: paneEdges{right: t2.edges.right, top: t2.edges.top, bottom: t2.edges.bottom}}
 		}
-		return ranch.Box{Style: ranch.BoxStyle{Flex: ranch.StyleFlexRow}, Children: []ranch.Element{e1, divider, e2}}, touch
+		return ranch.Split{
+			Axis:   ranch.SplitHorizontal,
+			Size:   first,
+			Min:    low,
+			Max:    high,
+			First:  e1,
+			Second: e2,
+			OnResize: func(size int) {
+				app.setSplit(node, size)
+			},
+		}, touch
 	}
 	first, second, low, high := splitExtent(height, leafCount(node.first), leafCount(node.second), node.split, minPaneHeight)
-	node.splitFirst, node.splitLow, node.splitHigh = first, low, high
 	e1, t1 := app.layoutTile(node.first, width, first, focus, paneEdges{
 		left: edges.left, right: edges.right, top: edges.top,
 	})
 	e2, t2 := app.layoutTile(node.second, width, second, focus, paneEdges{
 		left: edges.left, right: edges.right, bottom: edges.bottom,
 	})
-	accent := (t1.inside && t1.edges.bottom) || (t2.inside && t2.edges.top)
-	divider := dividerView{
-		vertical: false,
-		color:    dividerColor(accent),
-		edges:    ranch.ResizeBottom,
-		onResize: func(delta ranch.Size) {
-			app.dragSplit(node, delta.Height)
-		},
-	}
 	var touch focusTouch
 	if t1.inside {
 		touch = focusTouch{inside: true, edges: paneEdges{left: t1.edges.left, right: t1.edges.right, top: t1.edges.top}}
 	} else if t2.inside {
 		touch = focusTouch{inside: true, edges: paneEdges{left: t2.edges.left, right: t2.edges.right, bottom: t2.edges.bottom}}
 	}
-	return ranch.Box{Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol}, Children: []ranch.Element{e1, divider, e2}}, touch
+	return ranch.Split{
+		Axis:   ranch.SplitVertical,
+		Size:   first,
+		Min:    low,
+		Max:    high,
+		First:  e1,
+		Second: e2,
+		OnResize: func(size int) {
+			app.setSplit(node, size)
+		},
+	}, touch
 }
 
-// dragSplit moves a split by delta cells from its last laid-out first extent.
-func (app *App) dragSplit(node *tile, delta int) {
-	if node == nil || delta == 0 {
+// setSplit stores the first pane size reported by the Split drag.
+func (app *App) setSplit(node *tile, size int) {
+	if node == nil {
 		return
 	}
-	app.State.Update(func() {
-		target := clamp(node.splitFirst+delta, node.splitLow, node.splitHigh)
-		node.split = target
-		node.splitFirst = target
-		app.State.Draw++
+	app.Store.Update(func(state *AppState) {
+		node.split = size
+		state.Draw++
 	})
 }
 
@@ -819,15 +815,15 @@ func (app *App) paneBox(p *pane, width, height int, focused bool, edges paneEdge
 			Color:  accent,
 		},
 		OnClick: func() {
-			app.State.Update(func() {
-				if i := app.currentTab().indexOf(p); i >= 0 {
-					app.State.Focus = i
+			app.Store.Update(func(state *AppState) {
+				if i := app.tabAt(state.Tab).indexOf(p); i >= 0 {
+					state.Focus = i
 				}
 			})
 		},
 		Children: []ranch.Element{
 			ranch.Text{Style: titleStyle, Child: title},
-			p.view,
+			ranch.Mount(p),
 		},
 	}
 }
@@ -837,12 +833,9 @@ func main() {
 	flag.Parse()
 
 	render, err := ranch.New(ranch.Options{
-		ScreenMode: ranch.AltRenderer,
-		MaxFPS:     60,
-		CtrlCExit:  false,
-		Mouse:      true,
-		Hover:      true,
-		WheelLines: 0,
+		ScreenMode:       ranch.AltRenderer,
+		MaxFPS:           60,
+		DisableCtrlCExit: true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sheeplexer:", err)
@@ -850,7 +843,7 @@ func main() {
 	}
 	defer render.Close()
 
-	app := NewApp(render, *shell)
+	app := NewApp(*shell)
 	if err := render.Render(app); err != nil {
 		fmt.Fprintln(os.Stderr, "sheeplexer:", err)
 		os.Exit(1)

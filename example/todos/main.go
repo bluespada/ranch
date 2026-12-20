@@ -1,10 +1,8 @@
-// Command todos is a small task-list example. It draws a task list: a background
-// ticker updates a session clock, i enters insert mode for the input, tab or esc
-// leaves it, keys move and toggle tasks, and with --mouse a click toggles a row
-// while a drag copies the selection through OnSelect.
+// Command todos is a task-list example with a session clock and editable input.
+// i inserts, tab or esc leaves the input, and j/k move. With --mouse, clicks
+// toggle rows and drags copy the selection.
 //
-// The default is inline drawing, which keeps the shell history above the frame.
-// Run it with --alt to draw on the alternate screen buffer instead.
+// It draws inline by default. Pass --alt for the alternate screen.
 package main
 
 import (
@@ -12,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"strings"
 	"time"
@@ -26,23 +23,22 @@ type Task struct {
 	Done  bool
 }
 
-// AppState is the application state. Embedding ranch.State turns it into an
-// actor: mutations are queued and applied on the render goroutine before each
-// frame.
-type AppState struct {
-	ranch.State
+// State is the application state. Update mutates it under the store lock and
+// wakes the frame loop.
+type State struct {
 	Tasks   []Task
 	Cursor  int
 	Seconds int
 	Draft   string
 	Editing bool
-	Scroll  int
 }
 
 // App is the application component.
 type App struct {
-	ranch.StateSet
-	State AppState
+	Store *ranch.Store[State]
+	// Scroll is the task list's scroll offset. ScrollView reads and clamps it,
+	// and the list keys write it to keep the cursor visible.
+	Scroll *ranch.Store[int]
 	// Mouse reports whether the example asked for pointer events, which changes
 	// the hint and enables clicks and selection.
 	Mouse bool
@@ -51,28 +47,24 @@ type App struct {
 	Out  io.Writer
 	done chan struct{}
 	// visible is the number of task rows that fit on screen, refreshed during
-	// Render so a key or wheel handler can clamp the scroll offset.
+	// Render so a key handler can clamp the scroll offset.
 	visible int
-	// scrollMotion is the animated scroll offset, written by UseMotion during
-	// Render.
-	scrollMotion float64
 }
 
 // NewApp returns the application with its initial task list.
 func NewApp() *App {
-	app := &App{
-		State: AppState{
+	return &App{
+		Store: ranch.NewStore(State{
 			Tasks: []Task{
 				{Label: "read the README"},
 				{Label: "run the demo"},
 				{Label: "build something small"},
 				{Label: "ship it"},
 			},
-		},
-		done: make(chan struct{}),
+		}),
+		Scroll: ranch.NewStore(0),
+		done:   make(chan struct{}),
 	}
-	app.Use(&app.State)
-	return app
 }
 
 // OnMount starts the clock that feeds the header once per second.
@@ -83,8 +75,8 @@ func (app *App) OnMount() {
 		for {
 			select {
 			case <-ticker.C:
-				app.State.Update(func() {
-					app.State.Seconds++
+				app.Store.Update(func(s *State) {
+					s.Seconds++
 				})
 			case <-app.done:
 				return
@@ -98,123 +90,111 @@ func (app *App) OnUnmount() {
 	close(app.done)
 }
 
+// syncScroll clamps the scroll offset and moves it so the cursor stays visible.
+func (app *App) syncScroll(s *State) {
+	visible := max(app.visible, 1)
+	offset := app.Scroll.Get()
+	if s.Cursor < offset {
+		offset = s.Cursor
+	}
+	if s.Cursor >= offset+visible {
+		offset = s.Cursor - visible + 1
+	}
+	offset = min(max(offset, 0), max(len(s.Tasks)-visible, 0))
+	if offset != app.Scroll.Get() {
+		app.Scroll.Set(offset)
+	}
+}
+
 // move moves the cursor, wrapping at both ends, and keeps it inside the scroll
 // window.
 func (app *App) move(delta int) {
-	app.State.Update(func() {
-		count := len(app.State.Tasks)
+	app.Store.Update(func(s *State) {
+		count := len(s.Tasks)
 		if count == 0 {
 			return
 		}
-		app.State.Cursor = (app.State.Cursor + delta + count) % count
-		app.syncScroll(&app.State)
-	})
-}
-
-// syncScroll clamps the scroll offset and moves it so the cursor stays visible.
-func (app *App) syncScroll(state *AppState) {
-	visible := max(app.visible, 1)
-	if state.Cursor < state.Scroll {
-		state.Scroll = state.Cursor
-	}
-	if state.Cursor >= state.Scroll+visible {
-		state.Scroll = state.Cursor - visible + 1
-	}
-	state.Scroll = min(max(state.Scroll, 0), max(len(state.Tasks)-visible, 0))
-}
-
-// scrollBy moves the scroll window by delta rows, positive down. It also keeps
-// the cursor inside the window.
-func (app *App) scrollBy(delta int) {
-	app.State.Update(func() {
-		visible := max(app.visible, 1)
-		state := &app.State
-		state.Scroll = min(max(state.Scroll+delta, 0), max(len(state.Tasks)-visible, 0))
-		if state.Cursor < state.Scroll {
-			state.Cursor = state.Scroll
-		}
-		if state.Cursor >= state.Scroll+visible {
-			state.Cursor = state.Scroll + visible - 1
-		}
+		s.Cursor = (s.Cursor + delta + count) % count
+		app.syncScroll(s)
 	})
 }
 
 // toggle flips one task.
 func (app *App) toggle(index int) {
-	app.State.Update(func() {
-		if index < 0 || index >= len(app.State.Tasks) {
+	app.Store.Update(func(s *State) {
+		if index < 0 || index >= len(s.Tasks) {
 			return
 		}
-		app.State.Tasks[index].Done = !app.State.Tasks[index].Done
+		s.Tasks[index].Done = !s.Tasks[index].Done
 	})
 }
 
 // toggleCurrent flips the task under the cursor.
 func (app *App) toggleCurrent() {
-	app.State.Update(func() {
-		if len(app.State.Tasks) == 0 {
+	app.Store.Update(func(s *State) {
+		if len(s.Tasks) == 0 {
 			return
 		}
-		app.State.Tasks[app.State.Cursor].Done = !app.State.Tasks[app.State.Cursor].Done
+		s.Tasks[s.Cursor].Done = !s.Tasks[s.Cursor].Done
 	})
 }
 
 // deleteCurrent removes the task under the cursor. It does nothing while the
 // input is focused.
 func (app *App) deleteCurrent() {
-	app.State.Update(func() {
-		if app.State.Editing || len(app.State.Tasks) == 0 {
+	app.Store.Update(func(s *State) {
+		if s.Editing || len(s.Tasks) == 0 {
 			return
 		}
-		index := min(max(app.State.Cursor, 0), len(app.State.Tasks)-1)
-		app.State.Tasks = append(app.State.Tasks[:index], app.State.Tasks[index+1:]...)
-		if app.State.Cursor >= len(app.State.Tasks) && app.State.Cursor > 0 {
-			app.State.Cursor--
+		index := min(max(s.Cursor, 0), len(s.Tasks)-1)
+		s.Tasks = append(s.Tasks[:index], s.Tasks[index+1:]...)
+		if s.Cursor >= len(s.Tasks) && s.Cursor > 0 {
+			s.Cursor--
 		}
-		app.syncScroll(&app.State)
+		app.syncScroll(s)
 	})
 }
 
 // enter adds the draft while the input is focused, and toggles the selected task
 // otherwise.
 func (app *App) enter() {
-	app.State.Update(func() {
-		if !app.State.Editing {
-			if len(app.State.Tasks) == 0 {
+	app.Store.Update(func(s *State) {
+		if !s.Editing {
+			if len(s.Tasks) == 0 {
 				return
 			}
-			app.State.Tasks[app.State.Cursor].Done = !app.State.Tasks[app.State.Cursor].Done
+			s.Tasks[s.Cursor].Done = !s.Tasks[s.Cursor].Done
 			return
 		}
-		label := strings.TrimSpace(app.State.Draft)
+		label := strings.TrimSpace(s.Draft)
 		if label == "" {
 			return
 		}
-		app.State.Tasks = append(app.State.Tasks, Task{Label: label})
-		app.State.Cursor = len(app.State.Tasks) - 1
-		app.State.Draft = ""
-		app.syncScroll(&app.State)
+		s.Tasks = append(s.Tasks, Task{Label: label})
+		s.Cursor = len(s.Tasks) - 1
+		s.Draft = ""
+		app.syncScroll(s)
 	})
 }
 
 // startEditing gives the input focus, like entering insert mode.
 func (app *App) startEditing() {
-	app.State.Update(func() {
-		app.State.Editing = true
+	app.Store.Update(func(s *State) {
+		s.Editing = true
 	})
 }
 
 // leaveEditing returns focus to the task list.
 func (app *App) leaveEditing() {
-	app.State.Update(func() {
-		app.State.Editing = false
+	app.Store.Update(func(s *State) {
+		s.Editing = false
 	})
 }
 
 // draftChanged stores the controlled input value.
 func (app *App) draftChanged(value string) {
-	app.State.Update(func() {
-		app.State.Draft = value
+	app.Store.Update(func(s *State) {
+		s.Draft = value
 	})
 }
 
@@ -236,53 +216,56 @@ func (app *App) copySelection(text string) {
 	fmt.Fprintf(out, "\x1b]52;c;%s\a", base64.StdEncoding.EncodeToString([]byte(text)))
 }
 
-// Keybinds implements ranch.KeyBinder. List navigation is ignored while the
-// input owns focus, so key presses only edit the draft.
-func (app *App) Keybinds() []ranch.Keybind {
-	if app.State.Editing {
-		return nil
+// OnKey implements ranch.KeyHandler.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}, Handler: func() { app.move(-1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.move(1) }},
-		{Key: ranch.KeySpace, Handler: app.toggleCurrent},
-		{Key: ranch.KeyEnter, Handler: app.enter},
-		{Key: ranch.KeyI, Handler: app.startEditing},
-		{Key: ranch.KeyTab, Handler: app.leaveEditing},
-		{Key: ranch.KeyEsc, Handler: app.leaveEditing},
-		{Keys: []ranch.KeyCode{ranch.KeyD, ranch.KeyDelete}, Handler: app.deleteCurrent},
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q'}, Handler: ranch.Quit},
-	}
-}
-
-// OnKeyPress handles enter, tab, and esc while the input owns focus. Other
-// keys the input does not consume, such as up and down, do nothing.
-func (app *App) OnKeyPress(key ranch.Key) {
-	if !app.State.Editing {
-		return
+	if app.Store.Get().Editing {
+		switch key.Code {
+		case ranch.KeyEnter:
+			app.enter()
+		case ranch.KeyTab, ranch.KeyEsc:
+			app.leaveEditing()
+		default:
+			return false
+		}
+		return true
 	}
 	switch key.Code {
+	case ranch.KeyUp, ranch.KeyK:
+		app.move(-1)
+	case ranch.KeyDown, ranch.KeyJ:
+		app.move(1)
+	case ranch.KeySpace:
+		app.toggleCurrent()
 	case ranch.KeyEnter:
 		app.enter()
+	case ranch.KeyI:
+		app.startEditing()
 	case ranch.KeyTab, ranch.KeyEsc:
 		app.leaveEditing()
+	case ranch.KeyD, ranch.KeyDelete:
+		app.deleteCurrent()
+	case ranch.KeyQ, 'Q':
+		ranch.Quit()
+	default:
+		return false
 	}
+	return true
 }
 
 // Render implements ranch.Component. It shows the list, a session clock, and a
 // hint that gets shorter when the window is narrow.
 func (app *App) Render() ranch.Element {
-	tasks := ranch.UseState(&app.State.Tasks)
-	cursor := ranch.UseState(&app.State.Cursor)
-	seconds := ranch.UseState(&app.State.Seconds)
-	draft := ranch.UseState(&app.State.Draft)
-	editing := ranch.UseState(&app.State.Editing)
-	scroll := ranch.UseState(&app.State.Scroll)
+	tasks := ranch.Use(app.Store, func(s *State) []Task { return s.Tasks })
+	cursor := ranch.Use(app.Store, func(s *State) int { return s.Cursor })
+	seconds := ranch.Use(app.Store, func(s *State) int { return s.Seconds })
+	draft := ranch.Use(app.Store, func(s *State) string { return s.Draft })
+	editing := ranch.Use(app.Store, func(s *State) bool { return s.Editing })
 	window := ranch.TerminalSize()
 
-	// The frame has 4 rows of chrome (border and padding), header, a bordered
-	// input (3 rows), one gap between each pair of children, and the hint when
-	// it is shown.
+	// Chrome and gaps consume rows before the task list.
 	hintShown := window.Height >= 13
 	chrome := 10
 	if hintShown {
@@ -291,11 +274,6 @@ func (app *App) Render() ranch.Element {
 	visible := max(window.Height-chrome, 1)
 	app.visible = visible
 	viewHeight := min(max(len(tasks), 1), visible)
-	animated := ranch.UseMotion(&app.scrollMotion, float64(scroll), ranch.Transition{
-		Type:     ranch.TransitionTween,
-		Duration: 100 * time.Millisecond,
-		Ease:     ranch.EaseOut,
-	})
 
 	header := []ranch.Element{
 		ranch.Text{
@@ -344,7 +322,7 @@ func (app *App) Render() ranch.Element {
 			Style: ranch.BoxStyle{
 				Border:  ranch.BorderOutline{Variant: ranch.BorderVariantRounded},
 				Color:   ranch.ColorBrightBlack,
-				Padding: ranch.StylePadding{Left: 1, Right: 1},
+				Padding: ranch.Padding{Left: 1, Right: 1},
 			},
 			Children: []ranch.Element{
 				ranch.Input{
@@ -366,8 +344,7 @@ func (app *App) Render() ranch.Element {
 				Height:     viewHeight,
 				ShrinkWrap: true,
 			},
-			Offset:   int(math.Round(animated)),
-			OnScroll: app.scrollBy,
+			Offset: app.Scroll,
 			Child: ranch.Box{
 				Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
 				Children: rows,
@@ -392,7 +369,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Padding: ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:  ranch.BorderOutline{},
 			Color:   ranch.ColorBrightBlack,
 		},
@@ -411,11 +388,10 @@ func main() {
 	}
 	out := io.Writer(os.Stdout)
 	render, err := ranch.New(ranch.Options{
-		ScreenMode: mode,
-		MaxFPS:     60,
-		CtrlCExit:  true,
-		Mouse:      *mouse,
-		Out:        out,
+		ScreenMode:   mode,
+		MaxFPS:       60,
+		DisableMouse: !*mouse,
+		Out:          out,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "todos:", err)

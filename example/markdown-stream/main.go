@@ -1,28 +1,18 @@
-// Command markdown-stream simulates a streaming Markdown response. A timer
-// advances a target position in the source, and the rendered text eases toward
-// it. A worker goroutine parses the streaming source into blocks and lays them
-// out off the render path, and a custom element paints the prepared lines. The
-// parser handles headings, bold and italic text, inline code, links, lists,
-// quotes, rules, fenced code, and pipe tables.
+// Command markdown-stream streams Markdown into a prepared view. A timer advances
+// the source, a worker parses and lays it out, and a custom element paints it.
 //
-// By default the frame draws inline and grows with the transcript, so the
-// terminal owns scrollback and no scrollbar is shown. Run with -alt to draw on
-// the alternate screen with a scrolling viewport whose scrollbar auto-hides
-// after the scroll stops.
+// It draws inline by default. With -alt it uses a scrolling viewport.
 //
-// Drag on the transcript to select text and copy it to the clipboard. Touch
-// wl-copy, xclip, or xsel copies on Linux, pbcopy copies on macOS, and copying
-// does nothing on Windows. Press s to multiply the stream speed by 10 on every
-// press with no upper bound, r to restart, j/k or the arrow keys to scroll in
-// -alt, PgUp/PgDn to page, and q, Q, or Esc to quit.
+// Drag to copy text. Press s to speed up, r to restart, j/k to scroll in -alt,
+// and q, Q, or Esc to quit.
 package main
 
 import (
 	"flag"
 	"fmt"
-	"math"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluespada/ranch"
@@ -31,22 +21,14 @@ import (
 const (
 	streamTick  = 25 * time.Millisecond
 	streamChunk = 3
-	// barHideTicks is how long the auto-hide scrollbar stays visible without a
-	// scroll. The stream ticker runs every streamTick, so 32 ticks is 800ms.
-	barHideTicks = 32
 )
 
-// AppState is the component state. Progress is the number of source runes
-// streamed so far, and Follow keeps the view on the tail until the user scrolls
-// away. BarTicks counts down to hiding the scrollbar in -alt mode.
+// AppState holds the stream progress and whether the view follows the tail.
 type AppState struct {
-	ranch.State
 	Progress int
 	Done     bool
-	Offset   int
 	Follow   bool
 	Notice   string
-	BarTicks int
 	// SpeedLevel is the base-10 exponent of the stream speed: 0 is 1x, 1 is
 	// 10x, 2 is 100x, with no upper bound.
 	SpeedLevel int
@@ -64,18 +46,18 @@ type parseKey struct {
 
 // App is the application component.
 type App struct {
-	ranch.StateSet
-	State        AppState
-	alt          bool
-	done         chan struct{}
-	reveal       float64
-	scrollMotion float64
-	maxOffset    int
-	pageRows     int
+	Store     *ranch.Store[AppState]
+	Scroll    *ranch.Store[int]
+	alt       bool
+	done      chan struct{}
+	maxOffset int
+	pageRows  int
+	// followTarget is the offset Render steers to while following the tail.
+	followTarget atomic.Int64
+	programmatic atomic.Bool
+	cancelScroll func()
 
-	// parseMu guards the background Markdown parser handoff. Render publishes
-	// the snapshot the frame paints and requests the newest key without blocking;
-	// the worker parses and lays out off the render goroutine.
+	// parseMu guards the handoff between Render and the parse worker.
 	parseMu        sync.Mutex
 	parseDone      parseKey
 	parseRequested parseKey
@@ -83,18 +65,31 @@ type App struct {
 	parseWake      chan struct{}
 }
 
-// NewApp returns the application. alt selects the scrolling alternate-screen
-// layout; the default inline layout shows the whole transcript.
+// NewApp returns the application. alt selects the scrolling layout.
 func NewApp(alt bool) *App {
 	app := &App{
+		Store:          ranch.NewStore(AppState{Follow: true}),
+		Scroll:         ranch.NewStore(0),
 		alt:            alt,
-		State:          AppState{Follow: true, BarTicks: barHideTicks},
 		parseDone:      parseKey{shown: -1, width: -1},
 		parseRequested: parseKey{shown: -1, width: -1},
 		parseContent:   &markdownContent{layouts: make(map[int][]mdLine)},
 		parseWake:      make(chan struct{}, 1),
 	}
-	app.Use(&app.State)
+	app.followTarget.Store(-1)
+	app.cancelScroll = app.Scroll.Subscribe(func() {
+		if app.programmatic.Load() {
+			return
+		}
+		offset := int64(app.Scroll.Get())
+		if target := app.followTarget.Load(); target >= 0 && offset == target {
+			return
+		}
+		if app.Store.Get().Follow {
+			app.Store.Update(func(state *AppState) { state.Follow = false })
+		}
+		app.followTarget.Store(-1)
+	})
 	return app
 }
 
@@ -108,21 +103,11 @@ func (app *App) OnMount() {
 		for {
 			select {
 			case <-ticker.C:
-				app.State.Update(func() {
-					advanced := false
-					if remaining := len(sampleRunes) - app.State.Progress; remaining > 0 {
-						step := streamStep(app.State.SpeedLevel, remaining)
-						app.State.Progress = min(app.State.Progress+step, len(sampleRunes))
-						app.State.Done = app.State.Progress >= len(sampleRunes)
-						advanced = true
-					}
-					if !app.alt {
-						return
-					}
-					if advanced && app.State.Follow {
-						app.State.BarTicks = barHideTicks
-					} else if app.State.BarTicks > 0 {
-						app.State.BarTicks--
+				app.Store.Update(func(state *AppState) {
+					if remaining := len(sampleRunes) - state.Progress; remaining > 0 {
+						step := streamStep(state.SpeedLevel, remaining)
+						state.Progress = min(state.Progress+step, len(sampleRunes))
+						state.Done = state.Progress >= len(sampleRunes)
 					}
 				})
 			case <-app.done:
@@ -132,9 +117,7 @@ func (app *App) OnMount() {
 	}()
 }
 
-// contentFor returns the latest prepared Markdown snapshot for the frame and
-// requests the key it should show. It never blocks on parsing; Render can use
-// the previous snapshot until the worker publishes the new one.
+// contentFor returns the latest prepared snapshot without blocking on parsing.
 func (app *App) contentFor(key parseKey) *markdownContent {
 	app.parseMu.Lock()
 	if app.parseDone != key && app.parseRequested != key {
@@ -149,8 +132,7 @@ func (app *App) contentFor(key parseKey) *markdownContent {
 	return content
 }
 
-// parseLoop parses the revealed source and precomputes the layouts Render and
-// Paint use, then queues a state update so the frame loop paints the snapshot.
+// parseLoop prepares layouts and queues a state update for the frame loop.
 func (app *App) parseLoop() {
 	for {
 		select {
@@ -179,8 +161,8 @@ func (app *App) parseLoop() {
 			app.parseContent = content
 			next := app.parseRequested
 			app.parseMu.Unlock()
-			app.State.Update(func() {
-				app.State.ParseVersion++
+			app.Store.Update(func(state *AppState) {
+				state.ParseVersion++
 			})
 			if next == target {
 				break
@@ -189,8 +171,7 @@ func (app *App) parseLoop() {
 	}
 }
 
-// candidateWidths lists the transcript widths Render and layout may ask for at
-// the given terminal width, so the common paints hit a prepared layout.
+// candidateWidths lists the widths that hit a prepared layout.
 func candidateWidths(windowWidth int) []int {
 	inner := max(windowWidth-4, 1)
 	altInner := max(windowWidth-4, 16)
@@ -214,8 +195,11 @@ func candidateWidths(windowWidth int) []int {
 	return widths
 }
 
-// OnUnmount stops the timer goroutine.
+// OnUnmount stops the timer goroutine and releases the scroll listener.
 func (app *App) OnUnmount() {
+	if app.cancelScroll != nil {
+		app.cancelScroll()
+	}
 	if app.done != nil {
 		close(app.done)
 	}
@@ -223,14 +207,12 @@ func (app *App) OnUnmount() {
 
 // boostSpeed multiplies the stream speed by 10 with no upper bound.
 func (app *App) boostSpeed() {
-	app.State.Update(func() {
-		app.State.SpeedLevel++
+	app.Store.Update(func(state *AppState) {
+		state.SpeedLevel++
 	})
 }
 
-// streamStep reports how many runes one tick advances at speedLevel, capped at
-// the remaining source so a large exponent never overflows the step or runs
-// past the end.
+// streamStep reports how many runes one tick advances, capped at remaining.
 func streamStep(speedLevel, remaining int) int {
 	if remaining <= 0 {
 		return 0
@@ -265,117 +247,104 @@ func speedLabel(speedLevel int) string {
 
 // restart clears the stream and starts it over.
 func (app *App) restart() {
-	app.State.Update(func() {
-		app.State.Progress = 0
-		app.State.Done = false
-		app.State.Offset = 0
-		app.State.Follow = true
-		app.State.Notice = ""
-		app.State.BarTicks = barHideTicks
-		app.State.SpeedLevel = 0
+	app.Store.Update(func(state *AppState) {
+		state.Progress = 0
+		state.Done = false
+		state.Follow = true
+		state.Notice = ""
+		state.SpeedLevel = 0
 	})
+	app.programmatic.Store(true)
+	app.Scroll.Set(0)
+	app.programmatic.Store(false)
+	app.followTarget.Store(-1)
 }
 
-// scroll moves the view by delta rows and stops following once the user scrolls
-// away from the tail. Scrolling also shows the auto-hide scrollbar.
+// scroll moves the view by delta rows and stops following the tail.
 func (app *App) scroll(delta int) {
-	app.State.Update(func() {
-		offset := app.State.Offset
-		if app.State.Follow {
-			offset = app.maxOffset
-		}
-		app.State.Offset = min(max(offset+delta, 0), app.maxOffset)
-		app.State.Follow = app.State.Offset >= app.maxOffset
-		app.State.BarTicks = barHideTicks
+	offset := app.Scroll.Get()
+	if app.Store.Get().Follow {
+		offset = app.maxOffset
+	}
+	offset = min(max(offset+delta, 0), app.maxOffset)
+	app.Store.Update(func(state *AppState) {
+		state.Follow = offset >= app.maxOffset
 	})
+	app.programmatic.Store(true)
+	app.Scroll.Set(offset)
+	app.programmatic.Store(false)
+	app.followTarget.Store(-1)
 }
 
-// jump sets the offset from a fraction along the scrollbar.
-func (app *App) jump(fraction float64) {
-	app.State.Update(func() {
-		offset := int(math.Round(fraction * float64(app.maxOffset)))
-		app.State.Offset = min(max(offset, 0), app.maxOffset)
-		app.State.Follow = app.State.Offset >= app.maxOffset
-		app.State.BarTicks = barHideTicks
-	})
-}
-
-// copySelection sends the drag selection to the system clipboard on a worker
-// goroutine, so a slow clipboard command cannot block the frame loop.
+// copySelection sends the drag selection to the clipboard off the render path.
 func (app *App) copySelection(text string) {
 	if text == "" {
 		return
 	}
 	go func() {
 		err := copyToClipboard(text)
-		app.State.Update(func() {
+		app.Store.Update(func(state *AppState) {
 			if err != nil {
-				app.State.Notice = "copy failed"
+				state.Notice = "copy failed"
 				return
 			}
-			app.State.Notice = fmt.Sprintf("copied %d chars", len([]rune(text)))
+			state.Notice = fmt.Sprintf("copied %d chars", len([]rune(text)))
 		})
 	}()
 }
 
-// Keybinds implements ranch.KeyBinder.
-func (app *App) Keybinds() []ranch.Keybind {
-	binds := []ranch.Keybind{
-		{Key: ranch.KeyS, Handler: app.boostSpeed},
-		{Key: ranch.KeyR, Handler: app.restart},
+// OnKey implements ranch.KeyHandler.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
-	if app.alt {
-		binds = append(binds,
-			ranch.Keybind{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.scroll(1) }},
-			ranch.Keybind{Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}, Handler: func() { app.scroll(-1) }},
-			ranch.Keybind{Key: ranch.KeyPgDown, Handler: func() { app.scroll(app.pageRows) }},
-			ranch.Keybind{Key: ranch.KeyPgUp, Handler: func() { app.scroll(-app.pageRows) }},
-		)
-	}
-	return append(binds, ranch.Keybind{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit})
-}
-
-// easeTransition returns the tween used for streaming and scrolling, or an
-// instant jump when the stream is at the start after a restart. Each speed
-// level shortens the tween tenfold so the reveal keeps up with the faster
-// target, down to a one millisecond floor.
-func easeTransition(progress, speedLevel int) ranch.Transition {
-	if progress == 0 {
-		return ranch.Transition{Type: ranch.TransitionInstant}
-	}
-	duration := 120 * time.Millisecond
-	for range max(speedLevel, 0) {
-		if duration <= time.Millisecond {
-			break
+	switch key.Code {
+	case ranch.KeyS:
+		app.boostSpeed()
+	case ranch.KeyR:
+		app.restart()
+	case ranch.KeyDown, ranch.KeyJ:
+		if !app.alt {
+			return false
 		}
-		duration /= 10
+		app.scroll(1)
+	case ranch.KeyUp, ranch.KeyK:
+		if !app.alt {
+			return false
+		}
+		app.scroll(-1)
+	case ranch.KeyPgDown:
+		if !app.alt {
+			return false
+		}
+		app.scroll(app.pageRows)
+	case ranch.KeyPgUp:
+		if !app.alt {
+			return false
+		}
+		app.scroll(-app.pageRows)
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+	default:
+		return false
 	}
-	if duration < time.Millisecond {
-		duration = time.Millisecond
-	}
-	return ranch.Transition{
-		Type:     ranch.TransitionTween,
-		Duration: duration,
-		Ease:     ranch.EaseOut,
-	}
+	return true
 }
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	progress := ranch.UseState(&app.State.Progress)
-	done := ranch.UseState(&app.State.Done)
-	notice := ranch.UseState(&app.State.Notice)
-	speedLevel := ranch.UseState(&app.State.SpeedLevel)
-	_ = ranch.UseState(&app.State.ParseVersion)
+	progress := ranch.Use(app.Store, func(state *AppState) int { return state.Progress })
+	done := ranch.Use(app.Store, func(state *AppState) bool { return state.Done })
+	notice := ranch.Use(app.Store, func(state *AppState) string { return state.Notice })
+	speedLevel := ranch.Use(app.Store, func(state *AppState) int { return state.SpeedLevel })
+	_ = ranch.Use(app.Store, func(state *AppState) int { return state.ParseVersion })
 	if speedLevel < 0 {
 		speedLevel = 0
 	}
 	speed := speedLabel(speedLevel)
 	window := ranch.TerminalSize()
 
-	transition := easeTransition(progress, speedLevel)
-	reveal := ranch.UseMotion(&app.reveal, float64(progress), transition)
-	shown := min(max(int(math.Round(reveal)), 0), len(sampleRunes))
+	shown := min(max(progress, 0), len(sampleRunes))
 	content := app.contentFor(parseKey{shown: shown, width: window.Width})
 	md := markdownView{content: content}
 
@@ -410,7 +379,7 @@ func (app *App) Render() ranch.Element {
 			Style: ranch.BoxStyle{
 				Flex:    ranch.StyleFlexCol,
 				Gap:     1,
-				Padding: ranch.StylePadding{Top: 1, Bottom: 1, Left: 2, Right: 2},
+				Padding: ranch.Padding{Top: 1, Bottom: 1, Left: 2, Right: 2},
 			},
 			Children: []ranch.Element{
 				header,
@@ -423,9 +392,8 @@ func (app *App) Render() ranch.Element {
 		}
 	}
 
-	storedOffset := ranch.UseState(&app.State.Offset)
-	follow := ranch.UseState(&app.State.Follow)
-	barTicks := ranch.UseState(&app.State.BarTicks)
+	storedOffset := ranch.Use(app.Scroll, func(offset *int) int { return *offset })
+	follow := ranch.Use(app.Store, func(state *AppState) bool { return state.Follow })
 
 	visibleRows := max(min(window.Height-6, 14), 5)
 	app.pageRows = visibleRows
@@ -436,19 +404,22 @@ func (app *App) Render() ranch.Element {
 	}
 	maxOffset := max(contentHeight-visibleRows, 0)
 	app.maxOffset = maxOffset
-	targetOffset := storedOffset
 	if follow {
-		targetOffset = maxOffset
+		app.followTarget.Store(int64(maxOffset))
+		if storedOffset != maxOffset {
+			app.programmatic.Store(true)
+			app.Scroll.Set(maxOffset)
+			app.programmatic.Store(false)
+		}
+	} else {
+		app.followTarget.Store(-1)
 	}
-	targetOffset = min(max(targetOffset, 0), maxOffset)
-	scroll := ranch.UseMotion(&app.scrollMotion, float64(targetOffset), easeTransition(progress, 0))
-	paintOffset := min(max(int(math.Round(scroll)), 0), maxOffset)
 
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Bottom: 1, Left: 2, Right: 2},
+			Padding: ranch.Padding{Top: 1, Bottom: 1, Left: 2, Right: 2},
 		},
 		Children: []ranch.Element{
 			header,
@@ -458,12 +429,10 @@ func (app *App) Render() ranch.Element {
 					ScrollBar:           ranch.ScrollBarThin,
 					ScrollBarColor:      ranch.ColorHex("#7AA2F7"),
 					ScrollBarTrackColor: ranch.ColorHex("#3B4261"),
+					HideAfter:           800 * time.Millisecond,
 				},
-				Offset:        paintOffset,
-				OnScroll:      app.scroll,
-				OnScrollTo:    app.jump,
-				HideScrollBar: barTicks == 0,
-				Child:         transcript,
+				Offset: app.Scroll,
+				Child:  transcript,
 			},
 			ranch.Text{
 				Style: ranch.TextStyle{Dim: true},
@@ -481,10 +450,9 @@ func main() {
 		mode = ranch.AltRenderer
 	}
 	render, err := ranch.New(ranch.Options{
-		ScreenMode: mode,
-		MaxFPS:     30,
-		CtrlCExit:  true,
-		Mouse:      *alt,
+		ScreenMode:   mode,
+		MaxFPS:       30,
+		DisableMouse: !*alt,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "markdown-stream:", err)

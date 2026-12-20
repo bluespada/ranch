@@ -29,7 +29,6 @@ var insertGlyphs = []rune{'😀', '🦙', '日', '─', '◆', '🚀', '⭐', '�
 
 // AppState is the state of the graph-text demo.
 type AppState struct {
-	ranch.State
 	Line   []rune
 	Cursor int
 	Next   int
@@ -37,48 +36,43 @@ type AppState struct {
 
 // App is the graph-text component.
 type App struct {
-	ranch.StateSet
-	State AppState
+	Store *ranch.Store[AppState]
 }
 
 // NewApp returns the demo with its initial line.
 func NewApp() *App {
-	app := &App{
-		State: AppState{
+	return &App{
+		Store: ranch.NewStore(AppState{
 			Line: append([]rune(nil), initialLine...),
-		},
+		}),
 	}
-	app.Use(&app.State)
-	return app
 }
 
 // moveCursor moves the insertion point by delta runes.
 func (app *App) moveCursor(delta int) {
-	app.State.Update(func() {
-		state := &app.State
+	app.Store.Update(func(state *AppState) {
 		state.Cursor = min(max(state.Cursor+delta, 0), len(state.Line))
 	})
 }
 
 // cursorStart moves the insertion point to the start of the line.
 func (app *App) cursorStart() {
-	app.State.Update(func() {
-		app.State.Cursor = 0
+	app.Store.Update(func(state *AppState) {
+		state.Cursor = 0
 	})
 }
 
 // cursorEnd moves the insertion point to the end of the line.
 func (app *App) cursorEnd() {
-	app.State.Update(func() {
-		app.State.Cursor = len(app.State.Line)
+	app.Store.Update(func(state *AppState) {
+		state.Cursor = len(state.Line)
 	})
 }
 
 // insertGlyph inserts the next palette rune at the cursor, shifting the runes
 // after it right like an ICH insert-character operation.
 func (app *App) insertGlyph() {
-	app.State.Update(func() {
-		state := &app.State
+	app.Store.Update(func(state *AppState) {
 		glyph := insertGlyphs[state.Next%len(insertGlyphs)]
 		state.Next = (state.Next + 1) % len(insertGlyphs)
 		insertRune(state, glyph)
@@ -87,8 +81,8 @@ func (app *App) insertGlyph() {
 
 // insertBlank inserts one blank cell at the cursor.
 func (app *App) insertBlank() {
-	app.State.Update(func() {
-		insertRune(&app.State, ' ')
+	app.Store.Update(func(state *AppState) {
+		insertRune(state, ' ')
 	})
 }
 
@@ -107,8 +101,7 @@ func insertRune(state *AppState, glyph rune) {
 // like a DCH delete-character operation. It leaves the line unchanged when the
 // cursor is at the end.
 func (app *App) deleteGlyph() {
-	app.State.Update(func() {
-		state := &app.State
+	app.Store.Update(func(state *AppState) {
 		cursor := min(max(state.Cursor, 0), len(state.Line))
 		if cursor >= len(state.Line) {
 			return
@@ -123,27 +116,41 @@ func (app *App) deleteGlyph() {
 
 // resetLine restores the initial sample line.
 func (app *App) resetLine() {
-	app.State.Update(func() {
-		state := &app.State
+	app.Store.Update(func(state *AppState) {
 		state.Line = append([]rune(nil), initialLine...)
 		state.Cursor = 0
 		state.Next = 0
 	})
 }
 
-// Keybinds implements ranch.KeyBinder.
-func (app *App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyLeft, 'h'}, Handler: func() { app.moveCursor(-1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyRight, 'l'}, Handler: func() { app.moveCursor(1) }},
-		{Key: ranch.KeyHome, Handler: app.cursorStart},
-		{Key: ranch.KeyEnd, Handler: app.cursorEnd},
-		{Key: ranch.KeyI, Handler: app.insertGlyph},
-		{Key: ranch.KeySpace, Handler: app.insertBlank},
-		{Keys: []ranch.KeyCode{ranch.KeyD, ranch.KeyDelete, ranch.KeyBackspace}, Handler: app.deleteGlyph},
-		{Key: ranch.KeyR, Handler: app.resetLine},
-		{Keys: []ranch.KeyCode{ranch.KeyQ, ranch.KeyEsc}, Handler: ranch.Quit},
+// OnKey implements ranch.KeyHandler.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyLeft, 'h':
+		app.moveCursor(-1)
+	case ranch.KeyRight, 'l':
+		app.moveCursor(1)
+	case ranch.KeyHome:
+		app.cursorStart()
+	case ranch.KeyEnd:
+		app.cursorEnd()
+	case ranch.KeyI:
+		app.insertGlyph()
+	case ranch.KeySpace:
+		app.insertBlank()
+	case ranch.KeyD, ranch.KeyDelete, ranch.KeyBackspace:
+		app.deleteGlyph()
+	case ranch.KeyR:
+		app.resetLine()
+	case ranch.KeyQ, ranch.KeyEsc:
+		ranch.Quit()
+	default:
+		return false
+	}
+	return true
 }
 
 // section returns a titled block of sample rows.
@@ -154,7 +161,10 @@ func section(title string, rows ...string) ranch.Element {
 		Child: title,
 	})
 	for _, row := range rows {
-		children = append(children, ranch.Text{Child: row, Overflow: ranch.TextOverflowClip})
+		children = append(children, ranch.Text{
+			Style: ranch.TextStyle{Wrap: ranch.WrapStyle{Overflow: ranch.TextOverflowClip}},
+			Child: row,
+		})
 	}
 	return ranch.Box{
 		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
@@ -192,9 +202,9 @@ var gallerySections = []ranch.Element{
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	line := ranch.UseState(&app.State.Line)
-	cursor := ranch.UseState(&app.State.Cursor)
-	next := ranch.UseState(&app.State.Next)
+	line := ranch.Use(app.Store, func(state *AppState) []rune { return state.Line })
+	cursor := ranch.Use(app.Store, func(state *AppState) int { return state.Cursor })
+	next := ranch.Use(app.Store, func(state *AppState) int { return state.Next })
 	cursor = min(max(cursor, 0), len(line))
 	text := string(line)
 	totalWidth := ranch.StringWidth(text)
@@ -225,8 +235,14 @@ func (app *App) Render() ranch.Element {
 				Style: ranch.TextStyle{Dim: true},
 				Child: "ICH = CSI n @ insert n blank cells at cursor · DCH = CSI n P delete n cells at cursor",
 			},
-			ranch.Text{Child: "line:   |" + text + "|", Overflow: ranch.TextOverflowClip},
-			ranch.Text{Child: cursorRow, Overflow: ranch.TextOverflowClip},
+			ranch.Text{
+				Style: ranch.TextStyle{Wrap: ranch.WrapStyle{Overflow: ranch.TextOverflowClip}},
+				Child: "line:   |" + text + "|",
+			},
+			ranch.Text{
+				Style: ranch.TextStyle{Wrap: ranch.WrapStyle{Overflow: ranch.TextOverflowClip}},
+				Child: cursorRow,
+			},
 			ranch.Text{
 				Child: fmt.Sprintf(
 					"cursor cell %d · line width %d cells · %d runes · next insert %s (%d cells)",
@@ -239,7 +255,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Padding: ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:  ranch.BorderOutline{},
 			Color:   ranch.ColorBrightBlack,
 		},
@@ -258,7 +274,6 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: mode,
 		MaxFPS:     30,
-		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "graph-text:", err)

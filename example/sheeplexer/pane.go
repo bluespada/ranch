@@ -1,28 +1,31 @@
 package main
 
 import (
-	"math"
+	"sync/atomic"
+	"time"
 
 	"github.com/bluespada/ranch"
 )
 
-// PaneState is one pane component's own state. Scroll counts rows scrolled up
-// from the live tail, so zero follows new output. Draw counts pty output and
-// changes, making a frame redraw when this pane has new content.
+// PaneState is one pane component's own state. Draw counts pty output and
+// changes, making a frame redraw when this pane has new content. Following is
+// true while the view sits on the live tail.
 type PaneState struct {
-	ranch.State
-	Scroll int
-	Draw   int
+	Draw      int
+	Following bool
 }
 
 // pane is one independent terminal component: it owns its pty session, its
-// emulated screen, its scrollback position, and its redraw state.
+// emulated screen, its scrollback view, and its redraw state.
 type pane struct {
-	State   PaneState
-	title   string
-	screen  *Screen
-	session *ptySession
-	view    *ranch.Scope
+	Store        *ranch.Store[PaneState]
+	Offset       *ranch.Store[int]
+	title        string
+	screen       *Screen
+	session      *ptySession
+	programmatic atomic.Bool
+	followTarget atomic.Int64
+	cancelOffset func()
 	// viewportW and viewportH are the pane's content size, laid out by the
 	// parent and read by the scope build to size the screen and pty.
 	viewportW int
@@ -30,8 +33,33 @@ type pane struct {
 }
 
 func newPane(title, shell string) *pane {
-	p := &pane{title: title, screen: newScreen(80, 24), viewportW: 80, viewportH: 24}
-	p.view = ranch.NewScope(p.Render)
+	p := &pane{
+		title:     title,
+		screen:    newScreen(80, 24),
+		viewportW: 80,
+		viewportH: 24,
+	}
+	p.Store = ranch.NewStore(PaneState{Following: true})
+	p.Offset = ranch.NewStore(0)
+	p.followTarget.Store(-1)
+	p.cancelOffset = p.Offset.Subscribe(func() {
+		if p.programmatic.Load() {
+			return
+		}
+		offset := int64(p.Offset.Get())
+		target := int64(p.screen.ScrollbackLen() + 1)
+		if offset == target {
+			if !p.Store.Get().Following {
+				p.Store.Update(func(state *PaneState) { state.Following = true })
+			}
+			p.followTarget.Store(target)
+			return
+		}
+		if p.Store.Get().Following {
+			p.Store.Update(func(state *PaneState) { state.Following = false })
+		}
+		p.followTarget.Store(-1)
+	})
 	session, err := startPTY(shell, nil, 24, 80)
 	if err != nil {
 		p.screen.Feed([]byte("cannot start shell: " + err.Error() + "\r\n"))
@@ -75,14 +103,25 @@ func (p *pane) setViewport(width, height int) {
 		return
 	}
 	p.viewportW, p.viewportH = width, height
-	p.view.MarkDirty()
+	p.Store.Update(func(state *PaneState) { state.Draw++ })
+}
+
+// setOffset writes the scroll offset without stopping follow mode.
+func (p *pane) setOffset(offset int) {
+	if p.Offset.Get() == offset {
+		return
+	}
+	p.programmatic.Store(true)
+	p.Offset.Set(offset)
+	p.programmatic.Store(false)
 }
 
 // Render implements ranch.Component. The pane draws its scrollable terminal
 // window; the parent supplies the surrounding frame and focus styling.
 func (p *pane) Render() ranch.Element {
-	scroll := ranch.UseState(&p.State.Scroll)
-	_ = ranch.UseState(&p.State.Draw)
+	_ = ranch.Use(p.Store, func(state *PaneState) int { return state.Draw })
+	following := ranch.Use(p.Store, func(state *PaneState) bool { return state.Following })
+	offset := ranch.Use(p.Offset, func(value *int) int { return *value })
 
 	if p.viewportW > 0 && p.viewportH > 0 && p.screen.Resize(p.viewportW, p.viewportH) && p.session != nil {
 		_ = p.session.Resize(p.viewportH, p.viewportW)
@@ -90,25 +129,25 @@ func (p *pane) Render() ranch.Element {
 
 	hist := p.screen.ScrollbackLen()
 	alt := p.screen.AltActive()
-	if alt {
-		scroll = 0
+	target := hist + 1
+	if alt || following {
+		p.followTarget.Store(int64(target))
+		if offset != target {
+			p.setOffset(target)
+			offset = target
+		}
 	} else {
-		scroll = clamp(scroll, 0, hist)
+		p.followTarget.Store(-1)
+		offset = min(max(offset, 0), target)
 	}
-	// The content has one reserved pad row before history so the scrollbar
-	// column stays reserved even without scrollback, and the viewport starts at
-	// offset hist+1 when live and at 1 at the oldest scrollback row.
-	offset := hist + 1 - scroll
 	return ranch.ScrollView{
 		Style: ranch.ScrollStyle{
 			ScrollBar:           ranch.ScrollBarThin,
 			ScrollBarColor:      ranch.ColorHex(borderActive),
 			ScrollBarTrackColor: ranch.ColorHex(borderInactive),
+			HideAfter:           600 * time.Millisecond,
 		},
-		Offset:        offset,
-		OnScroll:      func(delta int) { p.scrollBy(-delta) },
-		OnScrollTo:    p.scrollToFraction,
-		HideScrollBar: scroll == 0 || alt,
+		Offset: p.Offset,
 		Child: terminalView{
 			screen: p.screen,
 			top:    offset,
@@ -123,8 +162,8 @@ func (p *pane) write(data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	if p.State.Scroll != 0 {
-		p.State.Update(func() { p.State.Scroll = 0 })
+	if !p.Store.Get().Following {
+		p.Store.Update(func(state *PaneState) { state.Following = true })
 	}
 	if p.session != nil {
 		_ = p.session.Write(data)
@@ -136,13 +175,22 @@ func (p *pane) scrollBy(delta int) {
 	if delta == 0 {
 		return
 	}
-	p.State.Update(func() {
-		if p.screen.AltActive() {
-			p.State.Scroll = 0
-			return
-		}
-		p.State.Scroll = clamp(p.State.Scroll+delta, 0, p.screen.ScrollbackLen())
-	})
+	hist := p.screen.ScrollbackLen()
+	if p.screen.AltActive() {
+		p.scrollTail()
+		return
+	}
+	offset := p.Offset.Get()
+	scroll := clamp(hist+1-offset+delta, 0, hist)
+	next := hist + 1 - scroll
+	following := scroll == 0
+	p.setOffset(next)
+	if following {
+		p.followTarget.Store(int64(next))
+	} else {
+		p.followTarget.Store(-1)
+	}
+	p.Store.Update(func(state *PaneState) { state.Following = following })
 }
 
 // scrollPage scrolls one viewport of rows, direction positive towards older
@@ -156,31 +204,26 @@ func (p *pane) scrollTop() {
 	if p.screen.AltActive() {
 		return
 	}
-	p.State.Update(func() { p.State.Scroll = p.screen.ScrollbackLen() })
+	hist := p.screen.ScrollbackLen()
+	p.setOffset(1)
+	p.followTarget.Store(-1)
+	p.Store.Update(func(state *PaneState) { state.Following = hist == 0 })
 }
 
 // scrollTail jumps back to the live tail.
 func (p *pane) scrollTail() {
-	p.State.Update(func() { p.State.Scroll = 0 })
-}
-
-// scrollToFraction maps a scrollbar position to a scrollback distance. The
-// ScrollView track spans content offset 0 through hist+1; offset 0 is the pad
-// row above the oldest history and offset hist+1 is the live tail.
-func (p *pane) scrollToFraction(fraction float64) {
-	p.State.Update(func() {
-		if p.screen.AltActive() {
-			p.State.Scroll = 0
-			return
-		}
-		hist := p.screen.ScrollbackLen()
-		offset := int(math.Round(fraction * float64(hist+1)))
-		p.State.Scroll = clamp(hist+1-offset, 0, hist)
-	})
+	hist := p.screen.ScrollbackLen()
+	target := hist + 1
+	p.followTarget.Store(int64(target))
+	p.setOffset(target)
+	p.Store.Update(func(state *PaneState) { state.Following = true })
 }
 
 // close ends the pane's pty session and releases its resources.
 func (p *pane) close() {
+	if p.cancelOffset != nil {
+		p.cancelOffset()
+	}
 	if p.session != nil {
 		p.session.Close()
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/bluespada/ranch"
+	"github.com/bluespada/ranch/pkg/element"
 )
 
 // Option is one row of the comparison table.
@@ -91,47 +92,41 @@ func ratingColor(rating int) ranch.Color {
 	}
 }
 
-// AppState is the component state. Embedding ranch.State turns it into an
-// actor: mutations are queued and applied on the render goroutine before each
-// frame.
+// AppState is the component state.
 type AppState struct {
-	ranch.State
 	Cursor  int
 	Variant ranch.TableVariant
 }
 
 // App is the application component.
 type App struct {
-	ranch.StateSet
-	State AppState
+	Store *ranch.Store[AppState]
 	Mouse bool
 }
 
 // NewApp returns the application with the top rated row selected.
 func NewApp() *App {
-	app := &App{}
-	app.Use(&app.State)
-	return app
+	return &App{Store: ranch.NewStore(AppState{})}
 }
 
 // move shifts the selected row, wrapping at both ends.
 func (app *App) move(delta int) {
-	app.State.Update(func() {
+	app.Store.Update(func(state *AppState) {
 		count := len(options)
-		app.State.Cursor = (app.State.Cursor + delta + count) % count
+		state.Cursor = (state.Cursor + delta + count) % count
 	})
 }
 
 // cycleVariant moves to the next table border variant.
 func (app *App) cycleVariant() {
-	app.State.Update(func() {
-		switch app.State.Variant {
+	app.Store.Update(func(state *AppState) {
+		switch state.Variant {
 		case ranch.TableVariantNone:
-			app.State.Variant = ranch.TableVariantHorizontal
+			state.Variant = ranch.TableVariantHorizontal
 		case ranch.TableVariantHorizontal:
-			app.State.Variant = ranch.TableVariantGrid
+			state.Variant = ranch.TableVariantGrid
 		default:
-			app.State.Variant = ranch.TableVariantNone
+			state.Variant = ranch.TableVariantNone
 		}
 	})
 }
@@ -150,30 +145,38 @@ func variantName(variant ranch.TableVariant) string {
 
 // selectRow selects a row clicked by the pointer.
 func (app *App) selectRow(index int) {
-	app.State.Update(func() {
+	app.Store.Update(func(state *AppState) {
 		if index < 0 || index >= len(options) {
 			return
 		}
-		app.State.Cursor = index
+		state.Cursor = index
 	})
 }
 
-// Keybinds implements ranch.KeyBinder.
-func (app *App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Key: ranch.KeyUp, Handler: func() { app.move(-1) }},
-		{Key: ranch.KeyK, Handler: func() { app.move(-1) }},
-		{Key: ranch.KeyDown, Handler: func() { app.move(1) }},
-		{Key: ranch.KeyJ, Handler: func() { app.move(1) }},
-		{Key: ranch.KeySpace, Handler: app.cycleVariant},
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+// OnKey implements ranch.KeyHandler.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyUp, ranch.KeyK:
+		app.move(-1)
+	case ranch.KeyDown, ranch.KeyJ:
+		app.move(1)
+	case ranch.KeySpace:
+		app.cycleVariant()
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+	default:
+		return false
+	}
+	return true
 }
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	cursor := ranch.UseState(&app.State.Cursor)
-	variant := ranch.UseState(&app.State.Variant)
+	cursor := ranch.Use(app.Store, func(state *AppState) int { return state.Cursor })
+	variant := ranch.Use(app.Store, func(state *AppState) ranch.TableVariant { return state.Variant })
 	if cursor < 0 || cursor >= len(options) {
 		cursor = 0
 	}
@@ -189,7 +192,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Padding: ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:  ranch.BorderNone{},
 		},
 		Children: []ranch.Element{
@@ -207,7 +210,7 @@ func (app *App) Render() ranch.Element {
 				},
 			},
 			ranch.Table[Option]{
-				Columns: []ranch.Column[Option]{
+				Columns: []element.Column[Option]{
 					{
 						Title: "OPTION",
 						Width: 12,
@@ -297,10 +300,9 @@ func main() {
 		mode = ranch.AltRenderer
 	}
 	render, err := ranch.New(ranch.Options{
-		ScreenMode: mode,
-		MaxFPS:     30,
-		CtrlCExit:  true,
-		Mouse:      *mouse,
+		ScreenMode:   mode,
+		MaxFPS:       30,
+		DisableMouse: !*mouse,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "table-go-tui:", err)

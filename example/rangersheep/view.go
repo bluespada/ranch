@@ -6,16 +6,41 @@ import (
 	"github.com/bluespada/ranch"
 )
 
-// Keybinds implements ranch.KeyBinder.
-func (app *App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyK, ranch.KeyUp}, Handler: func() { app.move(-1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyJ, ranch.KeyDown}, Handler: func() { app.move(1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyL, ranch.KeyRight, ranch.KeyEnter}, Handler: app.open},
-		{Keys: []ranch.KeyCode{ranch.KeyH, ranch.KeyLeft, ranch.KeyBackspace}, Handler: app.parentDir},
-		{Key: ranch.KeyG, Handler: func() { app.jump(0) }},
-		{Mods: ranch.ModShift, Key: ranch.KeyG, Handler: func() { app.jump(1 << 30) }},
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+// OnKey implements ranch.KeyHandler.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Kind == ranch.KeyRelease {
+		return false
+	}
+	if key.Code == ranch.KeyG && key.Mods == ranch.ModShift {
+		app.jump(1 << 30)
+		return true
+	}
+	if key.Mods != 0 {
+		return false
+	}
+	switch key.Code {
+	case ranch.KeyK, ranch.KeyUp:
+		app.move(-1)
+	case ranch.KeyJ, ranch.KeyDown:
+		app.move(1)
+	case ranch.KeyL, ranch.KeyRight, ranch.KeyEnter:
+		app.open()
+	case ranch.KeyH, ranch.KeyLeft, ranch.KeyBackspace:
+		app.parentDir()
+	case ranch.KeyG:
+		app.jump(0)
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+	default:
+		return false
+	}
+	return true
+}
+
+// resetScroll returns the preview pane to the top for a new selection.
+func (app *App) resetScroll() {
+	if app.Scroll.Get() != 0 {
+		app.Scroll.Set(0)
 	}
 }
 
@@ -25,11 +50,11 @@ func (app *App) move(delta int) {
 	if count == 0 {
 		return
 	}
-	selected := min(max(app.State.Selected+delta, 0), count-1)
-	app.State.Update(func() {
-		app.State.Selected = selected
-		app.State.Preview = 0
+	selected := min(max(app.Store.Get().Selected+delta, 0), count-1)
+	app.Store.Update(func(state *AppState) {
+		state.Selected = selected
 	})
+	app.resetScroll()
 	app.requestPreview(selected)
 }
 
@@ -43,16 +68,16 @@ func (app *App) jump(destination int) {
 		destination = count - 1
 	}
 	app.requestPreview(destination)
-	app.State.Update(func() {
-		app.State.Selected = destination
-		app.State.Preview = 0
+	app.Store.Update(func(state *AppState) {
+		state.Selected = destination
 	})
+	app.resetScroll()
 }
 
 // open enters the selected directory.
 func (app *App) open() {
 	entries := app.entriesSnapshot().entries
-	index := app.State.Selected
+	index := app.Store.Get().Selected
 	if index < 0 || index >= len(entries) || !entries[index].dir {
 		return
 	}
@@ -61,7 +86,7 @@ func (app *App) open() {
 
 // parentDir goes up one directory, keeping the row that was entered selected.
 func (app *App) parentDir() {
-	path := app.State.Path
+	path := app.Store.Get().Path
 	name := filepath.Base(path)
 	parent := filepath.Dir(path)
 	if parent == path {
@@ -85,27 +110,27 @@ func indexByName(items []entry, name string) int {
 // opens it when it is a directory.
 func (app *App) selectIndex(index int) {
 	entries := app.entriesSnapshot().entries
-	selected := app.State.Selected
+	selected := app.Store.Get().Selected
 	isDir := index >= 0 && index < len(entries) && entries[index].dir
 
 	if index == selected && isDir {
 		app.open()
 		return
 	}
-	app.State.Update(func() {
-		app.State.Selected = index
-		app.State.Preview = 0
+	app.Store.Update(func(state *AppState) {
+		state.Selected = index
 	})
+	app.resetScroll()
 	app.requestPreview(index)
 }
 
 // Render implements ranch.Component. The three panes share the viewport height;
 // the preview pane scrolls its content with the wheel.
 func (app *App) Render() ranch.Element {
-	path := ranch.UseState(&app.State.Path)
-	selected := ranch.UseState(&app.State.Selected)
-	status := ranch.UseState(&app.State.Status)
-	_ = ranch.UseState(&app.State.Listing)
+	path := ranch.Use(app.Store, func(state *AppState) string { return state.Path })
+	selected := ranch.Use(app.Store, func(state *AppState) int { return state.Selected })
+	status := ranch.Use(app.Store, func(state *AppState) string { return state.Status })
+	_ = ranch.Use(app.Store, func(state *AppState) int { return state.Listing })
 	window := ranch.TerminalSize()
 	height := max(window.Height-4, 8)
 
@@ -167,8 +192,7 @@ func (app *App) Render() ranch.Element {
 		})
 	}
 
-	previewOffset := ranch.UseState(&app.State.Preview)
-	preview := app.previewPane(previewOffset)
+	preview := app.previewPane(ranch.Mount(app.Preview))
 	header := ranch.Box{
 		Style: ranch.BoxStyle{Flex: ranch.StyleFlexRow, Justify: ranch.JustifySpaceBetween},
 		Children: []ranch.Element{
@@ -183,8 +207,8 @@ func (app *App) Render() ranch.Element {
 		},
 	}
 
-	parentWidth := ranch.UseState(&app.State.ParentWidth)
-	currentWidth := ranch.UseState(&app.State.CurrentWidth)
+	parentWidth := ranch.Use(app.Store, func(state *AppState) int { return state.ParentWidth })
+	currentWidth := ranch.Use(app.Store, func(state *AppState) int { return state.CurrentWidth })
 	frameWidth := max(window.Width-2, 12)
 	parentWidth = min(max(parentWidth, 10), max(frameWidth-12, 10))
 	currentWidth = min(max(currentWidth, 10), max(frameWidth-parentWidth-10, 10))
@@ -192,7 +216,7 @@ func (app *App) Render() ranch.Element {
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
-			Padding: ranch.StylePadding{Top: 1, Right: 1, Bottom: 1, Left: 1},
+			Padding: ranch.Padding{Top: 1, Right: 1, Bottom: 1, Left: 1},
 		},
 		Children: []ranch.Element{
 			header,
@@ -202,11 +226,11 @@ func (app *App) Render() ranch.Element {
 					Height: height,
 				},
 				Children: []ranch.Element{
-					app.pane("parent", filepath.Dir(path), parentRows, parentWidth, height, func(delta ranch.Size) {
-						app.State.Update(func() { app.State.ParentWidth += delta.Width })
+					app.pane("parent", filepath.Dir(path), parentRows, parentWidth, height, func(size ranch.Size) {
+						app.Store.Update(func(state *AppState) { state.ParentWidth = size.Width })
 					}),
-					app.pane("current", filepath.Base(path), rows, currentWidth, height, func(delta ranch.Size) {
-						app.State.Update(func() { app.State.CurrentWidth += delta.Width })
+					app.pane("current", filepath.Base(path), rows, currentWidth, height, func(size ranch.Size) {
+						app.Store.Update(func(state *AppState) { state.CurrentWidth = size.Width })
 					}),
 					app.previewBox(preview, height, previewWidth),
 				},
@@ -263,28 +287,19 @@ func (app *App) previewBox(child ranch.Element, height, width int) ranch.Element
 // previewPane wraps the preview component's page in a scroll view. The page
 // reads the component's own state inside the frame, so worker results wake the
 // preview without blocking the browser's Render.
-func (app *App) previewPane(offset int) ranch.Element {
+func (app *App) previewPane(child ranch.Element) ranch.Element {
 	return ranch.ScrollView{
 		Style: ranch.ScrollStyle{
 			ScrollBar:      ranch.ScrollBarThin,
 			ScrollBarColor: ranch.ColorBrightCyan,
 		},
-		Offset: max(offset, 0),
+		Offset: app.Scroll,
 		Child: ranch.Box{
 			Style: ranch.BoxStyle{
 				Flex:  ranch.StyleFlexCol,
 				Width: max(ranch.ElementSize().Width-2, 1),
 			},
-			Children: []ranch.Element{app.Preview.Scope()},
+			Children: []ranch.Element{child},
 		},
-		OnScroll: func(delta int) { app.scrollPreview(delta) },
 	}
-}
-
-// scrollPreview keeps the wheel offset in state so Render records it and the
-// engine can skip frames where the offset did not change.
-func (app *App) scrollPreview(delta int) {
-	app.State.Update(func() {
-		app.State.Preview = max(app.State.Preview+delta, 0)
-	})
 }

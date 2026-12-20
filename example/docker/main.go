@@ -1,10 +1,8 @@
-// Command docker is a small Docker Engine dashboard built with ranch and the Go
-// standard library. It talks to the Docker Unix socket directly, lists containers,
-// and starts, stops, or restarts the selected one.
+// Command docker is a Docker Engine dashboard. It lists containers and starts,
+// stops, or restarts the selected one.
 //
-// The alternate screen is the default because this is a full-screen tool. Run it
-// with --inline to draw in the normal terminal buffer, and --mouse to enable
-// clicking a row.
+// It uses the alternate screen by default. Pass --inline for the normal buffer
+// and --mouse to click rows.
 package main
 
 import (
@@ -13,7 +11,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bluespada/ranch"
+	"github.com/bluespada/ranch/pkg/element"
 )
 
 const (
@@ -40,16 +38,14 @@ type Container struct {
 	Status string
 }
 
-// DockerState is the shared store state. The store is keyed "docker" so the
-// component reads it with ranch.UseStore[DockerState]("docker").
+// DockerState is the application state.
 type DockerState struct {
 	Containers []Container
 	Cursor     int
-	Scroll     int
 	Err        string
 	Message    string
 	// ListWidth is the container list width while the details panel shows.
-	// Zero uses the default split. The store version makes a drag redraw.
+	// Zero uses the default split.
 	ListWidth int
 }
 
@@ -149,8 +145,8 @@ func dockerError(action string, res *http.Response) error {
 
 // App is the Docker dashboard component.
 type App struct {
-	ranch.StateSet
 	Store  *ranch.Store[DockerState]
+	Scroll *ranch.Store[int]
 	client *dockerClient
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -164,25 +160,21 @@ type App struct {
 	// viewHeight is the height of the list viewport, refreshed during Render so
 	// the scroll handlers can clamp the offset.
 	viewHeight int
-	// scrollMotion is the animated scroll offset, written by UseMotion during
-	// Render.
-	scrollMotion float64
 	// width is the last terminal width, used to clamp a divider drag.
 	width int
 }
 
-// NewApp returns the dashboard and registers its shared store.
+// NewApp returns the dashboard with its stores ready.
 func NewApp(store *ranch.Store[DockerState], client *dockerClient) *App {
 	ctx, cancel := context.WithCancel(context.Background())
-	app := &App{
+	return &App{
 		Store:  store,
+		Scroll: ranch.NewStore(0),
 		client: client,
 		ctx:    ctx,
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
-	app.Use(store)
-	return app
 }
 
 // OnMount starts the poller and loads containers immediately.
@@ -234,34 +226,21 @@ func (app *App) refresh() {
 	})
 }
 
-// syncScroll clamps the scroll offset and moves it so the cursor row stays in
-// the table viewport. Row 0 is the table header, so the cursor is row cursor+1.
+// syncScroll clamps the offset and keeps the cursor in the table viewport.
 func (app *App) syncScroll(state *DockerState) {
 	height := max(app.viewHeight, 1)
 	row := state.Cursor + 1
-	if row < state.Scroll {
-		state.Scroll = row
+	offset := app.Scroll.Get()
+	if row < offset {
+		offset = row
 	}
-	if row >= state.Scroll+height {
-		state.Scroll = row - height + 1
+	if row >= offset+height {
+		offset = row - height + 1
 	}
-	state.Scroll = clamp(state.Scroll, 0, max(len(state.Containers)+1-height, 0))
-}
-
-// scrollBy moves the scroll offset by delta rows, positive down, and keeps the
-// cursor inside the visible window.
-func (app *App) scrollBy(delta int) {
-	app.Store.Update(func(state *DockerState) {
-		height := max(app.viewHeight, 1)
-		state.Scroll = clamp(state.Scroll+delta, 0, max(len(state.Containers)+1-height, 0))
-		row := state.Cursor + 1
-		if row < state.Scroll {
-			state.Cursor = max(state.Scroll-1, 0)
-		}
-		if row >= state.Scroll+height {
-			state.Cursor = max(min(state.Scroll+height-2, len(state.Containers)-1), 0)
-		}
-	})
+	offset = clamp(offset, 0, max(len(state.Containers)+1-height, 0))
+	if offset != app.Scroll.Get() {
+		app.Scroll.Set(offset)
+	}
 }
 
 func (app *App) move(delta int) {
@@ -307,17 +286,30 @@ func (app *App) act(action string) {
 	}()
 }
 
-// Keybinds implements ranch.KeyBinder.
-func (app *App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}, Handler: func() { app.move(-1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.move(1) }},
-		{Key: ranch.KeyS, Handler: func() { app.act("start") }},
-		{Key: ranch.KeyX, Handler: func() { app.act("stop") }},
-		{Key: ranch.KeyR, Handler: func() { app.act("restart") }},
-		{Key: ranch.KeyF, Handler: func() { go app.refresh() }},
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+// OnKey implements ranch.KeyHandler.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyUp, ranch.KeyK:
+		app.move(-1)
+	case ranch.KeyDown, ranch.KeyJ:
+		app.move(1)
+	case ranch.KeyS:
+		app.act("start")
+	case ranch.KeyX:
+		app.act("stop")
+	case ranch.KeyR:
+		app.act("restart")
+	case ranch.KeyF:
+		go app.refresh()
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+	default:
+		return false
+	}
+	return true
 }
 
 func stateColor(state string) ranch.Color {
@@ -353,8 +345,7 @@ func textWidth(text string) int {
 	return ranch.StringWidth(text)
 }
 
-// column draws child in a box that occupies exactly width cells. Text collapses
-// runs of spaces, so the column is padded with Box padding instead of spaces.
+// column draws child in a box exactly width cells wide.
 func column(child string, st ranch.TextStyle, width int) ranch.Box {
 	if child == "" {
 		child = " "
@@ -362,7 +353,7 @@ func column(child string, st ranch.TextStyle, width int) ranch.Box {
 	child = fit(child, width)
 	return ranch.Box{
 		Style: ranch.BoxStyle{
-			Padding: ranch.StylePadding{Right: max(width-textWidth(child), 0)},
+			Padding: ranch.Padding{Right: max(width-textWidth(child), 0)},
 		},
 		Children: []ranch.Element{
 			ranch.Text{Style: st, Child: child},
@@ -386,7 +377,7 @@ var (
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	state := ranch.UseStore[DockerState]("docker")
+	state := ranch.Use(app.Store, func(current *DockerState) DockerState { return *current })
 	window := ranch.TerminalSize()
 	width := max(window.Width, 1)
 	height := max(window.Height, 3)
@@ -422,7 +413,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:       ranch.StyleFlexRow,
 			Background: barBackground,
-			Padding:    ranch.StylePadding{Left: 1, Right: statusPad},
+			Padding:    ranch.Padding{Left: 1, Right: statusPad},
 		},
 		Children: []ranch.Element{
 			ranch.Text{
@@ -432,7 +423,7 @@ func (app *App) Render() ranch.Element {
 			ranch.Box{
 				Style: ranch.BoxStyle{
 					Flex:    ranch.StyleFlexRow,
-					Padding: ranch.StylePadding{Left: statusGap},
+					Padding: ranch.Padding{Left: statusGap},
 				},
 				Children: []ranch.Element{
 					ranch.Text{Style: statusStyle, Child: statusText},
@@ -467,24 +458,6 @@ func (app *App) Render() ranch.Element {
 	if cursor >= len(state.Containers) && len(state.Containers) > 0 {
 		cursor = len(state.Containers) - 1
 	}
-	// Row 0 is the table header, so the cursor is row cursor+1. The resolved
-	// offset keeps it inside the viewport without writing to the store during
-	// Render; key and wheel handlers keep state.Scroll in step the same way.
-	scroll := state.Scroll
-	row := cursor + 1
-	if row < scroll {
-		scroll = row
-	}
-	if row >= scroll+bodyHeight {
-		scroll = row - bodyHeight + 1
-	}
-	scroll = clamp(scroll, 0, max(len(state.Containers)+1-bodyHeight, 0))
-	animated := ranch.UseMotion(&app.scrollMotion, float64(scroll), ranch.Transition{
-		Type:     ranch.TransitionTween,
-		Duration: 100 * time.Millisecond,
-		Ease:     ranch.EaseOut,
-	})
-
 	dimStyle := ranch.TextStyle{Dim: true}
 	var content ranch.Element
 	if len(state.Containers) == 0 {
@@ -495,7 +468,7 @@ func (app *App) Render() ranch.Element {
 		content = ranch.Text{Style: dimStyle, Child: " " + fit(message, max(leftWidth-1, 0))}
 	} else {
 		content = ranch.Table[Container]{
-			Columns: []ranch.Column[Container]{
+			Columns: []element.Column[Container]{
 				{
 					Title: "NAME",
 					Width: nameColWidth,
@@ -549,10 +522,9 @@ func (app *App) Render() ranch.Element {
 			Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol, Width: leftWidth, Height: bodyHeight},
 			Children: []ranch.Element{
 				ranch.ScrollView{
-					Style:    ranch.ScrollStyle{Width: leftWidth, Height: bodyHeight},
-					Offset:   int(math.Round(animated)),
-					OnScroll: app.scrollBy,
-					Child:    content,
+					Style:  ranch.ScrollStyle{Width: leftWidth, Height: bodyHeight},
+					Offset: app.Scroll,
+					Child:  content,
 				},
 			},
 		},
@@ -567,13 +539,13 @@ func (app *App) Render() ranch.Element {
 				Color:  ranch.ColorHex("#3B4048"),
 			},
 			Resize: ranch.ResizeRight,
-			OnResize: func(delta ranch.Size) {
+			OnResize: func(size ranch.Size) {
 				app.Store.Update(func(state *DockerState) {
 					base := state.ListWidth
 					if base == 0 {
 						base = clamp(app.width/2, 28, 44)
 					}
-					state.ListWidth = clamp(base+delta.Width, 20, max(app.width-24, 20))
+					state.ListWidth = clamp(base+size.Width-1, 20, max(app.width-24, 20))
 				})
 			},
 		})
@@ -627,7 +599,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:       ranch.StyleFlexRow,
 			Background: barBackground,
-			Padding:    ranch.StylePadding{Left: 1, Right: max(width-1-textWidth(hint), 0)},
+			Padding:    ranch.Padding{Left: 1, Right: max(width-1-textWidth(hint), 0)},
 		},
 		Children: []ranch.Element{
 			ranch.Text{
@@ -653,17 +625,12 @@ func main() {
 	if *inline {
 		mode = ranch.InlineRenderer
 	}
-	store, err := ranch.NewStore("docker", DockerState{})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "docker:", err)
-		os.Exit(1)
-	}
+	store := ranch.NewStore(DockerState{})
 	render, err := ranch.New(ranch.Options{
-		ScreenMode: mode,
-		MaxFPS:     30,
-		CtrlCExit:  true,
-		Mouse:      *mouse,
-		Hover:      *mouse,
+		ScreenMode:   mode,
+		MaxFPS:       30,
+		DisableMouse: !*mouse,
+		DisableHover: !*mouse,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "docker:", err)

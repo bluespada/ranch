@@ -15,7 +15,6 @@ import (
 
 // AppState is the component state.
 type AppState struct {
-	ranch.State
 	Progress float64
 	Forward  bool
 	Ticks    int
@@ -23,16 +22,16 @@ type AppState struct {
 
 // App is the application component.
 type App struct {
-	ranch.StateSet
-	State AppState
+	Store *ranch.Store[AppState]
 	stop  chan struct{}
 }
 
 // NewApp returns the component with its stop channel ready.
 func NewApp() *App {
-	app := &App{stop: make(chan struct{})}
-	app.Use(&app.State)
-	return app
+	return &App{
+		Store: ranch.NewStore(AppState{}),
+		stop:  make(chan struct{}),
+	}
 }
 
 // OnMount starts the progress timer before the first frame.
@@ -49,22 +48,22 @@ func (app *App) run() {
 		case <-app.stop:
 			return
 		case <-ticker.C:
-			app.State.Update(func() {
+			app.Store.Update(func(state *AppState) {
 				step := 0.012
-				if app.State.Forward {
-					app.State.Progress += step
-					if app.State.Progress >= 1 {
-						app.State.Progress = 1
-						app.State.Forward = false
+				if state.Forward {
+					state.Progress += step
+					if state.Progress >= 1 {
+						state.Progress = 1
+						state.Forward = false
 					}
 				} else {
-					app.State.Progress -= step
-					if app.State.Progress <= 0 {
-						app.State.Progress = 0
-						app.State.Forward = true
+					state.Progress -= step
+					if state.Progress <= 0 {
+						state.Progress = 0
+						state.Forward = true
 					}
 				}
-				app.State.Ticks++
+				state.Ticks++
 			})
 		}
 	}
@@ -90,19 +89,25 @@ func columns(width int) int {
 	}
 }
 
-// Keybinds implements ranch.KeyBinder. CtrlCExit is enabled in main; this app
-// also binds q, Q, and Esc so the documented keys quit.
-func (app *App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+// OnKey implements ranch.KeyHandler. Ctrl+C exits by default; this app also
+// binds q, Q, and Esc so the documented keys quit.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+		return true
+	}
+	return false
 }
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	progress := ranch.UseState(&app.State.Progress)
-	forward := ranch.UseState(&app.State.Forward)
-	ticks := ranch.UseState(&app.State.Ticks)
+	progress := ranch.Use(app.Store, func(state *AppState) float64 { return state.Progress })
+	forward := ranch.Use(app.Store, func(state *AppState) bool { return state.Forward })
+	ticks := ranch.Use(app.Store, func(state *AppState) int { return state.Ticks })
 	window := ranch.TerminalSize()
 	count := columns(window.Width)
 	const gap = 1
@@ -120,7 +125,7 @@ func (app *App) Render() ranch.Element {
 				Style: ranch.BoxStyle{
 					Width:      cardWidth,
 					Height:     3,
-					Padding:    ranch.StylePadding{Left: 1, Right: 1},
+					Padding:    ranch.Padding{Left: 1, Right: 1},
 					Background: cardBackground,
 				},
 				Children: []ranch.Element{
@@ -145,7 +150,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Bottom: 1, Left: 1, Right: 1},
+			Padding: ranch.Padding{Top: 1, Bottom: 1, Left: 1, Right: 1},
 		},
 		Children: []ranch.Element{
 			ranch.Text{Style: ranch.TextStyle{Bold: true, Color: ranch.ColorBrightCyan}, Child: "ranch progress styles"},
@@ -168,7 +173,6 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: mode,
 		MaxFPS:     30,
-		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "progress:", err)

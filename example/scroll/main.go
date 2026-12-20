@@ -1,16 +1,13 @@
-// Command scroll is a small ScrollView example. It shows 100 rows through a
-// 10-row window, and the application owns the offset: keys and the wheel both
-// move the same state value.
+// Command scroll shows 100 rows through a 10-row window. Keys and the wheel
+// move the same store value.
 //
-// Press j/k or the arrow keys to scroll, PgUp/PgDn to page, Home/End to jump,
-// b to cycle the scrollbar style between none, thin, box, and rail, and q, Q,
-// or Esc to quit. Run with --mouse to enable the wheel and clickable bar.
+// j/k scroll, PgUp/PgDn page, Home/End jump, b cycles bar style, and q quits.
+// Pass --mouse for the wheel and clickable bar.
 package main
 
 import (
 	"flag"
 	"fmt"
-	"math"
 	"os"
 
 	"github.com/bluespada/ranch"
@@ -23,33 +20,32 @@ const visibleRows = 10
 // itemCount is the number of rows behind the window.
 const itemCount = 100
 
-// AppState is the component state. Offset is the number of rows hidden above the
-// window, and positive values scroll down. ScrollBar is the bar style the view
-// draws, cycled by the b key.
+// AppState is the component state. ScrollBar is the bar style the view draws,
+// cycled by the b key.
 type AppState struct {
-	ranch.State
-	Offset    int
 	ScrollBar ranch.ScrollBarStyle
 }
 
 // App is the application component.
 type App struct {
-	ranch.StateSet
-	State AppState
-	items []string
-	rows  []ranch.Element
+	Store  *ranch.Store[AppState]
+	Offset *ranch.Store[int]
+	items  []string
+	rows   []ranch.Element
 }
 
 // NewApp returns the application with a numbered row list.
 func NewApp() *App {
-	app := &App{items: make([]string, itemCount)}
+	app := &App{
+		Store:  ranch.NewStore(AppState{ScrollBar: ranch.ScrollBarThin}),
+		Offset: ranch.NewStore(0),
+		items:  make([]string, itemCount),
+	}
 	app.rows = make([]ranch.Element, itemCount)
 	for i := range app.items {
 		app.items[i] = fmt.Sprintf("row %03d", i+1)
 		app.rows[i] = ranch.Text{Child: app.items[i]}
 	}
-	app.State.ScrollBar = ranch.ScrollBarThin
-	app.Use(&app.State)
 	return app
 }
 
@@ -60,25 +56,25 @@ func (app *App) maxOffset() int {
 
 // scroll moves the offset by delta rows, clamped to the content.
 func (app *App) scroll(delta int) {
-	app.State.Update(func() {
-		app.State.Offset = min(max(app.State.Offset+delta, 0), app.maxOffset())
+	app.Offset.Update(func(offset *int) {
+		*offset = min(max(*offset+delta, 0), app.maxOffset())
 	})
 }
 
 // jump sets the offset directly from Home or End.
 func (app *App) jump(offset int) {
-	app.State.Update(func() {
-		app.State.Offset = min(max(offset, 0), app.maxOffset())
+	app.Offset.Update(func(current *int) {
+		*current = min(max(offset, 0), app.maxOffset())
 	})
 }
 
 // cycleScrollBar advances the scrollbar style to the next variant, wrapping
 // after ScrollBarRail.
 func (app *App) cycleScrollBar() {
-	app.State.Update(func() {
-		app.State.ScrollBar++
-		if app.State.ScrollBar > ranch.ScrollBarRail {
-			app.State.ScrollBar = ranch.ScrollBarNone
+	app.Store.Update(func(state *AppState) {
+		state.ScrollBar++
+		if state.ScrollBar > ranch.ScrollBarRail {
+			state.ScrollBar = ranch.ScrollBarNone
 		}
 	})
 }
@@ -97,25 +93,39 @@ func barName(bar ranch.ScrollBarStyle) string {
 	}
 }
 
-// Keybinds implements ranch.KeyBinder.
-func (app *App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyUp, ranch.KeyK}, Handler: func() { app.scroll(-1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyDown, ranch.KeyJ}, Handler: func() { app.scroll(1) }},
-		{Key: ranch.KeyPgUp, Handler: func() { app.scroll(-visibleRows) }},
-		{Key: ranch.KeyPgDown, Handler: func() { app.scroll(visibleRows) }},
-		{Key: ranch.KeyHome, Handler: func() { app.jump(0) }},
-		{Key: ranch.KeyEnd, Handler: func() { app.jump(app.maxOffset()) }},
-		{Key: ranch.KeyB, Handler: app.cycleScrollBar},
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+// OnKey implements ranch.KeyHandler.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyUp, ranch.KeyK:
+		app.scroll(-1)
+	case ranch.KeyDown, ranch.KeyJ:
+		app.scroll(1)
+	case ranch.KeyPgUp:
+		app.scroll(-visibleRows)
+	case ranch.KeyPgDown:
+		app.scroll(visibleRows)
+	case ranch.KeyHome:
+		app.jump(0)
+	case ranch.KeyEnd:
+		app.jump(app.maxOffset())
+	case ranch.KeyB:
+		app.cycleScrollBar()
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+	default:
+		return false
+	}
+	return true
 }
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	offset := ranch.UseState(&app.State.Offset)
+	offset := ranch.Use(app.Offset, func(value *int) int { return *value })
 	offset = min(max(offset, 0), app.maxOffset())
-	bar := ranch.UseState(&app.State.ScrollBar)
+	bar := ranch.Use(app.Store, func(state *AppState) ranch.ScrollBarStyle { return state.ScrollBar })
 
 	last := min(offset+visibleRows, len(app.items))
 	header := ranch.Box{
@@ -136,7 +146,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Padding: ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:  ranch.BorderOutline{},
 			Color:   ranch.ColorBrightBlack,
 		},
@@ -148,11 +158,7 @@ func (app *App) Render() ranch.Element {
 					ScrollBar:      bar,
 					ScrollBarColor: ranch.ColorBrightCyan,
 				},
-				Offset:   offset,
-				OnScroll: app.scroll,
-				OnScrollTo: func(fraction float64) {
-					app.jump(int(math.Round(fraction * float64(app.maxOffset()))))
-				},
+				Offset: app.Offset,
 				Child: ranch.Box{
 					Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
 					Children: app.rows,
@@ -171,10 +177,9 @@ func main() {
 	flag.Parse()
 
 	render, err := ranch.New(ranch.Options{
-		ScreenMode: ranch.InlineRenderer,
-		MaxFPS:     30,
-		CtrlCExit:  true,
-		Mouse:      *mouse,
+		ScreenMode:   ranch.InlineRenderer,
+		MaxFPS:       30,
+		DisableMouse: !*mouse,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "scroll:", err)

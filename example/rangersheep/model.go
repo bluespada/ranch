@@ -19,13 +19,11 @@ type entry struct {
 }
 
 // AppState is the browser's own state. All fields rendered by Render are read
-// through UseState so frame skipping tracks selection and navigation.
+// through ranch.Use so frame skipping tracks selection and navigation.
 type AppState struct {
-	ranch.State
 	Path         string
 	Selected     int
 	Status       string
-	Preview      int
 	ParentWidth  int
 	CurrentWidth int
 	// Listing increments when a worker publishes a new directory snapshot.
@@ -43,8 +41,8 @@ type dirSnapshot struct {
 
 // App is the browser component. The preview owns its own component and state.
 type App struct {
-	ranch.StateSet
-	State   AppState
+	Store   *ranch.Store[AppState]
+	Scroll  *ranch.Store[int]
 	Preview *previewComponent
 	// mu guards walkToken ordering between reload workers and publishing.
 	mu        sync.Mutex
@@ -67,18 +65,22 @@ func NewApp(root string, preview *previewComponent) (*App, error) {
 		abs = filepath.Dir(abs)
 	}
 
-	app := &App{Preview: preview}
-	app.Use(&app.State)
-	app.State.Path = abs
-	app.State.Status = "loading…"
-	app.State.ParentWidth = 22
-	app.State.CurrentWidth = 30
+	app := &App{
+		Store: ranch.NewStore(AppState{
+			Path:         abs,
+			Status:       "loading…",
+			ParentWidth:  22,
+			CurrentWidth: 30,
+		}),
+		Scroll:  ranch.NewStore(0),
+		Preview: preview,
+	}
 	return app, nil
 }
 
 // OnMount starts the initial directory read off the render goroutine.
 func (app *App) OnMount() {
-	app.reload(app.State.Path, 0)
+	app.reload(app.Store.Get().Path, 0)
 }
 
 // OnUnmount invalidates any in-flight directory read.
@@ -115,20 +117,20 @@ func (app *App) reload(path string, selected int) {
 			return
 		}
 		if err != nil {
-			app.State.Update(func() {
-				app.State.Status = "cannot read " + path + ": " + err.Error()
+			app.Store.Update(func(state *AppState) {
+				state.Status = "cannot read " + path + ": " + err.Error()
 			})
 			app.mu.Unlock()
 			return
 		}
 		app.snapshot.Store(&dirSnapshot{parent: parent, entries: entries})
 		selected = min(max(selected, 0), max(len(entries)-1, 0))
-		app.State.Update(func() {
-			app.State.Path = path
-			app.State.Selected = selected
-			app.State.Status = fmt.Sprintf("%d items", len(entries))
-			app.State.Preview = 0
-			app.State.Listing++
+		app.Scroll.Set(0)
+		app.Store.Update(func(state *AppState) {
+			state.Path = path
+			state.Selected = selected
+			state.Status = fmt.Sprintf("%d items", len(entries))
+			state.Listing++
 		})
 		if selected < len(entries) {
 			item := entries[selected]
@@ -138,15 +140,9 @@ func (app *App) reload(path string, selected int) {
 	}()
 }
 
-// ApplyStateUpdates applies the preview component's queued results on the
-// render goroutine. The preview state is bound to the runtime by main.
-func (app *App) ApplyStateUpdates() {
-	app.Preview.Apply()
-}
-
 // updateStatus publishes a short status message.
 func (app *App) updateStatus(status string) {
-	app.State.Update(func() { app.State.Status = status })
+	app.Store.Update(func(state *AppState) { state.Status = status })
 }
 
 // readDirectory returns the entries of path and the entries of its parent. The

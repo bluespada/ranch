@@ -11,53 +11,55 @@ import (
 	"github.com/bluespada/ranch"
 )
 
-// AppState is the component state. Embedding ranch.State turns it into an
-// actor: mutations are queued and applied on the render goroutine before each
-// frame.
-type AppState struct {
-	ranch.State
+// State is the application state. Update mutates it under the store lock and
+// wakes the frame loop.
+type State struct {
 	Count int
+}
+
+// step adds delta to the count and clamps it at zero.
+func (s *State) step(delta int) {
+	s.Count = max(s.Count+delta, 0)
 }
 
 // App is the application component.
 type App struct {
-	ranch.StateSet
-	State AppState
+	Store *ranch.Store[State]
 }
 
 // NewApp returns the application with a zero count.
 func NewApp() *App {
-	app := &App{}
-	app.Use(&app.State)
-	return app
+	return &App{Store: ranch.NewStore(State{})}
 }
 
-// step adds delta to the count and clamps it at zero.
-func (app *App) step(delta int) {
-	app.State.Update(func() {
-		app.State.Count = max(app.State.Count+delta, 0)
-	})
-}
-
-// Keybinds implements ranch.KeyBinder. Arrow up increments and arrow down
+// OnKey implements ranch.KeyHandler. Arrow up increments and arrow down
 // decrements; the handlers consume the key, so the engine does not page scroll.
-func (app *App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Key: ranch.KeyUp, Handler: func() { app.step(1) }},
-		{Key: ranch.KeyDown, Handler: func() { app.step(-1) }},
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyUp:
+		app.Store.Update(func(s *State) { s.step(1) })
+	case ranch.KeyDown:
+		app.Store.Update(func(s *State) { s.step(-1) })
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+	default:
+		return false
+	}
+	return true
 }
 
-// Render implements ranch.Component. Reading Count through UseState records it
+// Render implements ranch.Component. Reading Count through ranch.Use records it
 // as a frame dependency, so the frame redraws only when the count changes.
 func (app *App) Render() ranch.Element {
-	count := ranch.UseState(&app.State.Count)
+	count := ranch.Use(app.Store, func(s *State) int { return s.Count })
 	return ranch.Box{
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Right: 2, Bottom: 1, Left: 2},
+			Padding: ranch.Padding{Top: 1, Right: 2, Bottom: 1, Left: 2},
 			Border:  ranch.BorderNone{},
 			Color:   ranch.ColorBrightBlack,
 		},
@@ -85,7 +87,6 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: ranch.InlineRenderer,
 		MaxFPS:     30,
-		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "counter:", err)

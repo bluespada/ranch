@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bluespada/ranch"
+	"github.com/bluespada/ranch/pkg/element"
 )
 
 // previewJob is one load request. dir skips decoding for directories.
@@ -20,13 +21,10 @@ type previewJob struct {
 // user only passes through are never decoded.
 const previewDebounce = 80 * time.Millisecond
 
-// previewState is owned by the preview component. Result is a versioned field
-// because a decoded image source holds an interface and unexported fields that
-// UseState cannot snapshot, so reading it there would be volatile.
+// previewState is owned by the preview component.
 type previewState struct {
-	ranch.State
 	Path    string
-	Result  ranch.Field[previewResult]
+	Result  previewResult
 	Pending bool
 }
 
@@ -40,18 +38,10 @@ func (source *previewImageSource) Resolve() (image.Image, error) {
 	return source.picture, nil
 }
 
-// previewComponent owns the preview state and its decode. It is separate from
-// the browser: a heavy load only updates this component's state and does not
-// make the browser's Render wait on a shared store.
-//
-// Loads are debounced and generation-stamped. Each load bumps the generation
-// and clears the shown result at once; the decode starts only after the
-// selection rests for previewDebounce, and a result whose generation is no
-// longer current is dropped, so a decode superseded by cursor movement never
-// reaches the render goroutine.
+// previewComponent owns the preview state and its decode. Loads are debounced
+// and generation-stamped, so a superseded decode never reaches the renderer.
 type previewComponent struct {
-	state  previewState
-	scope  *ranch.Scope
+	store  *ranch.Store[previewState]
 	seq    atomic.Uint64
 	mu     sync.Mutex
 	timer  *time.Timer
@@ -59,21 +49,7 @@ type previewComponent struct {
 }
 
 func newPreviewComponent() *previewComponent {
-	p := &previewComponent{}
-	p.scope = ranch.NewScope(p.Element)
-	return p
-}
-
-// Bind installs the preview state with the runtime. The state is applied by
-// Apply before each frame, just like a root component's StateSet state.
-func (p *previewComponent) Bind(r *ranch.Runtime) {
-	r.BindState(&p.state)
-	r.BindState(&p.state.Result)
-}
-
-// Apply applies queued preview results on the render goroutine.
-func (p *previewComponent) Apply() {
-	p.state.Apply()
+	return &previewComponent{store: ranch.NewStore(previewState{})}
 }
 
 // Close stops any pending debounce timer and invalidates in-flight decodes.
@@ -87,10 +63,8 @@ func (p *previewComponent) Close() {
 	p.seq.Add(1)
 }
 
-// load records the newest request and restarts the debounce timer. It shows
-// the loading placeholder immediately; decoding starts only if the selection
-// rests for the debounce window, so rapid navigation never starts a decode
-// for a file the cursor already left.
+// load records the newest request, shows the placeholder, and restarts the
+// debounce timer.
 func (p *previewComponent) load(request previewJob) {
 	p.mu.Lock()
 	if p.closed {
@@ -103,16 +77,14 @@ func (p *previewComponent) load(request previewJob) {
 	}
 	p.timer = time.AfterFunc(previewDebounce, func() { p.start(seq, request) })
 	p.mu.Unlock()
-	p.state.Update(func() {
-		p.state.Path = request.path
-		p.state.Result.Set(previewResult{})
-		p.state.Pending = true
+	p.store.Update(func(state *previewState) {
+		state.Path = request.path
+		state.Result = previewResult{}
+		state.Pending = true
 	})
 }
 
-// start launches one decode off the render goroutine, unless a newer request
-// already superseded it. Decodes run in parallel, so a stale slow decode
-// never queues ahead of the current file; its result is dropped instead.
+// start launches one decode unless a newer request already superseded it.
 func (p *previewComponent) start(seq uint64, request previewJob) {
 	if seq != p.seq.Load() {
 		return
@@ -120,36 +92,26 @@ func (p *previewComponent) start(seq uint64, request previewJob) {
 	go p.make(seq, request)
 }
 
-// make does the slow read or decode away from the render goroutine and queues
-// the result through the component's own state actor. A result whose
-// generation is stale is dropped before it can reach Paint.
+// make does the slow read or decode and drops stale results.
 func (p *previewComponent) make(seq uint64, job previewJob) {
 	result := loadPreview(job.path, job.dir)
 	if seq != p.seq.Load() {
 		return
 	}
-	p.state.Update(func() {
+	p.store.Update(func(state *previewState) {
 		if seq != p.seq.Load() {
 			return
 		}
-		p.state.Path = job.path
-		p.state.Result.Set(result)
-		p.state.Pending = false
+		state.Path = job.path
+		state.Result = result
+		state.Pending = false
 	})
 }
 
-// Scope returns the stable subtree that renders the preview. Returning the
-// scope from the browser's tree means a preview load rebuilds only the preview
-// instead of the whole browser.
-func (p *previewComponent) Scope() ranch.Element {
-	return p.scope
-}
-
-// Element builds the preview content in the scope's hook session so frame
-// skipping tracks the fields the preview shows.
-func (p *previewComponent) Element() ranch.Element {
-	result := ranch.UseField(&p.state.Result)
-	pending := ranch.UseState(&p.state.Pending)
+// Render implements ranch.Component and rebuilds only the preview.
+func (p *previewComponent) Render() ranch.Element {
+	result := ranch.Use(p.store, func(state *previewState) previewResult { return state.Result })
+	pending := ranch.Use(p.store, func(state *previewState) bool { return state.Pending })
 	return p.view(result, pending)
 }
 
@@ -164,7 +126,7 @@ func (p *previewComponent) view(result previewResult, pending bool) ranch.Elemen
 		return ranch.Image{
 			Source: result.Source,
 			Height: 20,
-			Style:  ranch.ImageStyle{Alignment: ranch.AlignmentCenter | ranch.AlignmentMiddle},
+			Style:  ranch.ImageStyle{Alignment: element.AlignmentCenter | element.AlignmentMiddle},
 		}
 	}
 	if result.Text == "" {

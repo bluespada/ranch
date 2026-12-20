@@ -57,10 +57,7 @@ func loadPreview(path string, dir bool) previewResult {
 	return previewResult{Text: text}
 }
 
-// maxPreviewDimension bounds the long edge handed to ranch.Image. The Kitty
-// path PNG-encodes the picture during Paint on the render goroutine, so
-// bounding the size bounds that hitch; a terminal cell needs far fewer pixels
-// than a full-resolution photo.
+// maxPreviewDimension bounds the long edge handed to ranch.Image.
 const maxPreviewDimension = 960
 
 // downscaledPicture shrinks img to at most maxPreviewDimension on its long

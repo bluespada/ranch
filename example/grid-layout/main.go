@@ -29,10 +29,11 @@ var cards = []card{
 	{title: "Alignment", body: "Align places children across the other axis.", color: ranch.ColorRed},
 }
 
-// App holds the fixed title. Render reads it through UseState so the frame
-// records a dependency that stays unchanged while the terminal is idle.
+// App holds the fixed title in a store. Render reads it through ranch.Use so
+// the frame records a dependency that stays unchanged while the terminal is
+// idle.
 type App struct {
-	Title string
+	Store *ranch.Store[string]
 }
 
 // cardBackground is the card fill shared by every grid card.
@@ -50,17 +51,23 @@ func columns(width int) int {
 	}
 }
 
-// Keybinds implements ranch.KeyBinder. CtrlCExit is enabled in main; this app
-// also binds q, Q, and Esc so the documented keys quit.
-func (app App) Keybinds() []ranch.Keybind {
-	return []ranch.Keybind{
-		{Keys: []ranch.KeyCode{ranch.KeyQ, 'Q', ranch.KeyEsc}, Handler: ranch.Quit},
+// OnKey implements ranch.KeyHandler. Ctrl+C exits by default; this app also
+// binds q, Q, and Esc so the documented keys quit.
+func (app *App) OnKey(key ranch.Key) bool {
+	if key.Mods != 0 || key.Kind == ranch.KeyRelease {
+		return false
 	}
+	switch key.Code {
+	case ranch.KeyQ, 'Q', ranch.KeyEsc:
+		ranch.Quit()
+		return true
+	}
+	return false
 }
 
 // Render implements ranch.Component.
 func (app *App) Render() ranch.Element {
-	title := ranch.UseState(&app.Title)
+	title := ranch.Use(app.Store, func(value *string) string { return *value })
 	window := ranch.TerminalSize()
 	count := columns(window.Width)
 
@@ -81,7 +88,7 @@ func (app *App) Render() ranch.Element {
 				Style: ranch.BoxStyle{
 					Width:      cardWidth,
 					Height:     cardHeight,
-					Padding:    ranch.StylePadding{Left: 1, Right: 1},
+					Padding:    ranch.Padding{Left: 1, Right: 1},
 					Background: cardBackground,
 					Color:      item.color,
 				},
@@ -107,7 +114,7 @@ func (app *App) Render() ranch.Element {
 		Style: ranch.BoxStyle{
 			Flex:    ranch.StyleFlexCol,
 			Gap:     1,
-			Padding: ranch.StylePadding{Top: 1, Bottom: 1, Left: 1, Right: 1},
+			Padding: ranch.Padding{Top: 1, Bottom: 1, Left: 1, Right: 1},
 		},
 		Children: []ranch.Element{
 			ranch.Box{
@@ -139,7 +146,6 @@ func main() {
 	render, err := ranch.New(ranch.Options{
 		ScreenMode: ranch.InlineRenderer,
 		MaxFPS:     30,
-		CtrlCExit:  true,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "grid-layout:", err)
@@ -147,7 +153,8 @@ func main() {
 	}
 	defer render.Close()
 
-	if err := render.Render(&App{Title: "ranch grid layout"}); err != nil {
+	app := &App{Store: ranch.NewStore("ranch grid layout")}
+	if err := render.Render(app); err != nil {
 		fmt.Fprintln(os.Stderr, "grid-layout:", err)
 		os.Exit(1)
 	}
