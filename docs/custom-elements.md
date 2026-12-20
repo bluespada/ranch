@@ -28,7 +28,7 @@ type Element interface {
 
 ## Geometry
 
-The geometry types are aliases for `pkg/geometry`. Every coordinate is an integer cell: `X` counts columns right and `Y` counts rows down. A rect covers its first cell and not the column or row just past its last cell, so a 1x1 rect at `(0,0)` contains `(0,0)` and nothing else.
+The geometry types are aliases for `pkg/geometry`. Every coordinate is an integer cell: `X` counts columns right and `Y` counts rows down. A rect covers its first cell and excludes the column or row just past its last cell, so a 1x1 rect at `(0,0)` contains `(0,0)` and nothing else.
 
 - `Point` has `X` and `Y`.
 - `Size` has `Width` and `Height`. `Size.Contains(inner)` reports whether `inner` fits inside the receiver.

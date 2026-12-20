@@ -46,7 +46,7 @@ ranch.Text{
 
 ## Wrapping rules
 
-`Text` wraps words to the width of its rect. A word wider than the width is split across lines before overflowing. A line break drops the spaces it replaces, so a wrapped line has no trailing space. A run of whitespace collapses into one separator. Use `Box` padding or `Table` for aligned columns rather than spaces.
+`Text` wraps words to the width of its rect. A word wider than the width is split across lines before overflowing. A line break drops the spaces it replaces, so a wrapped line has no trailing space. A run of whitespace collapses into one separator. Spaces collapse, so use `Box` padding or `Table` for aligned columns.
 
 A zero or negative width disables wrapping and keeps each paragraph on one line. Lines that do not fit the rect height are dropped. `Measure` also clips height to the parent's `MaxHeight`.
 

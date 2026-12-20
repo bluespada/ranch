@@ -40,7 +40,7 @@ The scrollbar styles are:
 - `ScrollBarBox` draws a `░` track with a `█` proportional thumb.
 - `ScrollBarRail` draws a two-column tick rail with an up chevron, one tick per page, and a down chevron. The active page is highlighted, and a chevron dims when there is no page past it.
 
-`ScrollBarCustom` is a field of `ScrollStyle`, not a `ScrollBarStyle` value. When `ScrollBarCustom.Paint` is set, it draws the bar instead of `ScrollBar`.
+`ScrollBarCustom` is a field of `ScrollStyle`. When `ScrollBarCustom.Paint` is set, it draws the bar instead of `ScrollBar`.
 
 ```go
 ranch.ScrollView{

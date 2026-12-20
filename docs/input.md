@@ -91,7 +91,7 @@ Selected cells keep their colors and gain reverse video. When the terminal answe
 
 ## Resizing and hover
 
-`Box` and `Table` have an `OnResize func(size ranch.Size)` field and a `Resize ranch.ResizeEdges` field. A press on an enabled edge starts a resize drag instead of a click or a text selection. The edge is the outer rect of the element, not its painted cells, so a box with no border still resizes on its rightmost column.
+`Box` and `Table` have an `OnResize func(size ranch.Size)` field and a `Resize ranch.ResizeEdges` field. A press on an enabled edge starts a resize drag instead of a click or a text selection. The edge is the outer rect of the element even where no cell is painted, so a box with no border still resizes on its rightmost column.
 
 `Resize` selects the draggable edges with `ResizeTop`, `ResizeRight`, `ResizeBottom`, and `ResizeLeft`. The zero value `ResizeNone` disables resizing. The combined values are `ResizeHoriz` for the left and right edges, `ResizeVert` for the top and bottom edges, and `ResizeBoth` for all four.
 

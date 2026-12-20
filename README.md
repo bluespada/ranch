@@ -87,7 +87,9 @@ if !strings.Contains(h.Text(), "count: 1") {
 }
 ```
 
-See [Testing](docs/runtime.md#testing) for the handle API.
+See [Testing](docs/testing.md) for the handle API, waiting helpers, and golden files.
+
+See the examples for patterns: `example/overlay-badge` (Stack and Positioned), `example/focus-form` (Focus and Input), `example/virtual-diff` (custom Virtual), `example/wrap-tags` (Wrap and PointerRegion), `example/responsive-dashboard` (LayoutBuilder), `example/builder-log` (flat Builder), and `example/rentest-demo` (rentest tests and golden files).
 
 ## Development
 
