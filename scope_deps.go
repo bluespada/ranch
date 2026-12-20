@@ -42,6 +42,12 @@ type depIndex struct {
 
 func newDepIndex() *depIndex { return &depIndex{} }
 
+// reset clears the recorded dependencies while keeping the slice capacity so a
+// reused scope rebuild does not allocate.
+func (i *depIndex) reset() {
+	i.deps = i.deps[:0]
+}
+
 func (i *depIndex) add(d dependency) {
 	i.deps = append(i.deps, d)
 }

@@ -26,7 +26,8 @@ type Scope struct {
 	build scopeBuild
 	props scopeProps
 
-	replayIndex    map[string]int
+	replayIndex    map[retainedKind]int
+	retainedKeys   map[retainedKey]string
 	usedGeneration uint64
 
 	parent   *Scope
@@ -43,6 +44,7 @@ type Scope struct {
 	constraints  element.Constraints
 	tree         Element
 	deps         *depIndex
+	buildSession *session
 	rect         element.Rect
 	cells        []renderer.Cell
 	marks        []string
@@ -500,6 +502,8 @@ func releaseScope(s *Scope) {
 		return
 	}
 	s.deps = nil
+	s.buildSession = nil
+	s.retainedKeys = nil
 	s.tree = nil
 	s.cells = nil
 	s.marks = nil
@@ -531,7 +535,8 @@ func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {
 		env.Element = s.measure
 		env.Parent = s.parent.measure
 	}
-	session := beginScopeSession(s, env)
+	session := beginScopeSessionReuse(s, env, s.buildSession)
+	s.buildSession = session
 	func() {
 		// Restore the enclosing session even when the build panics, so the
 		// recovered render loop does not leave a stale scope session active.

@@ -162,30 +162,46 @@ func beginFrame(env Env) *session {
 // frame's motion set, wake, and payload so route hooks keep working in child
 // scopes.
 func beginScopeSession(s *Scope, env Env) *session {
+	return beginScopeSessionReuse(s, env, nil)
+}
+
+// beginScopeSessionReuse opens the scope session for s, reusing next when the
+// scope keeps one across rebuilds. Reusing a session and its dependency index
+// keeps a steady rebuild free of per-frame allocations.
+func beginScopeSessionReuse(s *Scope, env Env, next *session) *session {
 	var motions *motionSet
 	var payload any
 	if s != nil && s.owner != nil {
 		motions = s.owner.motions
 		payload = s.owner.navPayload()
 	}
-	next := &session{
-		env:     env,
-		motions: motions,
-		deps:    newDepIndex(),
-		scope:   s,
-		payload: payload,
-	}
 	previous := currentSession()
-	if previous != nil {
-		if next.motions == nil {
-			next.motions = previous.motions
-		}
-		if next.payload == nil {
-			next.payload = previous.payloadValue()
-		}
-		next.wake = currentWakeFor(previous)
+	wake := currentWakeFor(previous)
+	if next == nil {
+		next = &session{}
 	}
+	if previous != nil {
+		if motions == nil {
+			motions = previous.motions
+		}
+		if payload == nil {
+			payload = previous.payloadValue()
+		}
+	}
+	next.mu.Lock()
+	next.env = env
+	next.motions = motions
+	if next.deps == nil {
+		next.deps = &depIndex{}
+	} else {
+		next.deps.reset()
+	}
+	next.scope = s
+	next.payload = payload
 	next.parent = previous
+	next.wake = wake
+	next.stores = next.stores[:0]
+	next.mu.Unlock()
 	frameSession.Store(next)
 	return next
 }
