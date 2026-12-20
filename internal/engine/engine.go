@@ -188,6 +188,9 @@ type Engine struct {
 	// readerPanic holds a panic recovered on the input reader goroutine, so Run
 	// stops and returns it instead of the process dying on that goroutine.
 	readerPanic atomic.Pointer[PanicError]
+	// workerPanic holds the first panic reported by an application worker
+	// goroutine, so Run stops and returns it.
+	workerPanic atomic.Pointer[PanicError]
 	// statePtr mirrors state for RequestQuit, which other goroutines call while
 	// start may still be installing the state.
 	statePtr atomic.Pointer[state.Runtime]
@@ -483,6 +486,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 	interval := frameInterval(e.config.MaxFPS)
 	e.events = newEventQueue()
 	e.readerPanic.Store(nil)
+	e.workerPanic.Store(nil)
 	if e.reader != nil {
 		done := make(chan struct{})
 		e.readerDone = done
@@ -699,7 +703,21 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 	if readerErr := e.readerPanic.Load(); readerErr != nil {
 		return readerErr
 	}
+	if workerErr := e.workerPanic.Load(); workerErr != nil {
+		return workerErr
+	}
 	return nil
+}
+
+// ReportPanic stops the loop and makes Run return err. It reports false when
+// no loop is running to receive the panic.
+func (e *Engine) ReportPanic(err *PanicError) bool {
+	if e == nil || err == nil || !e.running.Load() {
+		return false
+	}
+	e.workerPanic.CompareAndSwap(nil, err)
+	e.RequestQuit()
+	return true
 }
 
 // drainResize drops size signals already queued, so one repaint covers the whole

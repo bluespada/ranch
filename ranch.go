@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -195,6 +196,43 @@ func (r *Runtime) Render(application any) error {
 	err = r.engine.Run(r.frameOf(component), hooks)
 	r.nav.shutdown()
 	return err
+}
+
+// Go runs fn on a new goroutine and reports a panic from it to the running
+// runtime, which stops the loop and returns the panic from Render as a
+// *PanicError with the worker's stack. Without a running runtime it behaves
+// like a plain go statement.
+func Go(fn func()) {
+	if fn == nil {
+		return
+	}
+	if r := activeRuntime.Load(); r != nil {
+		r.Go(fn)
+		return
+	}
+	go fn()
+}
+
+// Go starts a worker goroutine whose panic stops this runtime's loop and comes
+// back from Render as a *PanicError. A panic that arrives when the loop is not
+// running is re-raised so it is not swallowed.
+func (r *Runtime) Go(fn func()) {
+	if fn == nil {
+		return
+	}
+	go func() {
+		defer func() {
+			value := recover()
+			if value == nil {
+				return
+			}
+			panicErr := &PanicError{Value: value, Stack: debug.Stack()}
+			if r == nil || r.engine == nil || !r.engine.ReportPanic(panicErr) {
+				panic(panicErr)
+			}
+		}()
+		fn()
+	}()
 }
 
 // Quit asks the running loop to stop after the current frame, the same way
