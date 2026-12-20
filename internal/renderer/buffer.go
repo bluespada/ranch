@@ -210,7 +210,7 @@ func (b *Buffer) FinishFrame(previous *Buffer) {
 	}
 	if previous != nil && previous != b && b.preparePrevious == previous &&
 		len(previous.painted) > 0 && len(b.painted) > 0 {
-		words := min((len(b.cells)+63)/64, len(previous.painted))
+		words := min((len(b.cells)+63)/64, len(previous.painted), len(b.painted))
 		for i := 0; i < words; i++ {
 			stale := previous.painted[i] &^ b.painted[i]
 			for stale != 0 {
@@ -253,10 +253,8 @@ func (b *Buffer) DamageHint() element.Rect {
 	return element.Rect{X: b.width - 1, Y: bottom, Width: 1, Height: 1}
 }
 
-// FrameDelta reports whether the tracked buffer has a safe incremental delta
-// against previous and returns the damaged cells and their bounds. A size
-// change, an untracked buffer, or damage beyond half the frame falls back to a
-// full repaint.
+// FrameDelta reports the damaged cells and their bounds against previous.
+// Untracked buffers, size changes, and large damage fall back to a full repaint.
 func (b *Buffer) FrameDelta(previous *Buffer) (FrameDelta, bool) {
 	if !b.tracked || previous == nil || previous == b || previous.Size() != b.Size() {
 		return FrameDelta{Full: true}, true
