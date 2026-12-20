@@ -23,13 +23,20 @@ func Label(text string, style TextStyle) Element {
 	return Text{Child: text, Style: style}
 }
 
-// Button returns a clickable label with room around its text.
+// Button returns a clickable bold label with one cell of padding on each side.
 func Button(label string, onPress func()) Element {
-	return Text{
-		Child:   " " + label + " ",
-		Style:   TextStyle{Bold: true},
+	return Box{
+		Style:   BoxStyle{Flex: StyleFlexRow, Padding: Padding{Left: 1, Right: 1}},
 		OnClick: onPress,
+		Children: []Element{
+			Text{Child: label, Style: TextStyle{Bold: true}},
+		},
 	}
+}
+
+// NewBuilder returns an empty reusable Builder with room for capacity nodes.
+func NewBuilder(capacity int) *Builder {
+	return element.NewBuilder(capacity)
 }
 
 // Spacer takes all free main-axis space its parent offers. It aliases the

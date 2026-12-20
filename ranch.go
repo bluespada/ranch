@@ -3,8 +3,8 @@ package ranch
 import (
 	"fmt"
 	"io"
-	"reflect"
 	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -121,6 +121,8 @@ type Runtime struct {
 	lastSize element.Size
 	// scopeGeneration distinguishes one scope tree walk from the next.
 	scopeGeneration uint64
+	// mountKeys caches component identity strings for Mount.
+	mountKeys sync.Map
 	// preparedTree is the tree Prepare selected for the next frame.
 	preparedTree Element
 	// usesScopes reports that a retained scope was built and the runtime owns a graph.
@@ -272,11 +274,9 @@ func (r *Runtime) prepareFrame() func(engine.Frame) engine.PrepareResult {
 	}
 }
 
-type PrepareResult = engine.PrepareResult
-
 // needsFrame reports whether a prepare result asks for a frame. It keeps the
 // original root-frame skipping contract available to applications and tests.
-func needsFrame(result PrepareResult) bool { return result.Frames }
+func needsFrame(result engine.PrepareResult) bool { return result.Frames }
 
 // Flush sends buffered frame bytes to the terminal. Render flushes after every
 // frame, so this is only needed for output written between frames.
@@ -320,33 +320,6 @@ func (r *Runtime) SetFrameCompletion(fn func(uint64)) {
 		return
 	}
 	r.engine.SetCompletion(fn)
-}
-
-// WakeBinder is a value that accepts the frame loop's wake callback through
-// BindWake, usually so its changes ask the loop to recheck dependencies.
-type WakeBinder interface {
-	BindWake(func())
-}
-
-// BindState gives binder the frame loop's wake callback, so its updates ask the
-// loop to check the frame's recorded dependencies. Call it before Render with a
-// value that implements BindWake; a nil binder does nothing. Values that do not
-// bind a wake callback use Runtime.Wake after a change instead.
-func (r *Runtime) BindState(binder WakeBinder) {
-	if r == nil || r.engine == nil || isNilBinder(binder) {
-		return
-	}
-	binder.BindWake(r.engine.WakeState)
-	r.engine.EnableWake()
-}
-
-// isNilBinder reports whether binder is nil, including a typed nil pointer.
-func isNilBinder(binder WakeBinder) bool {
-	if binder == nil {
-		return true
-	}
-	value := reflect.ValueOf(binder)
-	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
 // Wake asks the frame loop to draw without waiting for the next tick and

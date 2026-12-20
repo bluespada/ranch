@@ -124,7 +124,7 @@ func TestSplit(t *testing.T) {
 	})
 
 	t.Run("divider measure and paint", func(t *testing.T) {
-		d := Divider{Char: '│', Axis: SplitHorizontal}
+		d := divider{Char: '│', Axis: SplitHorizontal}
 		if got := d.Measure(Constraints{MaxWidth: 9, MaxHeight: 9}); got != (Size{Width: 1, Height: 1}) {
 			t.Fatalf("Divider.Measure = %v, want {1 1}", got)
 		}

@@ -122,7 +122,6 @@ func TestOptionsDefaults(t *testing.T) {
 		runtime.Wake()
 		runtime.NotifyResize()
 		runtime.ScrollBy(1)
-		runtime.BindState(nil)
 		if got := runtime.SelectedText(); got != "" {
 			t.Fatalf("nil SelectedText() = %q, want empty", got)
 		}

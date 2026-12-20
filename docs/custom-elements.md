@@ -130,6 +130,22 @@ type Virtual interface {
 
 `element.WrapText(s, width)` breaks a plain string into lines with the same wrap rules as `Text`.
 
+## Flat builder
+
+A tree of value elements allocates when each element is boxed into `Element` and measures again on every paint. `ranch.NewBuilder(capacity)` builds a reusable flat tree instead: `Reset` keeps its storage, `Measure` caches layout on the nodes, and `Paint` reuses those sizes. Reuse one builder per component.
+
+```go
+func (a *App) build() ranch.Element {
+	a.builder.Reset()
+	a.builder.OpenBox(ranch.BoxStyle{Border: ranch.BorderOutline{}})
+	a.builder.AddText(ranch.BuilderTextConfig{Text: "hello"})
+	a.builder.Close()
+	return a.builder.Root()
+}
+```
+
+The builder has built-in nodes for Box, Text, Input, Image, Table, and ScrollView. `AddCustom` embeds any `Element`; `Element(id)` returns a handle for a node. A steady rebuild, measure, and paint of a 500-node tree allocates nothing.
+
 ## Testing an element
 
 A headless test can paint an element into a small frame and inspect the nodes:

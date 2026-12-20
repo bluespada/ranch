@@ -2,19 +2,19 @@ package ranch
 
 import "github.com/bluespada/ranch/pkg/style"
 
-// Divider paints the one-cell rule between two Split panes.
-type Divider struct {
+// divider paints the one-cell rule between two Split panes.
+type divider struct {
 	Char rune
 	Axis SplitAxis
 }
 
 // Measure implements Element.
-func (d Divider) Measure(Constraints) Size {
+func (d divider) Measure(Constraints) Size {
 	return Size{Width: 1, Height: 1}
 }
 
 // Paint implements Element.
-func (d Divider) Paint(p *Painter) {
+func (d divider) Paint(p *Painter) {
 	size := p.Size()
 	st := style.Style{Fg: style.BrightBlack, Attrs: style.Dim}
 	if d.Axis == SplitHorizontal {
@@ -134,7 +134,7 @@ func (s Split) handle(pane, available int) dividerHandle {
 		char = "│"
 	}
 	return dividerHandle{
-		divider: Divider{Char: []rune(char)[0], Axis: s.Axis},
+		divider: divider{Char: []rune(char)[0], Axis: s.Axis},
 		onResize: func(resized int) {
 			if s.OnResize != nil {
 				s.OnResize(clampSplitSize(resized, s.Min, s.Max, available))
@@ -219,7 +219,7 @@ func (o dividerOverlay) ResizeLimits() (Size, Size) { return o.handle.ResizeLimi
 // dividerHandle converts a drag of the resize target into a pane size. The
 // resolved extent is base plus the total pointer delta.
 type dividerHandle struct {
-	divider   Divider
+	divider   divider
 	onResize  func(int)
 	axis      bool
 	start     int

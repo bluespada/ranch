@@ -129,7 +129,6 @@ The inference only gives a starting value. `go install ./cmd/app` from a checkou
 - `Wake()` asks the loop to draw a frame regardless of recorded dependencies. Use it after changing a value the frame does not read through a hook, such as a polled value or a plain struct field.
 - `ScrollBy(rows int)` moves the alternate-screen viewport. Positive rows reveal older content, upward. This is the opposite sign to a `ScrollView` offset, which grows toward later content. Inline drawing ignores `ScrollBy`.
 - `SelectedText() string` reports the text the current pointer selection covers, or an empty string when nothing is selected.
-- `BindState(binder WakeBinder)` gives a `WakeBinder` the loop's wake callback before `Render`. Stores read through `Use` bind themselves, so this is only for custom sources.
 - `Frames() uint64` reports how many frames the current or last run completed.
 - `NotifyResize()` asks the loop to reread the terminal size.
 - `SetFrameClock(clock *element.AnimationClock, now func() time.Time)` replaces the animation clock and time source before `Render`. The clock type comes from `pkg/element`.

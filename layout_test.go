@@ -77,15 +77,22 @@ func TestConstructors(t *testing.T) {
 		}
 	})
 
-	t.Run("Button wires its press label to OnClick", func(t *testing.T) {
+	t.Run("Button pads a bold label inside a clickable box", func(t *testing.T) {
 		pressed := 0
 		btn := Button("Go", func() { pressed++ })
-		text, ok := btn.(Text)
+		box, ok := btn.(Box)
 		if !ok {
-			t.Fatalf("Button() = %T, want Text", btn)
+			t.Fatalf("Button() = %T, want Box", btn)
 		}
-		if text.Child != " Go " {
-			t.Fatalf("Button child = %q, want padded label", text.Child)
+		if box.Style.Padding != (Padding{Left: 1, Right: 1}) {
+			t.Fatalf("Button padding = %+v, want one cell on each side", box.Style.Padding)
+		}
+		if len(box.Children) != 1 {
+			t.Fatalf("Button children = %d, want 1", len(box.Children))
+		}
+		text, ok := box.Children[0].(Text)
+		if !ok || text.Child != "Go" || !text.Style.Bold {
+			t.Fatalf("Button label = %#v, want bold Go Text", box.Children[0])
 		}
 		node := element.Node{Element: btn, Rect: element.Rect{Width: 4, Height: 1}, Ink: element.Rect{Width: 4, Height: 1}}
 		if !node.ClickAt(element.Point{X: 1, Y: 0}) {
