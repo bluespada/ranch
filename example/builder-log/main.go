@@ -296,7 +296,7 @@ func formatCount(n int) string {
 }
 
 func main() {
-	render, err := ranch.New(ranch.Options{ScreenMode: ranch.AltRenderer, MaxFPS: 30})
+	render, err := ranch.New(ranch.Options{ScreenMode: ranch.AltRenderer, MaxFPS: 30, DisableMouse: false})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "builder-log:", err)
 		os.Exit(1)

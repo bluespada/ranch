@@ -77,6 +77,26 @@ func TestLogViewRendersAndJumpsToTheBottom(t *testing.T) {
 	}
 }
 
+func TestMouseWheelScrollsTheLog(t *testing.T) {
+	app := NewApp()
+	h := rentest.Render(t, app, rentest.Size{Width: 80, Height: 24})
+	defer h.Close()
+	h.Wheel(1)
+	if !h.WaitFor(func() bool { return app.offset.Get() > 0 }) {
+		t.Fatalf("wheel offset = %d, want positive", app.offset.Get())
+	}
+}
+
+func TestScrollbarDragScrollsTheLog(t *testing.T) {
+	app := NewApp()
+	h := rentest.Render(t, app, rentest.Size{Width: 80, Height: 24})
+	defer h.Close()
+	h.Drag(rentest.Point{X: 77, Y: 4}, rentest.Point{X: 77, Y: 16})
+	if !h.WaitFor(func() bool { return app.offset.Get() > 0 }) {
+		t.Fatalf("drag offset = %d, want positive", app.offset.Get())
+	}
+}
+
 func TestGeneratedRowsCoverTheHugeLog(t *testing.T) {
 	app := newTestApp(20)
 	for _, i := range []int{0, 96, 1_000_000, totalLines - 1} {

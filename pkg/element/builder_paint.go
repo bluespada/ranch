@@ -383,7 +383,11 @@ func (b *Builder) paintChild(id BuilderNodeID, rect Rect, p *Painter) {
 	if len(sub.children) == 0 {
 		ink = ink.Intersect(clip)
 	}
-	p.children = append(p.children, Node{Element: b.Element(id), Rect: absolute, Ink: ink, Env: env, Children: sub.children})
+	var element Element = b.Element(id)
+	if n := b.node(id); n != nil && n.custom != nil {
+		element = n.custom
+	}
+	p.children = append(p.children, Node{Element: element, Rect: absolute, Ink: ink, Env: env, Children: sub.children})
 }
 
 func (b *Builder) paintBuilderTable(id BuilderNodeID, p *Painter) {
