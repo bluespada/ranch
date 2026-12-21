@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-var scenarioNames = []string{"flood", "animation", "diff", "unicode", "latency", "resize", "memory"}
+var scenarioNames = []string{"flood", "animation", "diff", "unicode", "latency", "resize", "memory", "files", "editor", "dashboard", "modal", "palette", "autoscroll"}
 
 type options struct {
 	cols       int
@@ -90,6 +90,18 @@ func main() {
 			rep = runResize(exe, opts)
 		case "memory":
 			rep = runMemory(exe, opts)
+		case "files":
+			rep = runFiles(exe, opts)
+		case "editor":
+			rep = runEditor(exe, opts)
+		case "dashboard":
+			rep = runDashboard(exe, opts)
+		case "modal":
+			rep = runModal(exe, opts)
+		case "palette":
+			rep = runPalette(exe, opts)
+		case "autoscroll":
+			rep = runAutoscroll(exe, opts)
 		default:
 			fmt.Fprintf(os.Stderr, "bench: unknown scenario %q\nscenarios: %s\n", name, strings.Join(scenarioNames, ", "))
 			os.Exit(2)
@@ -167,11 +179,68 @@ func (r *report) print() {
 func launch(exe, scenario string, extraEnv []string, cols, rows int) (*ptyProcess, *liveScreen, error) {
 	env := append(os.Environ(), "RANCH_BENCH_SCENARIO="+scenario)
 	env = append(env, extraEnv...)
-	proc, err := startPTY(exe, nil, env, cols, rows)
+	client, childEnd, err := openTelemetryPair()
 	if err != nil {
 		return nil, nil, err
 	}
+	env = append(env, "RANCH_BENCH_TELEMETRY_FD=3")
+	proc, err := startPTY(exe, nil, env, cols, rows, childEnd)
+	_ = childEnd.Close()
+	if err != nil {
+		client.Close()
+		return nil, nil, err
+	}
+	proc.telemetry = client
 	return proc, newLiveScreen(cols, rows, proc), nil
+}
+
+// waitChildFrames polls the child's telemetry until it reports want completed
+// frames or the timeout passes.
+func waitChildFrames(proc *ptyProcess, want uint64, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if stats, ok := proc.SampleStats(); ok && stats.Frames >= want {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// addRuntimeMetrics appends the child's allocation, GC, and frame-operation
+// metrics for the window between two runtime samples. One op is one completed
+// render frame, matching the per-op units of Go benchmarks.
+func addRuntimeMetrics(rep *report, start, end childStats, elapsed time.Duration, ok bool) {
+	if !ok {
+		rep.note("child runtime telemetry unavailable")
+		return
+	}
+	frames := end.Frames - start.Frames
+	allocs := end.Allocs - start.Allocs
+	allocBytes := end.AllocBytes - start.AllocBytes
+	gcCycles := end.GCCycles - start.GCCycles
+	gcPauseMs := float64(end.GCPauseNs-start.GCPauseNs) / 1e6
+	gcCPU := end.GCCPUSeconds - start.GCCPUSeconds
+	totalCPU := end.TotalCPUSeconds - start.TotalCPUSeconds
+	ops := max(frames, 1)
+	seconds := max(elapsed.Seconds(), 0.001)
+	rep.metric("ops: %d", frames)
+	rep.metric("ops_sec: %.1f", float64(frames)/seconds)
+	rep.metric("allocs: %d", allocs)
+	rep.metric("alloc_bytes: %d", allocBytes)
+	rep.metric("allocs_per_op: %.1f", float64(allocs)/float64(ops))
+	rep.metric("alloc_bytes_per_op: %.0f", float64(allocBytes)/float64(ops))
+	rep.metric("frees: %d", end.Frees-start.Frees)
+	rep.metric("gc_cycles: %d", gcCycles)
+	rep.metric("gc_pause_ms: %.2f", gcPauseMs)
+	if totalCPU > 0 {
+		rep.metric("gc_cpu_fraction: %.4f", gcCPU/totalCPU)
+	}
+	rep.metric("heap_alloc_mib: %.1f", float64(end.HeapAlloc)/(1<<20))
+	rep.metric("heap_sys_mib: %.1f", float64(end.HeapSys)/(1<<20))
+	rep.metric("runtime_sys_mib: %.1f", float64(end.Sys)/(1<<20))
 }
 
 func msSince(t time.Time) float64 {
@@ -240,6 +309,7 @@ func runFlood(exe string, opts options) *report {
 		rep.check("first_frame", false, "no flood header on the reference screen")
 		return rep
 	}
+	statsStart, statsOK := proc.SampleStats()
 	startSnap, _, _, _ := live.snapshot()
 	startProduced, _ := fieldInt(startSnap, 0, "produced")
 	startBytes := live.bytesNow()
@@ -313,6 +383,7 @@ func runFlood(exe string, opts options) *report {
 		}
 	}
 	finalSnap, finalBytes, _, panics := live.snapshot()
+	statsEnd, statsEndOK := proc.SampleStats()
 	finalKeys, _ := fieldInt(finalSnap, 0, "keys")
 	finalProduced, _ := fieldInt(finalSnap, 0, "produced")
 	delta := max(pausedProduced-startProduced, 0)
@@ -322,6 +393,7 @@ func runFlood(exe string, opts options) *report {
 	rep.metric("key_latency_under_flood_ms: %s", formatLatency(during))
 	rep.metric("key_latency_idle_ms: %s", formatLatency(idle))
 	rep.metric("produced_final: %d", finalProduced)
+	addRuntimeMetrics(rep, statsStart, statsEnd, time.Since(startTime), statsOK && statsEndOK)
 	rep.check("responded_to_keys_during_flood", len(during) == probes, "%d/%d probes answered within 2s", len(during), probes)
 	rep.check("producer_paused", stable, "produced stable at %d", lastProduced)
 	rep.check("no_lost_keys", int(finalKeys) == sent, "keys=%d want %d", finalKeys, sent)
@@ -345,6 +417,7 @@ func runAnimation(exe string, opts options) *report {
 	}
 	rep.check("first_frame_size", snapshotContains(snap, fmt.Sprintf("size=%dx%d", opts.cols, opts.rows)), "frame header reports size=%dx%d", opts.cols, opts.rows)
 	cpu0, _ := procCPUSeconds(proc.PID())
+	statsStart, statsOK := proc.SampleStats()
 	startBytes := live.bytesNow()
 	start := time.Now()
 	deadline := start.Add(opts.duration)
@@ -373,6 +446,7 @@ func runAnimation(exe string, opts options) *report {
 	}
 	elapsed := time.Since(start).Seconds()
 	cpu1, _ := procCPUSeconds(proc.PID())
+	statsEnd, statsEndOK := proc.SampleStats()
 	_, _, clears, panics := live.snapshot()
 	bytes := live.bytesNow() - startBytes
 	_, _, _, maxInterval := summarizeLatency(intervals)
@@ -385,6 +459,7 @@ func runAnimation(exe string, opts options) *report {
 	rep.metric("bytes_sec: %.0f", float64(bytes)/max(elapsed, 0.001))
 	rep.metric("bytes_per_update: %.0f", float64(bytes)/max(float64(updates), 1))
 	rep.metric("screen_clears: %d", clears)
+	addRuntimeMetrics(rep, statsStart, statsEnd, time.Since(start), statsOK && statsEndOK)
 	rep.check("animation_advanced", updates > 0, "%d displayed frame changes", updates)
 	rep.check("no_long_stall", updates == 0 || maxInterval < 1000, "longest frame gap %.2fms", maxInterval)
 	rep.check("process_alive", proc.Alive(), "child running after measurement")
@@ -406,6 +481,8 @@ func runDiff(exe string, opts options) *report {
 		return rep
 	}
 	live.waitQuiet(40*time.Millisecond, 2*time.Second)
+	statsStart, statsOK := proc.SampleStats()
+	metricsStart := time.Now()
 	base, baseBytes, _, _ := live.snapshot()
 	if _, err := proc.Write([]byte("1")); err != nil {
 		rep.check("single_write", false, "%v", err)
@@ -441,6 +518,7 @@ func runDiff(exe string, opts options) *report {
 	}
 	live.waitQuiet(80*time.Millisecond, 3*time.Second)
 	fullSnap, fullBytesNow, _, panics := live.snapshot()
+	statsEnd, statsEndOK := proc.SampleStats()
 	fullBytes := fullBytesNow - preFullBytes
 	fullCells := changedCells(preFull, fullSnap)
 	totalCells := fullSnap.width * fullSnap.height
@@ -454,6 +532,7 @@ func runDiff(exe string, opts options) *report {
 		rep.metric("single_to_full_ratio: %.5f", float64(singleBytes)/float64(fullBytes))
 	}
 	rep.metric("bytes_per_changed_cell_full: %.2f", float64(fullBytes)/max(float64(fullCells), 1))
+	addRuntimeMetrics(rep, statsStart, statsEnd, time.Since(metricsStart), statsOK && statsEndOK)
 	rep.check("single_cell_update_seen", singleOK, "header reported bit=1")
 	rep.check("single_cell_touched_one_cell", singleCells == 1, "changed cells=%d", singleCells)
 	rep.check("single_cell_bytes_minimal", singleBytes > 0 && singleBytes <= 64, "PTY bytes for one changed cell=%d", singleBytes)
@@ -514,12 +593,29 @@ func runUnicode(exe string, opts options) *report {
 			}
 		}
 	}
+	statsStart, statsOK := proc.SampleStats()
+	metricsStart := time.Now()
+	probes := max(opts.probes, 1)
+	redraws := 0
+	for i := 0; i < probes; i++ {
+		if _, err := proc.Write([]byte("x")); err != nil {
+			break
+		}
+		if waitChildFrames(proc, statsStart.Frames+uint64(i+1), 2*time.Second) {
+			redraws++
+		}
+	}
+	statsEnd, statsEndOK := proc.SampleStats()
+	finalSnap, _, _, finalPanics := live.snapshot()
 	rep.metric("box_width: %d", boxW)
+	rep.metric("redraw_probes: %d", probes)
 	rep.metric("right_border_columns: %v", rightPositions)
+	addRuntimeMetrics(rep, statsStart, statsEnd, time.Since(metricsStart), statsOK && statsEndOK)
 	rep.check("left_border_intact", leftOK, "left border at column 0 on all content rows")
 	rep.check("right_border_column", aligned, "right border at column %d on all content rows", boxW-1)
 	rep.check("top_bottom_corners", topOK && bottomOK, "top=%t bottom=%t", topOK, bottomOK)
 	rep.check("content_stays_inside_box", outsideClean, "no cells outside columns 0..%d", boxW-1)
+	rep.check("redraw_probes_answered", redraws == probes, "%d/%d key probes rendered a frame", redraws, probes)
 	for _, token := range []string{
 		"cjk: 日本語テキスト 中文 한국어 abc",
 		"emoji: 👨‍👩‍👧‍👦 👍🏽 🇺🇸 ok",
@@ -527,9 +623,9 @@ func runUnicode(exe string, opts options) *report {
 		"bidi: Hello שלום مرحبا world ok",
 		"end marker: unicode check done",
 	} {
-		rep.check("row_content: "+strings.Split(token, ":")[0], snapshotContains(snap, token), "expected text %q", token)
+		rep.check("row_content: "+strings.Split(token, ":")[0], snapshotContains(finalSnap, token), "expected text %q", token)
 	}
-	rep.check("no_panic_output", !panics, "scan of child output for panic markers")
+	rep.check("no_panic_output", !panics && !finalPanics, "scan of child output for panic markers")
 	if !aligned || !topOK || !bottomOK {
 		for y := 0; y <= inner+1 && y < snap.height; y++ {
 			rep.note("row %d: %q", y, snap.text(y))
@@ -552,6 +648,8 @@ func runLatency(exe string, opts options) *report {
 		rep.check("first_frame", false, "no latency header on the reference screen")
 		return rep
 	}
+	statsStart, statsOK := proc.SampleStats()
+	metricsStart := time.Now()
 	probes := max(opts.probes, 1)
 	sent := 0
 	var idle []float64
@@ -623,6 +721,7 @@ func runLatency(exe string, opts options) *report {
 		postOK = true
 	}
 	postLatency := msSince(postStart)
+	statsEnd, statsEndOK := proc.SampleStats()
 	finalSnap, _, _, panics := live.snapshot()
 	finalKeys, _ := fieldInt(finalSnap, 0, "keys")
 	expectedTotal := probes + burst + 1
@@ -633,6 +732,7 @@ func runLatency(exe string, opts options) *report {
 	rep.metric("burst_throughput_keys_sec: %.0f", float64(burst)/max(burstElapsed.Seconds(), 0.001))
 	rep.metric("post_burst_key_latency_ms: %.2f", postLatency)
 	rep.metric("final_keys: %d", finalKeys)
+	addRuntimeMetrics(rep, statsStart, statsEnd, time.Since(metricsStart), statsOK && statsEndOK)
 	rep.check("idle_probes_answered", len(idle) == probes, "%d/%d probes within 2s", len(idle), probes)
 	rep.check("burst_settled", settled && int(finalBurstKeys) == expectedBurst, "keys=%d want %d", finalBurstKeys, expectedBurst)
 	rep.check("post_burst_responded", postOK, "probe answered=%t latency=%.2fms", postOK, postLatency)
@@ -654,6 +754,8 @@ func runResize(exe string, opts options) *report {
 		rep.check("first_frame", false, "no resize app header on the reference screen")
 		return rep
 	}
+	statsStart, statsOK := proc.SampleStats()
+	metricsStart := time.Now()
 	storm := max(opts.storm, 1)
 	start := time.Now()
 	for i := 0; i < storm; i++ {
@@ -691,6 +793,7 @@ func runResize(exe string, opts options) *report {
 	}
 	settleMs := msSince(finalStart)
 	stormMs := float64(time.Since(start).Microseconds()) / 1000.0
+	statsEnd, statsEndOK := proc.SampleStats()
 	_, _, clears, panics := live.snapshot()
 	sizeRendered := sizeOK && snapshotContains(finalSnap, want)
 	borderOK := sizeOK && borderIntact(finalSnap)
@@ -698,6 +801,7 @@ func runResize(exe string, opts options) *report {
 	rep.metric("storm_ms: %.1f", stormMs)
 	rep.metric("settle_ms: %.2f", settleMs)
 	rep.metric("screen_clears: %d", clears)
+	addRuntimeMetrics(rep, statsStart, statsEnd, time.Since(metricsStart), statsOK && statsEndOK)
 	rep.check("process_alive", proc.Alive(), "child running after storm")
 	rep.check("no_panic_output", !panics, "scan of child output for panic markers")
 	rep.check("final_size_rendered", sizeRendered, "reference screen reports %s", want)
@@ -778,6 +882,8 @@ func runMemory(exe string, opts options) *report {
 	total, _ := fieldInt(firstSnap, 0, "total")
 	firstLine, _ := fieldInt(firstSnap, 0, "line")
 	rssFirst, _ := procRSSBytes(proc.PID())
+	statsStart, statsOK := proc.SampleStats()
+	metricsStart := time.Now()
 	rows := max(opts.rows-1, 1)
 	expectedBottom := max(total-int64(rows), 0)
 
@@ -811,12 +917,14 @@ func runMemory(exe string, opts options) *report {
 	}
 	rssMiB := func(v int64) float64 { return float64(v) / (1 << 20) }
 	deltaRSS := rssAfter - rssFirst
+	statsEnd, statsEndOK := proc.SampleStats()
 	rep.metric("records: %d", total)
 	rep.metric("time_to_first_frame_ms: %.2f", firstMs)
 	rep.metric("rss_first_mib: %.1f", rssMiB(rssFirst))
 	rep.metric("rss_after_jump_mib: %.1f", rssMiB(rssAfter))
 	rep.metric("rss_delta_mib: %.1f", rssMiB(deltaRSS))
 	rep.metric("jump_latency_ms: %.2f", jumpMs)
+	addRuntimeMetrics(rep, statsStart, statsEnd, time.Since(metricsStart), statsOK && statsEndOK)
 	rep.check("first_frame_line_zero", ok && firstLine == 0 && total > 0, "line=%d total=%d", firstLine, total)
 	rep.check("bottom_jump_reached", bottomOK, "line=%d row1_prefix=%q want %q", expectedBottom, jumpSnap.text(1), bottomPrefix)
 	rep.check("top_reset_reached", topOK, "row 1 starts with 00000000 after g")

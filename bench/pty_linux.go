@@ -17,11 +17,12 @@ import (
 // talks to it through the master side, which is what a real terminal emulator
 // would consume and write to.
 type ptyProcess struct {
-	master *os.File
-	cmd    *exec.Cmd
-	done   chan struct{}
-	err    error
-	once   sync.Once
+	master    *os.File
+	cmd       *exec.Cmd
+	done      chan struct{}
+	err       error
+	once      sync.Once
+	telemetry *telemetryClient
 }
 
 type ptyWinsize struct {
@@ -60,7 +61,7 @@ func setWinsize(file *os.File, cols, rows int) error {
 	return nil
 }
 
-func startPTY(exe string, args, env []string, cols, rows int) (*ptyProcess, error) {
+func startPTY(exe string, args, env []string, cols, rows int, extraFiles ...*os.File) (*ptyProcess, error) {
 	master, slave, err := openPTY()
 	if err != nil {
 		return nil, err
@@ -75,6 +76,7 @@ func startPTY(exe string, args, env []string, cols, rows int) (*ptyProcess, erro
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
+	cmd.ExtraFiles = extraFiles
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {
 		master.Close()
@@ -127,6 +129,13 @@ func (p *ptyProcess) WaitError() error {
 	}
 }
 
+// SampleStats requests a runtime snapshot from the child. The first request
+// waits for the child to start its telemetry responder, so the timeout covers
+// process startup as well as the round trip.
+func (p *ptyProcess) SampleStats() (childStats, bool) {
+	return p.telemetry.Sample()
+}
+
 // Close asks the child to quit with Control-C, then kills it if it does not
 // leave, so an application that handles Ctrl+C can restore its terminal.
 func (p *ptyProcess) Close() {
@@ -146,5 +155,8 @@ func (p *ptyProcess) Close() {
 			}
 		}
 		_ = p.master.Close()
+		if p.telemetry != nil {
+			p.telemetry.Close()
+		}
 	})
 }

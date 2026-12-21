@@ -540,6 +540,10 @@ func runChild() {
 		os.Exit(2)
 	}
 	defer rend.Close()
+	stopTelemetry := startChildTelemetry(func() uint64 { return rend.Frames() })
+	if stopTelemetry != nil {
+		defer stopTelemetry()
+	}
 
 	var app any
 	switch scenario {
@@ -561,6 +565,18 @@ func runChild() {
 			recordSize = 64
 		}
 		app = newMemoryApp(os.Getenv("RANCH_BENCH_DATA_FILE"), recordSize)
+	case "files":
+		app = newFilesApp()
+	case "editor":
+		app = newEditorApp()
+	case "dashboard":
+		app = newDashboardApp()
+	case "modal":
+		app = newModalApp()
+	case "palette":
+		app = newPaletteApp()
+	case "autoscroll":
+		app = newAutoscrollApp(rend)
 	default:
 		fmt.Fprintln(os.Stderr, "bench child: unknown scenario", scenario)
 		os.Exit(2)
