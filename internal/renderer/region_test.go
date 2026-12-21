@@ -9,9 +9,15 @@ import (
 	"github.com/bluespada/ranch/pkg/style"
 )
 
+func emptyRegion(width, height int) renderer.Region {
+	region := renderer.FullRegion(width, height)
+	region.Clear()
+	return region
+}
+
 func TestRegion(t *testing.T) {
 	t.Run("should_clip_rects_to_the_frame_and_report_them_merged", func(t *testing.T) {
-		region := renderer.NewRegion(10, 10)
+		region := emptyRegion(10, 10)
 
 		region.Add(element.Rect{X: 1, Y: 2, Width: 3, Height: 1})
 		region.Add(element.Rect{X: 4, Y: 2, Width: 3, Height: 1})
@@ -24,7 +30,7 @@ func TestRegion(t *testing.T) {
 	})
 
 	t.Run("should_drop_a_rect_that_never_overlaps_the_frame", func(t *testing.T) {
-		region := renderer.NewRegion(10, 10)
+		region := emptyRegion(10, 10)
 
 		region.Add(element.Rect{X: 20, Y: 20, Width: 2, Height: 2})
 
@@ -34,7 +40,7 @@ func TestRegion(t *testing.T) {
 	})
 
 	t.Run("should_keep_rects_unchanged_when_the_size_is_unbounded", func(t *testing.T) {
-		region := renderer.NewRegion(0, 0)
+		region := emptyRegion(0, 0)
 		rect := element.Rect{X: 50, Y: 60, Width: 2, Height: 2}
 
 		region.Add(rect)
@@ -46,13 +52,13 @@ func TestRegion(t *testing.T) {
 	})
 
 	t.Run("should_report_full_after_mark_full_and_drop_rects", func(t *testing.T) {
-		region := renderer.NewRegion(10, 10)
+		region := emptyRegion(10, 10)
 		region.Add(element.Rect{X: 0, Y: 0, Width: 2, Height: 2})
 
 		region.Full()
 
-		if !region.IsFull() {
-			t.Fatalf("IsFull() = false, want true")
+		if region.Empty() {
+			t.Fatalf("Empty() = true, want a full region")
 		}
 		if region.Rects() != nil {
 			t.Fatalf("Rects() = %v, want nil for a full region", region.Rects())
@@ -60,22 +66,22 @@ func TestRegion(t *testing.T) {
 	})
 
 	t.Run("should_ignore_add_after_mark_full", func(t *testing.T) {
-		region := renderer.NewRegion(10, 10)
+		region := emptyRegion(10, 10)
 		region.Full()
 
 		region.Add(element.Rect{X: 0, Y: 0, Width: 2, Height: 2})
 		region.Clear()
 
-		if !region.Empty() || region.IsFull() {
-			t.Fatalf("after Clear: Empty() = %v IsFull() = %v, want empty and not full, rects %v", region.Empty(), region.IsFull(), region.Rects())
+		if !region.Empty() {
+			t.Fatalf("after Clear: Empty() = false, want empty, rects %v", region.Rects())
 		}
 	})
 
 	t.Run("should_cover_the_frame_when_created_full", func(t *testing.T) {
 		region := renderer.FullRegion(4, 3)
 
-		if !region.IsFull() || region.Empty() {
-			t.Fatalf("IsFull() = %v Empty() = %v, want full and not empty", region.IsFull(), region.Empty())
+		if region.Empty() {
+			t.Fatalf("Empty() = true, want a full region")
 		}
 	})
 }
@@ -134,7 +140,7 @@ func TestBufferDamageHintAndFrameDelta(t *testing.T) {
 
 		delta, ok := buffer.FrameDelta(previous)
 
-		if !ok || delta.Full || delta.Region.IsFull() || len(delta.Region.Rects()) != 0 {
+		if !ok || delta.Full || !delta.Region.Empty() || len(delta.Region.Rects()) != 0 {
 			t.Fatalf("FrameDelta() = %+v, %v, want no damage", delta, ok)
 		}
 	})

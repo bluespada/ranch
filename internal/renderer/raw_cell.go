@@ -3,23 +3,47 @@ package renderer
 import (
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
+	"github.com/bluespada/ranch/internal/sheep"
 	"github.com/bluespada/ranch/pkg/style"
 )
 
 // rawCell is the pointer-free cell stored in the off-heap frame grid. Links are
 // interned to uint32 ids so the grid contains no Go pointers and the garbage
 // collector never scans it.
+//
+// The fields are laid out as three complete 64-bit words so the SIMD kernels
+// can compare whole cells as bytes. The blank field makes the tail padding
+// explicit and always zero, so a byte comparison sees the same equality as the
+// field comparison.
 type rawCell struct {
 	Rune  rune
 	Fg    style.Color
 	Bg    style.Color
-	Attrs style.Attrs
 	Link  uint32
+	Attrs style.Attrs
 	Wide  bool
+	_     [5]byte
 }
 
 var blankRaw = rawCell{Rune: ' '}
+
+// asTriples views a cell slice as the three-word cells the sheep kernels read.
+// rawCell is exactly 24 bytes with no implicit padding, checked by
+// TestRawCellLayoutIsThreeZeroPaddedWords.
+func asTriples(cells []rawCell) []sheep.Triple {
+	if len(cells) == 0 {
+		return nil
+	}
+	return unsafe.Slice((*sheep.Triple)(unsafe.Pointer(&cells[0])), len(cells))
+}
+
+func rawTriple(c rawCell) sheep.Triple {
+	return *(*sheep.Triple)(unsafe.Pointer(&c))
+}
+
+var blankTriple = rawTriple(blankRaw)
 
 var (
 	linkIDs   sync.Map
@@ -57,12 +81,16 @@ func linkText(id uint32) string {
 }
 
 func rawFrom(r rune, st style.Style, wide bool) rawCell {
+	var link uint32
+	if st.Link != "" {
+		link = internLink(st.Link)
+	}
 	return rawCell{
 		Rune:  r,
 		Fg:    st.Fg,
 		Bg:    st.Bg,
 		Attrs: st.Attrs,
-		Link:  internLink(st.Link),
+		Link:  link,
 		Wide:  wide,
 	}
 }

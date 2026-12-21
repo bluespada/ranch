@@ -104,19 +104,7 @@ func TestBufferRemainingBranches(t *testing.T) {
 	})
 }
 
-func TestBufferPrepareReuseAndFrameDeltaEdges(t *testing.T) {
-	t.Run("should_copy_into_a_reuse_buffer_on_prepare", func(t *testing.T) {
-		previous := NewBuffer(3, 1)
-		previous.Set(1, 0, 'a', style.Style{})
-		reuse := NewReuseBuffer(3, 1)
-
-		reuse.Prepare(previous, 3, 1)
-
-		if got := reuse.Cell(1, 0).Rune; got != 'a' {
-			t.Fatalf("Cell(1,0) = %q, want the copied a", got)
-		}
-	})
-
+func TestBufferPrepareFrameDeltaEdges(t *testing.T) {
 	t.Run("should_compute_extents_when_the_previous_extents_do_not_match", func(t *testing.T) {
 		previous := NewBuffer(3, 2)
 		previous.Set(2, 0, 'x', style.Style{})
@@ -155,8 +143,7 @@ func TestBufferPrepareReuseAndFrameDeltaEdges(t *testing.T) {
 
 func TestBoundsHelpersAndSelectionClamps(t *testing.T) {
 	t.Run("should_report_count_for_a_full_region", func(t *testing.T) {
-		region := NewRegion(4, 2)
-		region.Full()
+		region := FullRegion(4, 2)
 
 		if got := region.count(4, 2); got != 8 {
 			t.Fatalf("count(4, 2) = %d, want 8 for a full region", got)

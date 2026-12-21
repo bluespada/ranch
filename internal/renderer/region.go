@@ -13,12 +13,6 @@ type Region struct {
 	height int
 }
 
-// NewRegion returns a region clipped to width by height. A non-positive size
-// leaves the region unbounded.
-func NewRegion(width, height int) Region {
-	return Region{width: width, height: height, clips: width > 0 && height > 0}
-}
-
 // Add includes rect in the region. When a frame size is set, rects are clipped
 // to it; a rect outside an unset frame is treated as full-frame damage.
 func (r *Region) Add(rect element.Rect) {
@@ -46,11 +40,6 @@ func (r *Region) Clear() {
 	r.rects = nil
 }
 
-// IsFull reports whether the region covers the whole frame.
-func (r *Region) IsFull() bool {
-	return r.full
-}
-
 // Empty reports whether the region covers nothing.
 func (r *Region) Empty() bool {
 	return !r.full && len(r.rects) == 0
@@ -73,7 +62,12 @@ func FullRegion(width, height int) Region {
 // Neighbouring rectangles sharing a horizontal edge or a vertical edge become
 // one rectangle, which keeps the row list small for long runs of damage.
 func mergeRects(rects []element.Rect) []element.Rect {
-	merged := make([]element.Rect, 0, len(rects))
+	return mergeRectsInto(make([]element.Rect, 0, len(rects)), rects)
+}
+
+// mergeRectsInto appends rects to dst and merges touching ones in place, so a
+// caller with scratch storage does not allocate the merged list.
+func mergeRectsInto(merged []element.Rect, rects []element.Rect) []element.Rect {
 	for _, rect := range rects {
 		if rect.Width <= 0 || rect.Height <= 0 {
 			continue
@@ -130,7 +124,12 @@ func (r Region) count(width, height int) int {
 		return width * height
 	}
 	total := 0
-	for _, rect := range mergeRects(r.rects) {
+	var scratch [64]element.Rect
+	merged := scratch[:0]
+	if len(r.rects) > cap(scratch) {
+		merged = make([]element.Rect, 0, len(r.rects))
+	}
+	for _, rect := range mergeRectsInto(merged, r.rects) {
 		if rect.Width > 0 && rect.Height > 0 {
 			total += rect.Width * rect.Height
 		}

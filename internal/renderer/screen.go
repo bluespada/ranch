@@ -2,7 +2,6 @@ package renderer
 
 import (
 	"io"
-	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -27,8 +26,14 @@ type Writer struct {
 	inline bool
 	style  style.Style
 	link   string
-	row    int
-	col    int
+	// raw* mirror the current style fields in rawCell form so a span of raw
+	// cells can compare appearance without materializing a style.Style per cell.
+	rawFg    style.Color
+	rawBg    style.Color
+	rawAttrs style.Attrs
+	rawLink  uint32
+	row      int
+	col      int
 	// wrapped reports that the last write filled the row, so the terminal holds
 	// its cursor on the last column with a pending wrap.
 	wrapped     bool
@@ -169,6 +174,10 @@ func previousExtentOf(previous *Buffer, y int) int {
 	if previous == nil || y >= previous.height {
 		return 0
 	}
+	if previous.markCount == 0 {
+		start := y * previous.width
+		return sheep.Extent(asTriples(previous.cells[start:start+previous.width]), blankTriple)
+	}
 	extent := 0
 	for x := previous.width - 1; x >= 0; x-- {
 		index := y*previous.width + x
@@ -188,13 +197,24 @@ func (w *Writer) writeDeltaSpan(previous, next *Buffer, span Span, prevExtents [
 	if err := w.move(span.Y, span.X); err != nil {
 		return err
 	}
+	frame := w.frame
 	col := span.X
+	hasMarks := next.markCount != 0
 	for i, cell := range cells {
 		if cell.Wide {
 			continue
 		}
-		marks := next.MarksAt(span.X+i, span.Y)
-		w.writeCell(cell.cell(), marks)
+		marks := ""
+		if hasMarks {
+			marks = next.MarksAt(span.X+i, span.Y)
+		}
+		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
+			cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
+			frame = append(frame, byte(cell.Rune))
+			col++
+			continue
+		}
+		frame = w.appendRawCell(frame, cell, marks)
 		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
@@ -203,10 +223,11 @@ func (w *Writer) writeDeltaSpan(previous, next *Buffer, span Span, prevExtents [
 	}
 	w.finishSpan(col, next.width)
 	if erase {
-		w.resetLinkIfNeeded()
-		w.resetStyleIfNeeded()
-		w.frame = append(w.frame, eraseLine...)
+		frame = w.closeLink(frame)
+		frame = w.closeStyle(frame)
+		frame = append(frame, eraseLine...)
 	}
+	w.frame = frame
 	return nil
 }
 
@@ -233,15 +254,18 @@ func trimDeltaSpan(previous, next *Buffer, span Span, prevExtents []int) ([]rawC
 		previousExtent = previousExtentOf(previous, span.Y)
 	}
 	kept := len(span.Cells)
-	hasMarks := next.markCount != 0
-	for kept > 0 {
-		if cellHasContent(span.Cells[kept-1]) {
-			break
+	if next.markCount == 0 {
+		kept = sheep.Extent(asTriples(span.Cells), blankTriple)
+	} else {
+		for kept > 0 {
+			if cellHasContent(span.Cells[kept-1]) {
+				break
+			}
+			if next.MarksAt(span.X+kept-1, span.Y) != "" {
+				break
+			}
+			kept--
 		}
-		if hasMarks && next.MarksAt(span.X+kept-1, span.Y) != "" {
-			break
-		}
-		kept--
 	}
 	extent := next.RowExtent(span.Y)
 	if span.X >= extent {
@@ -369,22 +393,10 @@ func rowDiffBounds(previous, next *Buffer, y int) (int, int) {
 	end := start + next.width
 	previousRow := previous.cells[start:end]
 	nextRow := next.cells[start:end]
-	first, last := -1, -1
 	if previous.markCount == 0 && next.markCount == 0 {
-		if slices.Equal(previousRow, nextRow) {
-			return -1, -1
-		}
-		for x := range nextRow {
-			if previousRow[x] == nextRow[x] {
-				continue
-			}
-			if first < 0 {
-				first = x
-			}
-			last = x
-		}
-		return first, last
+		return sheep.Bounds(asTriples(previousRow), asTriples(nextRow))
 	}
+	first, last := -1, -1
 	for x := range nextRow {
 		index := start + x
 		if previousRow[x] == nextRow[x] && previous.markAt(index) == next.markAt(index) {
@@ -407,31 +419,39 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 	w.row = 0
 	w.col = 0
 	size := next.Size()
-	var extents []int
-	if next.markCount == 0 {
-		extents = next.cacheExtents()
-	}
+	frame := w.frame
+	hasMarks := next.markCount != 0
+	width := next.width
 	for y := 0; y < size.Height; y++ {
 		if y > 0 {
-			w.frame = append(w.frame, '\r', '\n')
+			frame = append(frame, '\r', '\n')
 			w.row = y
 			w.col = 0
 		}
-		for x, extent := 0, next.RowExtent(y); x < extent; x++ {
-			cell := next.Cell(x, y)
+		start := y * width
+		extent := next.RowExtent(y)
+		row := next.cells[start : start+width]
+		for x := 0; x < extent; x++ {
+			cell := row[x]
 			if cell.Wide {
 				continue
 			}
 			marks := ""
-			if extents != nil || next.markCount != 0 {
+			if hasMarks {
 				marks = next.MarksAt(x, y)
 			}
-			w.writeCell(cell, marks)
+			if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
+				cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
+				frame = append(frame, byte(cell.Rune))
+				continue
+			}
+			frame = w.appendRawCell(frame, cell, marks)
 		}
 	}
-	w.resetLinkIfNeeded()
-	w.resetStyleIfNeeded()
-	w.frame = appendPosition(w.frame, max(park, 0))
+	frame = w.closeLink(frame)
+	frame = w.closeStyle(frame)
+	frame = appendPosition(frame, max(park, 0))
+	w.frame = frame
 	w.row = max(park, 0)
 	w.col = 0
 	w.wrapped = false
@@ -452,34 +472,46 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 func (w *Writer) WriteRowsAt(next *Buffer, from, rows, top int) error {
 	w.startFrame()
 	hasMarks := next.markCount != 0
+	frame := w.frame
+	width := next.width
 	for i := 0; i < rows; i++ {
 		row := top + i
-		w.frame = appendPosition(w.frame, row)
+		frame = appendPosition(frame, row)
 		w.row = row
 		w.col = 0
-		for x, extent := 0, next.RowExtent(from+i); x < extent; x++ {
-			cell := next.Cell(x, from+i)
+		bufferRow := from + i
+		start := bufferRow * width
+		extent := next.RowExtent(bufferRow)
+		cells := next.cells[start : start+width]
+		for x := 0; x < extent; x++ {
+			cell := cells[x]
 			if cell.Wide {
 				continue
 			}
 			marks := ""
 			if hasMarks {
-				marks = next.MarksAt(x, from+i)
+				marks = next.MarksAt(x, bufferRow)
 			}
-			w.writeCell(cell, marks)
+			if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
+				cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
+				frame = append(frame, byte(cell.Rune))
+				continue
+			}
+			frame = w.appendRawCell(frame, cell, marks)
 		}
-		w.resetLinkIfNeeded()
-		w.resetStyleIfNeeded()
-		w.frame = append(w.frame, eraseLine...)
+		frame = w.closeLink(frame)
+		frame = w.closeStyle(frame)
+		frame = append(frame, eraseLine...)
 	}
 	if w.inline {
 		if rows > 1 {
-			w.frame = appendCSI(w.frame, rows-1, 'A')
+			frame = appendCSI(frame, rows-1, 'A')
 		}
-		w.frame = append(w.frame, '\r')
+		frame = append(frame, '\r')
 		w.row = top
 		w.col = 0
 	}
+	w.frame = frame
 	w.wrapped = false
 	return w.endFrame()
 }
@@ -491,13 +523,24 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 	if err := w.move(span.Y-offset, span.X); err != nil {
 		return err
 	}
+	frame := w.frame
 	col := span.X
+	hasMarks := next.markCount != 0
 	for i, cell := range cells {
 		if cell.Wide {
 			continue
 		}
-		marks := next.MarksAt(span.X+i, span.Y)
-		w.writeCell(cell.cell(), marks)
+		marks := ""
+		if hasMarks {
+			marks = next.MarksAt(span.X+i, span.Y)
+		}
+		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
+			cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
+			frame = append(frame, byte(cell.Rune))
+			col++
+			continue
+		}
+		frame = w.appendRawCell(frame, cell, marks)
 		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
@@ -506,10 +549,11 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 	}
 	w.finishSpan(col, next.width)
 	if erase {
-		w.resetLinkIfNeeded()
-		w.resetStyleIfNeeded()
-		w.frame = append(w.frame, eraseLine...)
+		frame = w.closeLink(frame)
+		frame = w.closeStyle(frame)
+		frame = append(frame, eraseLine...)
 	}
+	w.frame = frame
 	return nil
 }
 
@@ -628,52 +672,82 @@ func appendPositionColumn(dst []byte, row, x int) []byte {
 	return append(dst, 'H')
 }
 
-// writeCell appends one cell, emitting the style and hyperlink sequences it needs
-// first and any zero-width marks stored for the cell after its rune.
-func (w *Writer) writeCell(cell Cell, marks string) {
+// appendCell appends one cell, emitting the style and hyperlink sequences it
+// needs first and any zero-width marks stored for the cell after its rune.
+func (w *Writer) appendCell(frame []byte, cell Cell, marks string) []byte {
 	if cell.Style.Link != w.link {
-		w.setLink(cell.Style.Link)
+		frame = w.appendLink(frame, cell.Style.Link)
 	}
 	st := cell.Style
 	st.Link = ""
 	if st.Fg != w.style.Fg || st.Bg != w.style.Bg || st.Attrs != w.style.Attrs {
-		sequence := w.sgrSequence(w.style, st)
+		frame = append(frame, w.sgrSequence(w.style, st)...)
 		w.style = st
-		w.frame = append(w.frame, sequence...)
 	}
 	if uint32(cell.Rune) < utf8.RuneSelf {
-		w.frame = append(w.frame, byte(cell.Rune))
+		frame = append(frame, byte(cell.Rune))
 	} else {
-		w.frame = utf8.AppendRune(w.frame, cell.Rune)
+		frame = utf8.AppendRune(frame, cell.Rune)
 	}
 	if marks != "" {
-		w.frame = append(w.frame, marks...)
+		frame = append(frame, marks...)
 	}
+	return frame
 }
 
-// setLink emits an OSC 8 hyperlink sequence opening link, or closing the active
+// appendRawCell appends one raw grid cell, updating the writer's raw style
+// fields so the next raw cell can compare without a style.Style conversion.
+func (w *Writer) appendRawCell(frame []byte, cell rawCell, marks string) []byte {
+	if cell.Link != w.rawLink {
+		link := ""
+		if cell.Link != 0 {
+			link = linkText(cell.Link)
+		}
+		w.rawLink = cell.Link
+		frame = w.appendLink(frame, link)
+	}
+	if cell.Fg != w.rawFg || cell.Bg != w.rawBg || cell.Attrs != w.rawAttrs {
+		st := style.Style{Fg: cell.Fg, Bg: cell.Bg, Attrs: cell.Attrs}
+		frame = append(frame, w.sgrSequence(w.style, st)...)
+		w.style = st
+		w.rawFg, w.rawBg, w.rawAttrs = cell.Fg, cell.Bg, cell.Attrs
+	}
+	if uint32(cell.Rune) < utf8.RuneSelf {
+		frame = append(frame, byte(cell.Rune))
+	} else {
+		frame = utf8.AppendRune(frame, cell.Rune)
+	}
+	if marks != "" {
+		frame = append(frame, marks...)
+	}
+	return frame
+}
+
+// appendLink emits an OSC 8 hyperlink sequence opening link, or closing the active
 // link when link is empty. Control characters are dropped from the target so a
 // URL cannot inject terminal sequences.
-func (w *Writer) setLink(link string) {
+func (w *Writer) appendLink(frame []byte, link string) []byte {
 	w.link = link
-	clean := make([]rune, 0, len(link))
+	frame = append(frame, "\x1b]8;;"...)
 	for _, r := range link {
 		if r < 0x20 || r == 0x7f {
 			continue
 		}
-		clean = append(clean, r)
+		frame = utf8.AppendRune(frame, r)
 	}
-	w.frame = append(w.frame, "\x1b]8;;"...)
-	w.frame = append(w.frame, string(clean)...)
-	w.frame = append(w.frame, "\x1b\\"...)
+	return append(frame, "\x1b\\"...)
 }
 
-// resetLinkIfNeeded closes the active hyperlink sequence.
-func (w *Writer) resetLinkIfNeeded() {
-	if w.link == "" {
-		return
+// closeLink closes the active hyperlink sequence.
+func (w *Writer) closeLink(frame []byte) []byte {
+	if w.link == "" && w.rawLink == 0 {
+		return frame
 	}
-	w.setLink("")
+	w.rawLink = 0
+	if w.link == "" {
+		return frame
+	}
+	return w.appendLink(frame, "")
 }
 
 // sgrSequence returns the escape sequence for the transition from previous to
@@ -723,24 +797,26 @@ func (w *Writer) startFrame() {
 	w.wrapped = false
 	w.style = style.Style{}
 	w.link = ""
+	w.rawFg, w.rawBg, w.rawAttrs, w.rawLink = 0, 0, 0, 0
 	w.frame = w.frame[:0]
 }
 
 // endFrame leaves the terminal with no active hyperlink or style and writes the
 // encoded frame.
 func (w *Writer) endFrame() error {
-	w.resetLinkIfNeeded()
-	w.resetStyleIfNeeded()
+	w.frame = w.closeLink(w.frame)
+	w.frame = w.closeStyle(w.frame)
 	return w.flush()
 }
 
-// resetStyleIfNeeded appends the reset sequence when the frame left a style on.
-func (w *Writer) resetStyleIfNeeded() {
+// closeStyle appends the reset sequence when the frame left a style on.
+func (w *Writer) closeStyle(frame []byte) []byte {
 	if w.style.IsDefault() {
-		return
+		return frame
 	}
 	w.style = style.Style{}
-	w.frame = append(w.frame, resetStyle...)
+	w.rawFg, w.rawBg, w.rawAttrs = 0, 0, 0
+	return append(frame, resetStyle...)
 }
 
 func (w *Writer) flush() error {
@@ -762,15 +838,18 @@ func (w *Writer) flush() error {
 // cursor, including cells this frame means to keep.
 func trimSpan(previous, next *Buffer, span Span) ([]rawCell, bool) {
 	kept := len(span.Cells)
-	hasMarks := next.markCount != 0
-	for kept > 0 {
-		if cellHasContent(span.Cells[kept-1]) {
-			break
+	if next.markCount == 0 {
+		kept = sheep.Extent(asTriples(span.Cells), blankTriple)
+	} else {
+		for kept > 0 {
+			if cellHasContent(span.Cells[kept-1]) {
+				break
+			}
+			if next.MarksAt(span.X+kept-1, span.Y) != "" {
+				break
+			}
+			kept--
 		}
-		if hasMarks && next.MarksAt(span.X+kept-1, span.Y) != "" {
-			break
-		}
-		kept--
 	}
 	extent := next.RowExtent(span.Y)
 	if filled := extent - span.X; filled > kept {

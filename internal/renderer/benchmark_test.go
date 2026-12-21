@@ -109,6 +109,9 @@ func BenchmarkWriterSmallUpdate(b *testing.B) {
 	benchFill(next, 'a', style.Style{})
 	next.Set(50, 20, 'z', style.Style{Fg: style.Green})
 	writer := renderer.NewWriter(io.Discard, false)
+	if err := writer.WriteWindow(previous, next, 0); err != nil {
+		b.Fatal(err)
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -124,6 +127,9 @@ func BenchmarkWriterFullFrame(b *testing.B) {
 	benchFill(previous, 'a', style.Style{})
 	benchFill(next, 'b', style.Style{Fg: style.Green, Bg: style.Blue, Attrs: style.Bold})
 	writer := renderer.NewWriter(io.Discard, false)
+	if err := writer.WriteWindow(previous, next, 0); err != nil {
+		b.Fatal(err)
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

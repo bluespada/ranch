@@ -42,6 +42,10 @@ type Buffer struct {
 	width  int
 	height int
 	cells  []rawCell
+	// cellSlab backs cells with spare rows so growing the frame keeps the slab.
+	cellSlab []rawCell
+	// rowCap is how many rows cellSlab and the tracking arrays can hold.
+	rowCap int
 	// cellMem owns the pointer-free cell grid outside the Go heap.
 	cellMem *sheep.Slab
 	// tracked reports that the buffer collects damage while it is painted.
@@ -71,12 +75,14 @@ type Buffer struct {
 	preparePrevious *Buffer
 	// prevExtents caches the previous frame's row extents for delta erase decisions.
 	prevExtents []int
+	// deltaRects backs the rects FrameDelta reports for this buffer, so a damaged
+	// frame does not allocate its region list.
+	deltaRects []element.Rect
+	// diffSpans backs Diff's span list for this buffer.
+	diffSpans []Span
 	// extentCache backs cacheExtents across frames so reading this buffer as the
 	// previous frame does not allocate per row array.
 	extentCache []int
-	// reuse marks this buffer as a scratch copy whose cells Prepare replaces from
-	// the previous frame's slice rather than copying in place.
-	reuse bool
 	// slab owns the pointer-free tracking arrays off the Go heap.
 	slab      *sheep.Slab
 	finalized bool
@@ -94,14 +100,6 @@ func NewBuffer(width, height int) *Buffer {
 	return buffer
 }
 
-// NewReuseBuffer returns a scratch buffer for a tracked buffer's Prepare. It is
-// not painted directly; its grid is overwritten by the next Prepare.
-func NewReuseBuffer(width, height int) *Buffer {
-	buffer := &Buffer{reuse: true}
-	buffer.Resize(width, height)
-	return buffer
-}
-
 // Size reports the buffer dimensions.
 func (b *Buffer) Size() element.Size {
 	return element.Size{Width: b.width, Height: b.height}
@@ -111,8 +109,12 @@ func (b *Buffer) Size() element.Size {
 func (b *Buffer) Resize(width, height int) {
 	b.width = max(width, 0)
 	b.height = max(height, 0)
+	clear(b.diffSpans)
+	b.diffSpans = b.diffSpans[:0]
+	b.rowCap = b.height
 	oldCells := b.cellMem
-	b.cells = b.allocCells(b.width * b.height)
+	b.cellSlab = b.allocCells(b.rowCap * b.width)
+	b.cells = b.cellSlab[:b.width*b.height]
 	if oldCells != nil {
 		oldCells.Close()
 	}
@@ -183,21 +185,27 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 	sameSize := previous != nil && previous.width == width && previous.height == height
 	resized := b.width != width || b.height != height
 	if resized {
+		oldWidth := b.width
 		b.width = width
 		b.height = height
-		oldCells := b.cellMem
-		b.cells = b.allocCells(width * height)
-		if oldCells != nil {
-			oldCells.Close()
+		if b.cellSlab != nil && oldWidth == width && height <= b.rowCap {
+			b.cells = b.cellSlab[:width*height]
+			clear(b.cells)
+		} else {
+			oldCells := b.cellMem
+			b.rowCap = height
+			b.cellSlab = b.allocCells(b.rowCap * width)
+			b.cells = b.cellSlab[:width*height]
+			if oldCells != nil {
+				oldCells.Close()
+			}
 		}
 		b.releaseTracking()
 		b.extents = make([]int, height)
 	}
 	delta := false
 	if previous != nil && previous != b {
-		if b.reuse {
-			b.cells = append(b.cells[:0], previous.cells...)
-		} else if !resized && sameSize && previous.tracked && previous.changedBase == b {
+		if !resized && sameSize && previous.tracked && previous.changedBase == b {
 			b.copyChangedFrom(previous)
 			delta = true
 		} else {
@@ -229,6 +237,14 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 // steady frame copies only the changed cells instead of the whole grid.
 func (b *Buffer) copyChangedFrom(previous *Buffer) {
 	words := min((len(b.cells)+63)/64, len(previous.changed))
+	count := 0
+	for i := 0; i < words; i++ {
+		count += bits.OnesCount64(previous.changed[i])
+	}
+	if count*2 >= len(b.cells) {
+		copy(b.cells, previous.cells)
+		return
+	}
 	for i := 0; i < words; i++ {
 		for changed := previous.changed[i]; changed != 0; changed &= changed - 1 {
 			index := i*64 + bits.TrailingZeros64(changed)
@@ -332,7 +348,7 @@ func (b *Buffer) FrameDelta(previous *Buffer) (FrameDelta, bool) {
 	if len(extents) != b.height {
 		extents = previous.cacheExtents()
 	}
-	region := Region{width: b.width, height: b.height, clips: true}
+	region := Region{width: b.width, height: b.height, clips: true, rects: b.deltaRects[:0]}
 	for y := 0; y < b.height; y++ {
 		if !b.rowDirty(y) {
 			continue
@@ -356,6 +372,7 @@ func (b *Buffer) FrameDelta(previous *Buffer) (FrameDelta, bool) {
 	if damageCells*2 > 3*b.width*b.height {
 		return FrameDelta{Full: true}, true
 	}
+	b.deltaRects = region.rects
 	delta := FrameDelta{Region: region, PrevExtents: extents, Previous: previous}
 	return delta, true
 }
@@ -376,6 +393,29 @@ func (b *Buffer) computeDirty(previous *Buffer) {
 	for i := range b.dirtyMin {
 		b.dirtyMin[i] = b.width
 		b.dirtyMax[i] = -1
+	}
+	// The common frame has no marks and the same size. Rows with any changed
+	// bit are compared with the vector row bounds instead of walking each bit
+	// and comparing cells one at a time.
+	if previous != nil && previous != b &&
+		previous.width == b.width && previous.height == b.height &&
+		previous.markCount == 0 && b.markCount == 0 {
+		width := b.width
+		for y := 0; y < b.height; y++ {
+			start := y * width
+			end := start + width
+			if !anyBitsInRange(b.changed, start, end) {
+				continue
+			}
+			first, last := sheep.Bounds(asTriples(previous.cells[start:end]), asTriples(b.cells[start:end]))
+			if first < 0 {
+				continue
+			}
+			b.dirtyRows[y>>6] |= 1 << uint(y&63)
+			b.dirtyMin[y] = first
+			b.dirtyMax[y] = last
+		}
+		return
 	}
 	words := (len(b.cells) + 63) / 64
 	limit := min(words, len(b.changed))
@@ -400,6 +440,39 @@ func (b *Buffer) computeDirty(previous *Buffer) {
 			b.dirtyMax[y] = max(b.dirtyMax[y], x)
 		}
 	}
+}
+
+// anyBitsInRange reports whether bits has a set bit in [start, end).
+func anyBitsInRange(bits []uint64, start, end int) bool {
+	if start >= end || len(bits) == 0 {
+		return false
+	}
+	first := start >> 6
+	last := (end - 1) >> 6
+	if first >= len(bits) {
+		return false
+	}
+	if first == last {
+		return bits[first]&bitRange(start&63, start&63+(end-start)) != 0
+	}
+	if bits[first]&(^uint64(0)<<uint(start&63)) != 0 {
+		return true
+	}
+	for w := first + 1; w < last && w < len(bits); w++ {
+		if bits[w] != 0 {
+			return true
+		}
+	}
+	if last < len(bits) {
+		if tail := end & 63; tail == 0 {
+			if bits[last] != 0 {
+				return true
+			}
+		} else if bits[last]&lowBits(tail) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // resetTracking clears the marks Prepare and FinishFrame use. It keeps the
@@ -428,23 +501,24 @@ func (b *Buffer) ensureTracking() {
 // longer matches the buffer and returns the replaced slab for the caller to
 // close after copying any values it still needs.
 func (b *Buffer) allocTracking() *sheep.Slab {
-	cellWords := (b.width*b.height + 63) / 64
-	rowWords := (b.height + 63) / 64
+	cellWords := (len(b.cellSlab) + 63) / 64
+	rows := max(b.rowCap, b.height)
+	rowWords := (rows + 63) / 64
 	if len(b.painted) == cellWords && len(b.changed) == cellWords &&
-		len(b.dirtyRows) == rowWords && len(b.dirtyMin) == b.height &&
-		len(b.dirtyMax) == b.height {
+		len(b.dirtyRows) == rowWords && len(b.dirtyMin) == rows &&
+		len(b.dirtyMax) == rows {
 		return nil
 	}
 	old := b.slab
-	bytes := cellWords*8*2 + rowWords*8 + b.height*8*2
+	bytes := cellWords*8*2 + rowWords*8 + rows*8*2
 	slab, err := sheep.NewSlab(bytes)
 	if err != nil {
 		b.slab = nil
 		b.painted = make([]uint64, cellWords)
 		b.changed = make([]uint64, cellWords)
 		b.dirtyRows = make([]uint64, rowWords)
-		b.dirtyMin = make([]int, b.height)
-		b.dirtyMax = make([]int, b.height)
+		b.dirtyMin = make([]int, rows)
+		b.dirtyMax = make([]int, rows)
 	} else {
 		b.slab = slab
 		takeU64 := func(n int) []uint64 {
@@ -464,8 +538,8 @@ func (b *Buffer) allocTracking() *sheep.Slab {
 		b.painted = takeU64(cellWords)
 		b.changed = takeU64(cellWords)
 		b.dirtyRows = takeU64(rowWords)
-		b.dirtyMin = takeInt(b.height)
-		b.dirtyMax = takeInt(b.height)
+		b.dirtyMin = takeInt(rows)
+		b.dirtyMax = takeInt(rows)
 	}
 	if !b.finalized {
 		b.finalized = true
@@ -501,17 +575,6 @@ func (b *Buffer) markPainted(index int) {
 	b.painted[index>>6] |= 1 << (index & 63)
 }
 
-// markPaintedRange records the cells of one run as written.
-func (b *Buffer) markPaintedRange(index, count int) {
-	if !b.tracked {
-		return
-	}
-	for i := 0; i < count; i++ {
-		at := index + i
-		b.painted[at>>6] |= 1 << (at & 63)
-	}
-}
-
 // markChanged records a final cell write; the difference from previous is
 // computed by FinishFrame after all intermediate writes are done.
 func (b *Buffer) markChanged(index int) {
@@ -523,6 +586,183 @@ func (b *Buffer) markChanged(index int) {
 
 func (b *Buffer) rowDirty(y int) bool {
 	return y >= 0 && y < b.height && b.dirtyRows[y>>6]&(1<<(y&63)) != 0
+}
+
+// RetainedCell is the pointer-free cell form a scope keeps for retention. It is
+// the same 24-byte cell layout the frame buffer stores, so capturing and
+// restoring a rect is a row copy instead of a per-cell style conversion.
+type RetainedCell = rawCell
+
+// RetainedCellFrom converts a public Cell into the retained form.
+func RetainedCellFrom(c Cell) RetainedCell {
+	return RetainedCell{
+		Rune:  c.Rune,
+		Fg:    c.Style.Fg,
+		Bg:    c.Style.Bg,
+		Attrs: c.Style.Attrs,
+		Link:  internLink(c.Style.Link),
+		Wide:  c.Wide,
+	}
+}
+
+// HasMarks reports whether the buffer carries any zero-width marks.
+func (b *Buffer) HasMarks() bool { return b.markCount != 0 }
+
+// CaptureRaw copies the raw pointer-free cells of rect into dst and copies
+// marks into marksDst when the buffer carries any. Rows are copied flat with
+// copy, so capture costs one memmove per row instead of a per-cell conversion.
+func (b *Buffer) CaptureRaw(rect element.Rect, dst []RetainedCell, marksDst []string) bool {
+	width, height := rect.Width, rect.Height
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	hasMarks := b.markCount != 0
+	x0, x1 := rect.X, rect.X+width
+	if x0 < 0 {
+		x0 = 0
+	}
+	if x1 > b.width {
+		x1 = b.width
+	}
+	if x1 > x0 {
+		if x0 == 0 && x1 == b.width && rect.X == 0 && width == b.width &&
+			rect.Y == 0 && height == b.height && len(dst) >= width*height {
+			copy(dst[:width*height], b.cells[:width*height])
+		} else {
+			for y := 0; y < height; y++ {
+				sy := rect.Y + y
+				if sy < 0 || sy >= b.height {
+					continue
+				}
+				src := sy*b.width + x0
+				at := y*width + (x0 - rect.X)
+				copy(dst[at:at+(x1-x0)], b.cells[src:src+(x1-x0)])
+			}
+		}
+	}
+	if hasMarks {
+		dense := b.denseMarks
+		markMap := b.marks
+		for y := 0; y < height; y++ {
+			sy := rect.Y + y
+			if sy < 0 || sy >= b.height {
+				continue
+			}
+			row := y * width
+			for x := 0; x < width; x++ {
+				sx := rect.X + x
+				if sx < 0 || sx >= b.width {
+					marksDst[row+x] = ""
+					continue
+				}
+				index := sy*b.width + sx
+				if dense != nil {
+					if index < len(dense) {
+						marksDst[row+x] = dense[index]
+					} else {
+						marksDst[row+x] = ""
+					}
+				} else {
+					marksDst[row+x] = markMap[index]
+				}
+			}
+		}
+	}
+	return hasMarks
+}
+
+// RestoreRaw writes retained raw cells back into the rect and marks them
+// painted, so a skipped scope is not cleared by FinishFrame.
+func (b *Buffer) RestoreRaw(rect element.Rect, cells []RetainedCell, marks []string) {
+	width, height := rect.Width, rect.Height
+	if width <= 0 || height <= 0 || len(cells) < width*height {
+		return
+	}
+	for y := 0; y < height; y++ {
+		sy := rect.Y + y
+		if sy < 0 || sy >= b.height {
+			continue
+		}
+		for x := 0; x < width; x++ {
+			sx := rect.X + x
+			if sx < 0 || sx >= b.width {
+				continue
+			}
+			index := sy*b.width + sx
+			b.cells[index] = cells[y*width+x]
+			if b.markCount != 0 || len(marks) > 0 {
+				m := ""
+				if len(marks) > 0 {
+					m = marks[y*width+x]
+				}
+				if m != "" {
+					b.setMark(index, m)
+				} else if b.markCount != 0 {
+					b.clearMark(index)
+				}
+			}
+			if b.tracked {
+				word := index >> 6
+				bit := uint64(1) << uint(index&63)
+				b.painted[word] |= bit
+				b.changed[word] |= bit
+				if sy < len(b.extents) {
+					b.extents[sy] = -1
+				}
+			}
+		}
+	}
+}
+
+// CaptureRect copies the cells of rect into dst and copies marks into marksDst
+// when the buffer carries any. It returns true when the frame has marks.
+// The caller sizes dst and marksDst to rect.Width*rect.Height.
+func (b *Buffer) CaptureRect(rect element.Rect, dst []Cell, marksDst []string) bool {
+	width, height := rect.Width, rect.Height
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	hasMarks := b.markCount != 0
+	dense := b.denseMarks
+	markMap := b.marks
+	for y := 0; y < height; y++ {
+		sy := rect.Y + y
+		if sy < 0 || sy >= b.height {
+			continue
+		}
+		row := y * width
+		for x := 0; x < width; x++ {
+			sx := rect.X + x
+			if sx < 0 || sx >= b.width {
+				continue
+			}
+			index := sy*b.width + sx
+			source := &b.cells[index]
+			var cell Cell
+			cell.Rune = source.Rune
+			cell.Style.Fg = source.Fg
+			cell.Style.Bg = source.Bg
+			cell.Style.Attrs = source.Attrs
+			if source.Link != 0 {
+				cell.Style.Link = linkText(source.Link)
+			}
+			cell.Wide = source.Wide
+			dst[row+x] = cell
+			if hasMarks {
+				switch {
+				case dense != nil:
+					if index < len(dense) {
+						marksDst[row+x] = dense[index]
+					} else {
+						marksDst[row+x] = ""
+					}
+				default:
+					marksDst[row+x] = markMap[index]
+				}
+			}
+		}
+	}
+	return hasMarks
 }
 
 // Cell returns the cell at x, y, or a blank cell outside the buffer. Marks are
@@ -763,6 +1003,10 @@ func (b *Buffer) SetRun(x, y int, count int, r rune, st style.Style) {
 		return
 	}
 	base := y*b.width + x
+	if b.markCount == 0 && r >= 0x20 && r < 0x7F && b.plainRunRange(base, count) {
+		b.fillRun(y, base, count, r, st)
+		return
+	}
 	for i := 0; i < count; i++ {
 		b.writeWidth1(x+i, y, base+i, r, st)
 	}
@@ -786,6 +1030,10 @@ func (b *Buffer) SetText(x, y int, s string, st style.Style) {
 		s = s[:limit]
 	}
 	base := y*b.width + x
+	if b.markCount == 0 && printableASCII(s) && b.plainRunRange(base, len(s)) {
+		b.fillText(y, base, s, st)
+		return
+	}
 	for i := 0; i < len(s); i++ {
 		b.writeWidth1(x+i, y, base+i, rune(s[i]), st)
 	}
@@ -794,20 +1042,51 @@ func (b *Buffer) SetText(x, y int, s string, st style.Style) {
 // writeWidth1 writes one single-cell rune at x, y and index, keeping the
 // damage bits and cached row extent accurate without redoing the width lookup.
 func (b *Buffer) writeWidth1(x, y, index int, r rune, st style.Style) {
-	old := b.cells[index]
-	next := rawFrom(r, st, false)
+	var link uint32
+	if st.Link != "" {
+		link = internLink(st.Link)
+	}
+	b.writeWidth1Known(x, y, index, r, st, link)
+}
+
+// writeWidth1Known writes one single-width cell whose interned link the caller
+// already resolved.
+// cellMatches reports whether the stored cell has exactly the given single-width
+// appearance. The three-word comparison includes Wide and the zero padding, so
+// it is equivalent to the field comparison.
+func cellMatches(cell *rawCell, r rune, fg, bg style.Color, attrs style.Attrs, link uint32) bool {
+	words := (*[3]uint64)(unsafe.Pointer(cell))
+	if words[0] != uint64(uint32(r))|uint64(uint32(fg))<<32 {
+		return false
+	}
+	if words[1] != uint64(uint32(bg))|uint64(link)<<32 {
+		return false
+	}
+	return words[2] == uint64(uint16(attrs))
+}
+
+func (b *Buffer) writeWidth1Known(x, y, index int, r rune, st style.Style, link uint32) {
+	cell := &b.cells[index]
 	marks := ""
 	if b.markCount != 0 {
 		marks = b.markAt(index)
 	}
-	if old == next && !old.Wide && marks == "" {
+	if marks == "" && cellMatches(cell, r, st.Fg, st.Bg, st.Attrs, link) {
 		if b.tracked {
-			b.markPainted(index)
+			word := index >> 6
+			bit := uint64(1) << uint(index&63)
+			if b.painted[word]&bit == 0 {
+				b.painted[word] |= bit
+			}
 		}
 		return
 	}
-	oldWide := old.Wide
-	if !oldWide && old.Rune != 0 && (old.Rune < 0x20 || old.Rune >= 0x7F) {
+	b.writeWidth1Changed(x, y, index, r, st, link, marks, cell)
+}
+
+func (b *Buffer) writeWidth1Changed(x, y, index int, r rune, st style.Style, link uint32, marks string, cell *rawCell) {
+	oldWide := cell.Wide
+	if !oldWide && cell.Rune != 0 && (cell.Rune < 0x20 || cell.Rune >= 0x7F) {
 		oldWide = b.cellWidth(index) == 2
 	}
 	if oldWide {
@@ -820,11 +1099,132 @@ func (b *Buffer) writeWidth1(x, y, index int, r rune, st style.Style) {
 			b.extents[y] = -1
 		}
 	}
-	b.cells[index] = next
+	b.cells[index] = rawCell{Rune: r, Fg: st.Fg, Bg: st.Bg, Attrs: st.Attrs, Link: link}
 	if b.tracked {
-		b.markPainted(index)
-		b.markChanged(index)
+		word := index >> 6
+		bit := uint64(1) << uint(index&63)
+		b.painted[word] |= bit
+		b.changed[word] |= bit
 	}
+}
+
+// cellMatchesQuick reports whether the stored cell is the given unlinked,
+// single-width appearance.
+func cellMatchesQuick(cell *rawCell, r rune, fg, bg uint32, attrs uint16) bool {
+	words := (*[3]uint64)(unsafe.Pointer(cell))
+	return words[0] == uint64(uint32(r))|uint64(fg)<<32 &&
+		words[1] == uint64(bg) &&
+		words[2] == uint64(attrs)
+}
+
+// SetCellQuick writes one unlinked cell whose appearance arrives as fields,
+// which is the common painter path for cells without a hyperlink or overlay.
+func (b *Buffer) SetCellQuick(x, y int, r rune, width int, fg, bg uint32, attrs uint16) {
+	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
+		return
+	}
+	if width == 1 {
+		index := y*b.width + x
+		cell := &b.cells[index]
+		if b.markCount == 0 && r >= 0x20 && r < 0x7F {
+			oldWide := cell.Wide
+			if !oldWide && cell.Rune != 0 && (cell.Rune < 0x20 || cell.Rune >= 0x7F) {
+				oldWide = b.cellWidth(index) == 2
+			}
+			if oldWide {
+				b.resetCell(x, y)
+			} else if b.tracked && y < len(b.extents) {
+				b.extents[y] = -1
+			}
+			b.cells[index] = rawCell{Rune: r, Fg: style.Color(fg), Bg: style.Color(bg), Attrs: style.Attrs(attrs)}
+			if b.tracked {
+				word := index >> 6
+				bit := uint64(1) << uint(index&63)
+				b.painted[word] |= bit
+				b.changed[word] |= bit
+			}
+			return
+		}
+		if b.markCount == 0 {
+			if cellMatchesQuick(cell, r, fg, bg, attrs) {
+				if b.tracked {
+					word := index >> 6
+					bit := uint64(1) << uint(index&63)
+					if b.painted[word]&bit == 0 {
+						b.painted[word] |= bit
+					}
+				}
+				return
+			}
+			b.writeWidth1ChangedQuick(x, y, index, r, fg, bg, attrs, 0, "", cell)
+			return
+		}
+		b.writeWidth1Known(x, y, index, r, style.Style{
+			Fg: style.Color(fg), Bg: style.Color(bg), Attrs: style.Attrs(attrs),
+		}, 0)
+		return
+	}
+	b.setClusterWidth(x, y, r, width, "", style.Style{
+		Fg: style.Color(fg), Bg: style.Color(bg), Attrs: style.Attrs(attrs),
+	})
+}
+
+func (b *Buffer) writeWidth1ChangedQuick(x, y, index int, r rune, fg, bg uint32, attrs uint16, link uint32, marks string, cell *rawCell) {
+	oldWide := cell.Wide
+	if !oldWide && cell.Rune != 0 && (cell.Rune < 0x20 || cell.Rune >= 0x7F) {
+		oldWide = b.cellWidth(index) == 2
+	}
+	if oldWide {
+		b.resetCell(x, y)
+	} else {
+		if b.markCount != 0 && marks != "" {
+			b.clearMark(index)
+		}
+		if b.tracked && y < len(b.extents) {
+			b.extents[y] = -1
+		}
+	}
+	b.cells[index] = rawCell{Rune: r, Fg: style.Color(fg), Bg: style.Color(bg), Attrs: style.Attrs(attrs), Link: link}
+	if b.tracked {
+		word := index >> 6
+		bit := uint64(1) << uint(index&63)
+		b.painted[word] |= bit
+		b.changed[word] |= bit
+	}
+}
+
+// SetCellWidth writes one cluster whose width the caller already computed.
+// The painter uses it so a painted cell does not repeat the cluster width
+// lookup in the buffer.
+func (b *Buffer) SetCellWidth(x, y int, r rune, width int, marks string, st style.Style) {
+	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
+		return
+	}
+	if width == 1 && marks == "" {
+		index := y*b.width + x
+		var link uint32
+		if st.Link != "" {
+			link = internLink(st.Link)
+		}
+		if b.markCount == 0 {
+			cell := &b.cells[index]
+			if cellMatches(cell, r, st.Fg, st.Bg, st.Attrs, link) {
+				if b.tracked {
+					word := index >> 6
+					bit := uint64(1) << uint(index&63)
+					if b.painted[word]&bit == 0 {
+						b.painted[word] |= bit
+					}
+				}
+				return
+			}
+			b.writeWidth1Changed(x, y, index, r, st, link, "", cell)
+			return
+		}
+		b.writeWidth1Known(x, y, index, r, st, link)
+		return
+	}
+	b.setClusterWidth(x, y, r, width, marks, st)
 }
 
 // SetCluster writes one cell whose base rune is followed by marks, such as a
@@ -838,6 +1238,10 @@ func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 	if r < 0x20 || r >= 0x7F || marks != "" {
 		width = element.ClusterWidth(r, marks)
 	}
+	b.setClusterWidth(x, y, r, width, marks, st)
+}
+
+func (b *Buffer) setClusterWidth(x, y int, r rune, width int, marks string, st style.Style) {
 	if width == 0 || (width == 2 && x+1 >= b.width) {
 		return
 	}
@@ -897,45 +1301,69 @@ func (b *Buffer) Grow(height int) {
 	if height <= b.height {
 		return
 	}
-	oldPainted := b.painted
-	oldChanged := b.changed
-	oldDirtyRows := b.dirtyRows
-	oldDirtyMin := b.dirtyMin
-	oldDirtyMax := b.dirtyMax
-	oldCellSlab := b.cellMem
-	cells := b.allocCells(b.width * height)
-	copy(cells, b.cells)
-	for i := b.width * b.height; i < len(cells); i++ {
-		cells[i] = blankRaw
+	oldHeight := b.height
+	oldArea := b.width * oldHeight
+	newArea := b.width * height
+	grew := newArea > len(b.cellSlab)
+	var oldPainted, oldChanged, oldDirtyRows []uint64
+	var oldDirtyMin, oldDirtyMax []int
+	if grew {
+		oldPainted, oldChanged, oldDirtyRows = b.painted, b.changed, b.dirtyRows
+		oldDirtyMin, oldDirtyMax = b.dirtyMin, b.dirtyMax
+		oldCellSlab := b.cellMem
+		b.rowCap = max(height, b.rowCap*2)
+		b.cellSlab = b.allocCells(b.rowCap * b.width)
+		copy(b.cellSlab, b.cells)
+		if oldCellSlab != nil {
+			oldCellSlab.Close()
+		}
 	}
-	if oldCellSlab != nil {
-		oldCellSlab.Close()
+	b.height = height
+	b.cells = b.cellSlab[:newArea]
+	for i := oldArea; i < newArea; i++ {
+		b.cellSlab[i] = blankRaw
 	}
-	extents := make([]int, height)
-	for i := range extents {
+	extents := b.extents
+	if cap(extents) < height {
+		extents = make([]int, height, max(height, b.rowCap))
+		copy(extents, b.extents)
+	}
+	extents = extents[:height]
+	for i := oldHeight; i < height; i++ {
 		extents[i] = -1
 	}
-	copy(extents, b.extents)
-	b.height = height
-	b.cells = cells
 	b.extents = extents
 	b.changedBase = nil
 	if b.denseMarks != nil {
-		dense := make([]string, b.width*height)
-		copy(dense, b.denseMarks)
+		dense := b.denseMarks
+		if cap(dense) < newArea {
+			dense = make([]string, newArea)
+			copy(dense, b.denseMarks)
+		} else {
+			oldLen := len(dense)
+			dense = dense[:newArea]
+			clear(dense[oldLen:])
+		}
 		b.denseMarks = dense
 	}
 	if !b.tracked {
 		return
 	}
-	oldSlab := b.allocTracking()
-	copy(b.painted, oldPainted)
-	copy(b.changed, oldChanged)
-	copy(b.dirtyRows, oldDirtyRows)
-	copy(b.dirtyMin, oldDirtyMin)
-	copy(b.dirtyMax, oldDirtyMax)
-	if oldSlab != nil {
-		oldSlab.Close()
+	if grew {
+		oldSlab := b.allocTracking()
+		copy(b.painted, oldPainted)
+		copy(b.changed, oldChanged)
+		copy(b.dirtyRows, oldDirtyRows)
+		copy(b.dirtyMin, oldDirtyMin)
+		copy(b.dirtyMax, oldDirtyMax)
+		if oldSlab != nil {
+			oldSlab.Close()
+		}
+		return
+	}
+	for i := oldHeight; i < height; i++ {
+		b.dirtyMin[i] = 0
+		b.dirtyMax[i] = 0
 	}
 }
 
@@ -1009,10 +1437,15 @@ func (b *Buffer) RowExtent(y int) int {
 	if b.tracked && y < len(b.extents) && b.extents[y] >= 0 {
 		return b.extents[y]
 	}
+	start := y * b.width
 	extent := 0
-	for x := 0; x < b.width; x++ {
-		if b.contentAt(y*b.width + x) {
-			extent = x + 1
+	if b.markCount == 0 {
+		extent = sheep.Extent(asTriples(b.cells[start:start+b.width]), blankTriple)
+	} else {
+		for x := 0; x < b.width; x++ {
+			if b.contentAt(start + x) {
+				extent = x + 1
+			}
 		}
 	}
 	if b.tracked && y < len(b.extents) {

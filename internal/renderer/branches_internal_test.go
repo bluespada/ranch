@@ -297,29 +297,6 @@ func TestBufferMarkEdges(t *testing.T) {
 	})
 }
 
-func TestBufferMarkPaintedRange(t *testing.T) {
-	t.Run("should_ignore_a_range_on_an_untracked_buffer", func(t *testing.T) {
-		buffer := NewBuffer(4, 1)
-
-		buffer.markPaintedRange(0, 2)
-
-		if buffer.painted != nil {
-			t.Fatalf("painted = %v, want nil on an untracked buffer", buffer.painted)
-		}
-	})
-
-	t.Run("should_record_every_cell_of_a_range", func(t *testing.T) {
-		buffer := NewBuffer(4, 1)
-		buffer.Prepare(nil, 4, 1)
-
-		buffer.markPaintedRange(1, 2)
-
-		if buffer.painted[0]&(1<<1) == 0 || buffer.painted[0]&(1<<2) == 0 {
-			t.Fatalf("painted = %b, want cells 1 and 2 marked", buffer.painted[0])
-		}
-	})
-}
-
 func TestRegionUnionEdges(t *testing.T) {
 	t.Run("should_report_no_union_for_rects_that_do_not_touch", func(t *testing.T) {
 		if _, ok := unionRects(element.Rect{X: 0, Y: 0, Width: 1, Height: 1}, element.Rect{X: 5, Y: 5, Width: 1, Height: 1}); ok {

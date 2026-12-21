@@ -71,7 +71,7 @@ func TestSelectionDamage(t *testing.T) {
 
 func TestRegionRectMergeEdges(t *testing.T) {
 	t.Run("should_merge_adjacent_rects_sharing_an_edge", func(t *testing.T) {
-		region := renderer.NewRegion(10, 10)
+		region := emptyRegion(10, 10)
 
 		region.Add(element.Rect{X: 0, Y: 0, Width: 2, Height: 1})
 		region.Add(element.Rect{X: 2, Y: 0, Width: 2, Height: 1})
@@ -84,7 +84,7 @@ func TestRegionRectMergeEdges(t *testing.T) {
 	})
 
 	t.Run("should_keep_disjoint_rects_separate", func(t *testing.T) {
-		region := renderer.NewRegion(10, 10)
+		region := emptyRegion(10, 10)
 
 		region.Add(element.Rect{X: 0, Y: 0, Width: 1, Height: 1})
 		region.Add(element.Rect{X: 5, Y: 5, Width: 1, Height: 1})
@@ -95,7 +95,7 @@ func TestRegionRectMergeEdges(t *testing.T) {
 	})
 
 	t.Run("should_drop_empty_rects_before_merging", func(t *testing.T) {
-		region := renderer.NewRegion(10, 10)
+		region := emptyRegion(10, 10)
 
 		region.Add(element.Rect{X: 0, Y: 0, Width: 0, Height: 1})
 		region.Add(element.Rect{X: 1, Y: 1, Width: 1, Height: 0})

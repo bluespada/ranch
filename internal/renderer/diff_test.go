@@ -82,4 +82,23 @@ func TestDiff(t *testing.T) {
 			t.Fatalf("span rows = (%d..%d), want (0..2)", got[0].Y, got[2].Y)
 		}
 	})
+
+	t.Run("should_not_allocate_when_the_same_buffer_is_diffed_again", func(t *testing.T) {
+		previous := renderer.NewBuffer(10, 4)
+		next := renderer.NewBuffer(10, 4)
+		next.Set(2, 1, 'x', style.Style{})
+		if got := renderer.Diff(previous, next); len(got) != 1 {
+			t.Fatalf("warmup Diff() returned %d spans, want 1", len(got))
+		}
+
+		allocs := testing.AllocsPerRun(100, func() {
+			if got := renderer.Diff(previous, next); len(got) != 1 {
+				t.Fatalf("Diff() returned %d spans, want 1", len(got))
+			}
+		})
+
+		if allocs != 0 {
+			t.Fatalf("repeated Diff() allocated %v times, want 0", allocs)
+		}
+	})
 }
