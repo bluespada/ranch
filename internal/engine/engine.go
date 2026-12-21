@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/bluespada/ranch/internal/input"
 	"github.com/bluespada/ranch/internal/renderer"
+	"github.com/bluespada/ranch/internal/sheep"
 	"github.com/bluespada/ranch/internal/state"
 	"github.com/bluespada/ranch/pkg/element"
 	pkginput "github.com/bluespada/ranch/pkg/input"
@@ -198,16 +200,13 @@ type Engine struct {
 	reports chan int
 	// colors carries the selection highlight colors a terminal reports when it
 	// answers the OSC 17 and OSC 19 queries.
-	colors chan selectionColorReport
-	front  *renderer.Buffer
-	back   *renderer.Buffer
-	// nextFront is the scratch buffer reused as the next frame's front snapshot,
-	// so Prepare does not copy the whole grid on every frame.
-	nextFront *renderer.Buffer
-	root      element.Node
-	frame     element.Rect
-	nodes     []element.Node
-	reserved  int
+	colors   chan selectionColorReport
+	front    *renderer.Buffer
+	back     *renderer.Buffer
+	root     element.Node
+	frame    element.Rect
+	nodes    []element.Node
+	reserved int
 	// blockTop is the screen row the inline block starts on, or -1 when it has not
 	// been placed and has to be anchored to the bottom of the screen.
 	blockTop      int
@@ -363,6 +362,8 @@ type Engine struct {
 	viewDamage []element.Rect
 	// viewPending is the next batch of engine-owned damage.
 	viewPending []element.Rect
+	// pool is the fixed worker set for parallel pure buffer passes.
+	pool *sheep.Pool
 }
 
 type retainedCells struct {
@@ -771,6 +772,10 @@ func (e *Engine) Flush() error {
 // Close restores the terminal if Run left it changed. It is safe to call more
 // than once and safe to call before Run.
 func (e *Engine) Close() error {
+	if e.pool != nil {
+		e.pool.Close()
+		e.pool = nil
+	}
 	if e.term == nil {
 		return nil
 	}
@@ -809,9 +814,15 @@ func (e *Engine) start() error {
 	e.printStart = mode == screen.Inline
 	e.retained = nil
 	e.wheel = wheelScroll{lines: e.config.WheelLines, accelerate: !terminalAcceleratesWheel()}
+	if e.pool == nil {
+		e.pool = sheep.NewPool(runtime.GOMAXPROCS(0))
+	}
+	e.layout.SetWorkerPool(e.pool)
+	e.writer.SetPool(e.pool)
 	e.front = renderer.NewBuffer(size.Width, size.Height)
 	e.back = renderer.NewBuffer(size.Width, size.Height)
-	e.nextFront = renderer.NewReuseBuffer(size.Width, size.Height)
+	e.front.SetPool(e.pool)
+	e.back.SetPool(e.pool)
 	reader, err := input.NewReader(e.term.In())
 	if err != nil {
 		return err
@@ -1083,13 +1094,6 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 			e.front.Truncate(treeHeight)
 		}
 	}
-	if e.nextFront == nil {
-		e.nextFront = renderer.NewReuseBuffer(viewport.Width, viewport.Height)
-	}
-	frontSize := e.front.Size()
-	if e.nextFront.Size() != frontSize {
-		e.nextFront.Resize(frontSize.Width, frontSize.Height)
-	}
 	e.back.Prepare(e.front, viewport.Width, treeHeight)
 	e.restoreRetained(&plan)
 	e.painter = element.ResetPainter(e.painter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
@@ -1183,7 +1187,6 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	if err := e.term.Flush(); err != nil {
 		return err
 	}
-	e.nextFront, e.front = e.front, e.nextFront
 	e.front, e.back = e.back, e.front
 	e.cacheSelectedText()
 	e.drawn = true
@@ -1337,9 +1340,6 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.front.Resize(size.Width, size.Height)
 	e.front.Clear()
 	e.back.Resize(size.Width, size.Height)
-	if e.nextFront != nil {
-		e.nextFront.Resize(size.Width, size.Height)
-	}
 	e.contentHeight = 0
 	e.treeHeight = 0
 	e.selection = nil

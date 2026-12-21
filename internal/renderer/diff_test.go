@@ -32,9 +32,8 @@ func TestDiff(t *testing.T) {
 		if got[0].X != 1 || got[0].Y != 0 {
 			t.Fatalf("span origin = (%d,%d), want (1,0)", got[0].X, got[0].Y)
 		}
-		want := []renderer.Cell{{Rune: 'h'}}
-		if len(got[0].Cells) != 1 || got[0].Cells[0] != want[0] {
-			t.Fatalf("span cells = %+v, want %+v", got[0].Cells, want)
+		if len(got[0].Cells) != 1 || got[0].Cells[0].Rune != 'h' {
+			t.Fatalf("span cells = %+v, want one cell with rune 'h'", got[0].Cells)
 		}
 	})
 
@@ -49,8 +48,8 @@ func TestDiff(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("Diff() returned %d spans, want 1", len(got))
 		}
-		if got[0].Cells[0].Style != (style.Style{Fg: style.Red}) {
-			t.Fatalf("span cell style = %+v, want %+v", got[0].Cells[0].Style, style.Style{Fg: style.Red})
+		if got[0].Cells[0].Fg != style.Red {
+			t.Fatalf("span cell foreground = %v, want %v", got[0].Cells[0].Fg, style.Red)
 		}
 	})
 

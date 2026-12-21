@@ -242,7 +242,7 @@ func TestBufferMarkEdges(t *testing.T) {
 
 	t.Run("should_write_spaces_for_an_empty_rune_cell_in_Lines", func(t *testing.T) {
 		buffer := NewBuffer(2, 1)
-		buffer.cells[0] = Cell{}
+		buffer.cells[0] = rawCell{}
 
 		if got := buffer.Lines()[0]; got != "  " {
 			t.Fatalf("Lines()[0] = %q, want two spaces", got)

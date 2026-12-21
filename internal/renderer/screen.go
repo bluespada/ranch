@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"github.com/bluespada/ranch/internal/sheep"
 	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/style"
 )
@@ -30,9 +31,16 @@ type Writer struct {
 	col    int
 	// wrapped reports that the last write filled the row, so the terminal holds
 	// its cursor on the last column with a pending wrap.
-	wrapped bool
-	frame   []byte
-	sgr     map[sgrKey]string
+	wrapped     bool
+	frame       []byte
+	sgr         map[sgrKey]string
+	pool        *sheep.Pool
+	rowBase     int
+	rowPrev     *Buffer
+	rowNext     *Buffer
+	rowTask     func(int)
+	boundsFirst []int
+	boundsLast  []int
 }
 
 // sgrKey identifies a style transition cached by the writer.
@@ -164,7 +172,7 @@ func previousExtentOf(previous *Buffer, y int) int {
 	extent := 0
 	for x := previous.width - 1; x >= 0; x-- {
 		index := y*previous.width + x
-		if previous.cells[index] != blank || previous.MarksAt(x, y) != "" {
+		if previous.contentAt(index) {
 			extent = x + 1
 			break
 		}
@@ -186,7 +194,7 @@ func (w *Writer) writeDeltaSpan(previous, next *Buffer, span Span, prevExtents [
 			continue
 		}
 		marks := next.MarksAt(span.X+i, span.Y)
-		w.writeCell(cell, marks)
+		w.writeCell(cell.cell(), marks)
 		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
@@ -217,7 +225,7 @@ func (w *Writer) finishSpan(col, width int) {
 // trimDeltaSpan drops the blank tail of a damaged span. The previous extent comes
 // from the frame that was written to the terminal, not from the buffer being
 // painted, so a shrink still erases the cells left on screen.
-func trimDeltaSpan(previous, next *Buffer, span Span, prevExtents []int) ([]Cell, bool) {
+func trimDeltaSpan(previous, next *Buffer, span Span, prevExtents []int) ([]rawCell, bool) {
 	previousExtent := 0
 	if prevExtents != nil && span.Y < len(prevExtents) {
 		previousExtent = prevExtents[span.Y]
@@ -227,7 +235,7 @@ func trimDeltaSpan(previous, next *Buffer, span Span, prevExtents []int) ([]Cell
 	kept := len(span.Cells)
 	hasMarks := next.markCount != 0
 	for kept > 0 {
-		if span.Cells[kept-1] != blank {
+		if cellHasContent(span.Cells[kept-1]) {
 			break
 		}
 		if hasMarks && next.MarksAt(span.X+kept-1, span.Y) != "" {
@@ -244,6 +252,39 @@ func trimDeltaSpan(previous, next *Buffer, span Span, prevExtents []int) ([]Cell
 	}
 	erase := span.X+kept >= extent && previousExtent > span.X+kept
 	return span.Cells[:kept], erase
+}
+
+// SetPool attaches the engine-owned worker pool to row-independent scans. A
+// nil pool keeps every writer pass serial.
+func (w *Writer) SetPool(pool *sheep.Pool) {
+	w.pool = pool
+}
+
+// scanRowBounds fills the changed bounds for rows [base, next.height). A large
+// serial-only scan runs on the worker pool when one is attached.
+func (w *Writer) scanRowBounds(previous, next *Buffer, base int) {
+	count := max(next.height-base, 0)
+	if cap(w.boundsFirst) < count {
+		w.boundsFirst = make([]int, count)
+		w.boundsLast = make([]int, count)
+	}
+	w.boundsFirst = w.boundsFirst[:count]
+	w.boundsLast = w.boundsLast[:count]
+	if w.pool == nil || w.pool.Workers() <= 1 || count < 64 {
+		for i := 0; i < count; i++ {
+			w.boundsFirst[i], w.boundsLast[i] = rowDiffBounds(previous, next, base+i)
+		}
+		return
+	}
+	if w.rowTask == nil {
+		w.rowTask = func(i int) {
+			w.boundsFirst[i], w.boundsLast[i] = rowDiffBounds(w.rowPrev, w.rowNext, w.rowBase+i)
+		}
+	}
+	w.rowBase = base
+	w.rowPrev = previous
+	w.rowNext = next
+	w.pool.Parallel(count, w.rowTask)
 }
 
 // WriteWindow paints the cells that differ between previous and next, skipping the rows
@@ -288,8 +329,11 @@ func (w *Writer) WriteWindow(previous, next *Buffer, offset int) error {
 			written++
 		}
 	} else {
-		for y := max(offset, 0); y < next.height; y++ {
-			first, last := rowDiffBounds(previous, next, y)
+		base := max(offset, 0)
+		w.scanRowBounds(previous, next, base)
+		for i := 0; i < len(w.boundsFirst); i++ {
+			y := base + i
+			first, last := w.boundsFirst[i], w.boundsLast[i]
 			if first < 0 {
 				continue
 			}
@@ -453,7 +497,7 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 			continue
 		}
 		marks := next.MarksAt(span.X+i, span.Y)
-		w.writeCell(cell, marks)
+		w.writeCell(cell.cell(), marks)
 		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
 			col++
 		} else {
@@ -716,11 +760,11 @@ func (w *Writer) flush() error {
 // The run may only be shortened past the last cell the new frame fills, and only
 // when nothing to its right has to stay: an erase clears everything after the
 // cursor, including cells this frame means to keep.
-func trimSpan(previous, next *Buffer, span Span) ([]Cell, bool) {
+func trimSpan(previous, next *Buffer, span Span) ([]rawCell, bool) {
 	kept := len(span.Cells)
 	hasMarks := next.markCount != 0
 	for kept > 0 {
-		if span.Cells[kept-1] != blank {
+		if cellHasContent(span.Cells[kept-1]) {
 			break
 		}
 		if hasMarks && next.MarksAt(span.X+kept-1, span.Y) != "" {

@@ -7,11 +7,12 @@ type Span struct {
 	// X is the column of the first changed cell.
 	X int
 	// Cells is the new content of the run, starting at X.
-	Cells []Cell
+	Cells []rawCell
 }
 
-// Diff reports the spans that turn previous into next. It is the cell differ
-// rendering step of the sheep render engine.
+// Diff reports the spans that turn previous into next. The cell slices of the
+// returned spans alias next's grid and stay valid until next changes, so a
+// diff costs at most one allocation for the span list itself.
 //
 // A size change cannot be diffed cell by cell, so every row of next is reported
 // and the terminal repaints the whole frame.
@@ -19,7 +20,8 @@ func Diff(previous, next *Buffer) []Span {
 	if previous.Size() != next.Size() {
 		spans := make([]Span, 0, next.height)
 		for y := 0; y < next.height; y++ {
-			spans = append(spans, Span{Y: y, Cells: cloneRow(next, y)})
+			start := y * next.width
+			spans = append(spans, Span{Y: y, Cells: next.cells[start : start+next.width]})
 		}
 		return spans
 	}
@@ -49,15 +51,15 @@ func Diff(previous, next *Buffer) []Span {
 		if next.cells[y*next.width+last].Wide && last < next.width-1 {
 			last++
 		}
+		if spans == nil {
+			spans = make([]Span, 0, next.height)
+		}
+		start := y * next.width
 		spans = append(spans, Span{
 			Y:     y,
 			X:     first,
-			Cells: append([]Cell(nil), next.cells[y*next.width+first:y*next.width+last+1]...),
+			Cells: next.cells[start+first : start+last+1],
 		})
 	}
 	return spans
-}
-
-func cloneRow(buffer *Buffer, y int) []Cell {
-	return append([]Cell(nil), buffer.cells[y*buffer.width:(y+1)*buffer.width]...)
 }

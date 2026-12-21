@@ -82,6 +82,37 @@ func TestTrimDeltaSpan(t *testing.T) {
 		}
 	})
 
+	t.Run("should_keep_a_styled_space_cursor_at_the_end_of_a_row", func(t *testing.T) {
+		next := NewBuffer(4, 1)
+		next.Prepare(nil, 4, 1)
+		next.Set(2, 0, ' ', style.Style{Attrs: style.Reverse})
+		span := Span{Y: 0, X: 2, Cells: next.cells[2:3]}
+
+		cells, erase := trimDeltaSpan(nil, next, span, []int{2})
+
+		if len(cells) != 1 || cells[0].Rune != ' ' || cells[0].style().Attrs != style.Reverse {
+			t.Fatalf("trimDeltaSpan() cells = %+v, want the styled space cursor", cells)
+		}
+		if erase {
+			t.Fatal("trimDeltaSpan() erase = true, want false")
+		}
+	})
+
+	t.Run("should_drop_an_unstyled_space_at_the_end_of_a_row", func(t *testing.T) {
+		next := NewBuffer(4, 1)
+		next.Prepare(nil, 4, 1)
+		span := Span{Y: 0, X: 2, Cells: next.cells[2:3]}
+
+		cells, erase := trimDeltaSpan(nil, next, span, []int{3})
+
+		if len(cells) != 0 {
+			t.Fatalf("trimDeltaSpan() cells = %+v, want none for the unstyled space", cells)
+		}
+		if !erase {
+			t.Fatal("trimDeltaSpan() erase = false, want true")
+		}
+	})
+
 	t.Run("should_erase_after_the_new_content_when_previous_was_longer", func(t *testing.T) {
 		next := NewBuffer(6, 1)
 		next.Set(1, 0, 'a', style.Style{})

@@ -69,6 +69,25 @@ func BenchmarkDiffSmallChange(b *testing.B) {
 	}
 }
 
+func BenchmarkDiffTenPercent(b *testing.B) {
+	previous := renderer.NewBuffer(benchWidth, benchHeight)
+	next := renderer.NewBuffer(benchWidth, benchHeight)
+	benchFill(previous, 'a', style.Style{})
+	benchFill(next, 'a', style.Style{})
+	for y := 0; y < benchHeight/10; y++ {
+		for x := 0; x < benchWidth; x++ {
+			next.Set(x, y, 'b', style.Style{})
+		}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if spans := renderer.Diff(previous, next); len(spans) != benchHeight/10 {
+			b.Fatalf("Diff() returned %d spans, want %d", len(spans), benchHeight/10)
+		}
+	}
+}
+
 func BenchmarkDiffFullChange(b *testing.B) {
 	previous := renderer.NewBuffer(benchWidth, benchHeight)
 	next := renderer.NewBuffer(benchWidth, benchHeight)

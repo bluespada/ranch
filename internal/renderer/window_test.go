@@ -20,6 +20,34 @@ func fiveLineBuffers() (*renderer.Buffer, *renderer.Buffer) {
 }
 
 func TestWriteWindow(t *testing.T) {
+	t.Run("should_write_a_styled_space_cursor_when_only_the_cursor_changed", func(t *testing.T) {
+		previous := renderer.NewBuffer(4, 1)
+		previous.Prepare(nil, 4, 1)
+		previous.Set(1, 0, 'a', style.Style{})
+		previous.FinishFrame(nil)
+		next := renderer.NewBuffer(4, 1)
+		next.Prepare(previous, 4, 1)
+		next.Set(1, 0, 'a', style.Style{})
+		next.Set(2, 0, ' ', style.Style{Attrs: style.Reverse})
+		next.FinishFrame(previous)
+		delta, ok := next.FrameDelta(previous)
+		if !ok {
+			t.Fatal("FrameDelta() ok = false, want a delta")
+		}
+		var out strings.Builder
+		writer := renderer.NewWriter(&out, false)
+
+		err := writer.WriteDelta(previous, next, delta)
+
+		if err != nil {
+			t.Fatalf("WriteDelta() error = %v, want nil", err)
+		}
+		const want = "\x1b[1;3H\x1b[7m \x1b[0m"
+		if out.String() != want {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
+	})
+
 	t.Run("should_write_only_the_rows_on_screen_when_the_buffer_is_taller", func(t *testing.T) {
 		previous, next := fiveLineBuffers()
 		var out strings.Builder

@@ -98,4 +98,80 @@ func TestBufferRowExtentCache(t *testing.T) {
 			t.Fatalf("RowExtent(0) = %d, want 4", got)
 		}
 	})
+
+	t.Run("should_count_a_styled_space_when_it_is_written_past_the_extent", func(t *testing.T) {
+		buffer := NewBuffer(5, 1)
+		buffer.Prepare(nil, 5, 1)
+
+		buffer.Set(3, 0, ' ', style.Style{Attrs: style.Reverse})
+
+		if got := buffer.RowExtent(0); got != 4 {
+			t.Fatalf("RowExtent(0) = %d, want 4 for the styled space", got)
+		}
+	})
+
+	t.Run("should_not_count_an_unstyled_space_when_it_is_written_past_the_extent", func(t *testing.T) {
+		buffer := NewBuffer(5, 1)
+		buffer.Prepare(nil, 5, 1)
+
+		buffer.Set(3, 0, ' ', style.Style{})
+
+		if got := buffer.RowExtent(0); got != 0 {
+			t.Fatalf("RowExtent(0) = %d, want 0 for the unstyled space", got)
+		}
+	})
+
+	t.Run("should_count_a_styled_space_when_it_is_repainted_unchanged", func(t *testing.T) {
+		reverse := style.Style{Attrs: style.Reverse}
+		previous := NewBuffer(5, 1)
+		previous.Set(2, 0, ' ', reverse)
+		buffer := NewBuffer(5, 1)
+		buffer.Prepare(previous, 5, 1)
+
+		buffer.Set(2, 0, ' ', reverse)
+
+		if got := buffer.RowExtent(0); got != 3 {
+			t.Fatalf("RowExtent(0) = %d, want 3 after the unchanged repaint", got)
+		}
+	})
+
+	t.Run("should_drop_the_extent_when_a_styled_space_is_overwritten_unstyled", func(t *testing.T) {
+		buffer := NewBuffer(5, 1)
+		buffer.Prepare(nil, 5, 1)
+		buffer.Set(2, 0, ' ', style.Style{Attrs: style.Reverse})
+
+		buffer.Set(2, 0, ' ', style.Style{})
+
+		if got := buffer.RowExtent(0); got != 0 {
+			t.Fatalf("RowExtent(0) = %d, want 0 after the unstyled overwrite", got)
+		}
+	})
+
+	t.Run("should_drop_the_extent_when_a_prepared_glyph_is_blanked", func(t *testing.T) {
+		previous := NewBuffer(5, 1)
+		previous.Set(3, 0, 'x', style.Style{})
+		buffer := NewBuffer(5, 1)
+		buffer.Prepare(previous, 5, 1)
+
+		buffer.Set(3, 0, ' ', style.Style{})
+
+		if got := buffer.RowExtent(0); got != 0 {
+			t.Fatalf("RowExtent(0) = %d, want 0 after blanking the inherited glyph", got)
+		}
+	})
+
+	t.Run("should_recompute_a_cached_extent_when_the_cell_changes", func(t *testing.T) {
+		buffer := NewBuffer(5, 1)
+		buffer.Prepare(nil, 5, 1)
+		buffer.Set(2, 0, ' ', style.Style{Attrs: style.Reverse})
+		if got := buffer.RowExtent(0); got != 3 {
+			t.Fatalf("RowExtent(0) = %d, want 3 before the overwrite", got)
+		}
+
+		buffer.Set(2, 0, ' ', style.Style{})
+
+		if got := buffer.RowExtent(0); got != 0 {
+			t.Fatalf("RowExtent(0) = %d, want 0 after the cached extent was invalidated", got)
+		}
+	})
 }
