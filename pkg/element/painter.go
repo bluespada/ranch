@@ -16,6 +16,12 @@ type Painter struct {
 	// cluster caches the frame's cluster-capable interface, so every painted cell
 	// does not have to repeat the type assertion.
 	cluster clusterFrame
+	// sized caches the frame's width-known cell interface, which skips recomputing
+	// the cluster width the painter already knows.
+	sized sizedFrame
+	// quick caches the frame's unlinked style-cell interface, which passes the
+	// style fields without copying a style.Style value through the interface.
+	quick quickFrame
 	// batch caches the frame's run-writing interface. The renderer buffer uses it
 	// to damage cells in bulk; custom test frames keep the cell-by-cell path.
 	batch batchFrame
@@ -23,6 +29,11 @@ type Painter struct {
 	// clip is the box, in frame coordinates, cells may be written into. It is the
 	// rect for an ordinary painter and a smaller visible window for a clipped child.
 	clip Rect
+	// fullClip reports that clip equals rect, so Set can skip the clip bounds test.
+	fullClip bool
+	// fastSet reports that Set can use the unlinked width-one fast path: the
+	// painter has a quick frame, no damage window, no overlay, and no clip.
+	fastSet bool
 	// damage is the box, in frame coordinates, the current frame is repainting.
 	// It suppresses cell writes outside it without changing layout geometry.
 	// damageEnabled false means the full frame is being painted.
@@ -53,6 +64,9 @@ type Painter struct {
 	// painter by SetScrollOffsetStore. Child painters start without it, so a
 	// nested view never inherits the outer store.
 	scrollStore ScrollOffsetStore
+	// widthKeys and widthVals cache non-ASCII rune widths for repeated paints.
+	widthKeys [8]rune
+	widthVals [8]int8
 }
 
 const painterBlockSize = 8
@@ -153,18 +167,29 @@ func ResetPainter(p *Painter, frame Frame, r Rect, env Env) *Painter {
 	bounds := Rect{Width: frame.Size().Width, Height: frame.Size().Height}
 	rect := r.Intersect(bounds)
 	cluster, _ := frame.(clusterFrame)
+	sized, _ := frame.(sizedFrame)
+	quick, _ := frame.(quickFrame)
 	batch, _ := frame.(batchFrame)
 	*p = Painter{
 		frame:    frame,
 		cluster:  cluster,
+		sized:    sized,
+		quick:    quick,
 		batch:    batch,
 		rect:     rect,
 		clip:     rect,
+		fullClip: true,
 		env:      env,
 		children: children[:0],
 		arena:    arena,
 	}
+	p.updateFastSet()
 	return p
+}
+
+// updateFastSet refreshes the cached state the Set fast path depends on.
+func (p *Painter) updateFastSet() {
+	p.fastSet = p.quick != nil && p.fullClip && !p.damageEnabled && !p.hasOverlay
 }
 
 // SetDamage limits cell writes to rect, in frame coordinates. Layout, child
@@ -177,6 +202,7 @@ func (a *PainterAdvanced) SetDamage(rect Rect) {
 	if !rect.Empty() && (rect.X < 0 || rect.Y < 0) {
 		p.damageEnabled = false
 	}
+	p.updateFastSet()
 }
 
 // DamageMiss reports whether a cell write fell outside the damage region. A
@@ -275,6 +301,7 @@ func (p *Painter) Ink() Rect {
 func (a *PainterAdvanced) SetOverlay(st style.Style) {
 	a.p.overlay = st
 	a.p.hasOverlay = st != (style.Style{})
+	a.p.updateFastSet()
 }
 
 // Overlay reports the style SetOverlay installed.
@@ -356,10 +383,12 @@ func (p *Painter) paintDetached(child Element, rect Rect) detachedPaint {
 	recorder := &paintRecorder{width: size.Width, height: size.Height}
 	sub := NewPainterIn(recorder, absolute, env)
 	sub.clip = clip
+	sub.fullClip = clip == absolute
 	sub.damage = p.damage
 	sub.damageEnabled = p.damageEnabled
 	sub.overlay = p.overlay
 	sub.hasOverlay = p.hasOverlay
+	sub.updateFastSet()
 	child.Paint(sub)
 	cells := make([]paintRecord, 0, len(recorder.cells))
 	for _, cell := range recorder.cells {
@@ -464,8 +493,11 @@ func (p *Painter) newChild(absolute, clip Rect, env Env) *Painter {
 	sub.childIndex = len(p.children)
 	sub.frame = p.frame
 	sub.cluster = p.cluster
+	sub.sized = p.sized
+	sub.quick = p.quick
 	sub.rect = absolute
 	sub.clip = clip
+	sub.fullClip = clip == absolute
 	sub.env = env
 	sub.batch = p.batch
 	sub.damage = p.damage
@@ -473,6 +505,7 @@ func (p *Painter) newChild(absolute, clip Rect, env Env) *Painter {
 	sub.overlay = p.overlay
 	sub.hasOverlay = p.hasOverlay
 	sub.arena = p.arena
+	sub.updateFastSet()
 	return sub
 }
 
@@ -534,10 +567,124 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 // outside the rect. The cell widens the painter's ink, by both columns when the rune
 // is wide, and a wide rune at the right edge only claims the column that fits.
 func (p *Painter) Set(x, y int, r rune, st style.Style) {
-	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
+	if p.fastSet && st.Link == "" {
+		if uint(x) >= uint(p.rect.Width) || uint(y) >= uint(p.rect.Height) {
+			return
+		}
+		absX, absY := p.rect.X+x, p.rect.Y+y
+		width := 1
+		if r < 0x20 || r >= 0x7F {
+			width = p.cellWidth(r)
+		}
+		if width != 1 {
+			p.setCluster(x, y, r, "", width, st)
+			return
+		}
+		p.quick.SetCellQuick(absX, absY, r, 1, uint32(st.Fg), uint32(st.Bg), uint16(st.Attrs))
+		ink := &p.ink
+		if ink.Width == 0 || ink.Height == 0 {
+			ink.X, ink.Y, ink.Width, ink.Height = absX, absY, 1, 1
+		} else if absX < ink.X || absX >= ink.X+ink.Width || absY < ink.Y || absY >= ink.Y+ink.Height {
+			right := absX + 1
+			if absX < ink.X {
+				ink.Width += ink.X - absX
+				ink.X = absX
+			}
+			if right > ink.X+ink.Width {
+				ink.Width = right - ink.X
+			}
+			if absY < ink.Y {
+				ink.Height += ink.Y - absY
+				ink.Y = absY
+			}
+			if absY+1 > ink.Y+ink.Height {
+				ink.Height = absY + 1 - ink.Y
+			}
+		}
 		return
 	}
-	p.setWidth(x, y, r, runeWidth(r), st)
+	if uint(x) >= uint(p.rect.Width) || uint(y) >= uint(p.rect.Height) {
+		return
+	}
+	absX, absY := p.rect.X+x, p.rect.Y+y
+	clipRight, clipBottom := p.clip.X+p.clip.Width, p.clip.Y+p.clip.Height
+	if !p.fullClip && (absX < p.clip.X || absX >= clipRight || absY < p.clip.Y || absY >= clipBottom) {
+		return
+	}
+	if p.damageEnabled {
+		if absX < p.damage.X || absX >= p.damage.X+p.damage.Width ||
+			absY < p.damage.Y || absY >= p.damage.Y+p.damage.Height {
+			p.damageMiss = true
+			return
+		}
+	}
+	width := 1
+	if r < 0x20 || r >= 0x7F {
+		width = p.cellWidth(r)
+	}
+	if p.quick != nil && !p.hasOverlay && st.Link == "" {
+		p.quick.SetCellQuick(absX, absY, r, width, uint32(st.Fg), uint32(st.Bg), uint16(st.Attrs))
+	} else {
+		appearance := st
+		if p.hasOverlay {
+			appearance = applyOverlay(st, p.overlay)
+		}
+		if p.sized != nil {
+			p.sized.SetCellWidth(absX, absY, r, width, "", appearance)
+		} else if p.cluster != nil {
+			p.cluster.SetCluster(absX, absY, r, "", appearance)
+		} else {
+			p.frame.Set(absX, absY, r, appearance)
+		}
+	}
+	count := width
+	if count < 1 {
+		count = 1
+	}
+	if limit := p.rect.Width - x; count > limit {
+		count = limit
+	}
+	right := absX + count
+	if right > clipRight {
+		right = clipRight
+	}
+	if right > absX {
+		ink := &p.ink
+		if ink.Width == 0 || ink.Height == 0 {
+			ink.X, ink.Y, ink.Width, ink.Height = absX, absY, right-absX, 1
+		} else if absX < ink.X || right > ink.X+ink.Width || absY < ink.Y || absY >= ink.Y+ink.Height {
+			if absX < ink.X {
+				ink.Width += ink.X - absX
+				ink.X = absX
+			}
+			if right > ink.X+ink.Width {
+				ink.Width = right - ink.X
+			}
+			if absY < ink.Y {
+				ink.Height += ink.Y - absY
+				ink.Y = absY
+			}
+			if absY+1 > ink.Y+ink.Height {
+				ink.Height = absY + 1 - ink.Y
+			}
+		}
+	}
+}
+
+// cellWidth reports the cell width of r, caching non-ASCII lookups in a small
+// direct-mapped table on the painter.
+func (p *Painter) cellWidth(r rune) int {
+	if r >= 0x20 && r < 0x7F {
+		return 1
+	}
+	slot := (uint32(r) * 2654435761) >> 29
+	if p.widthKeys[slot] == r {
+		return int(p.widthVals[slot])
+	}
+	w := runeWidth(r)
+	p.widthKeys[slot] = r
+	p.widthVals[slot] = int8(w)
+	return w
 }
 
 // SetCluster writes one cell whose base rune is followed by marks, such as a
@@ -555,6 +702,20 @@ func (a *PainterAdvanced) SetCluster(x, y int, r rune, marks string, st style.St
 // clusterFrame is a Frame that can hold marks after a base rune.
 type clusterFrame interface {
 	SetCluster(x, y int, r rune, marks string, st style.Style)
+}
+
+// sizedFrame is an optional Frame interface for writing one cluster whose
+// width the painter already computed. The renderer buffer uses it to skip the
+// second width lookup on every painted cell.
+type sizedFrame interface {
+	SetCellWidth(x, y int, r rune, width int, marks string, st style.Style)
+}
+
+// quickFrame is an optional Frame interface for an unlinked, overlay-free cell.
+// Passing the appearance as fields avoids copying a style.Style value through
+// the interface for the common painted cell.
+type quickFrame interface {
+	SetCellQuick(x, y int, r rune, width int, fg, bg uint32, attrs uint16)
 }
 
 // batchFrame is an optional Frame interface for writing horizontal runs in one
@@ -576,24 +737,73 @@ func (p *Painter) setCluster(x, y int, r rune, marks string, width int, st style
 	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
 		return
 	}
+	p.paintCell(x, y, r, width, marks, st)
+}
+
+// paintCell writes one already-bounded cell. It is the common path for Set,
+// setCluster, and the batch fallbacks.
+func (p *Painter) paintCell(x, y int, r rune, width int, marks string, st style.Style) {
 	absX, absY := p.rect.X+x, p.rect.Y+y
-	if !p.clip.Contains(Point{X: absX, Y: absY}) {
+	clipRight, clipBottom := p.clip.X+p.clip.Width, p.clip.Y+p.clip.Height
+	if !p.fullClip && (absX < p.clip.X || absX >= clipRight || absY < p.clip.Y || absY >= clipBottom) {
 		return
 	}
-	if p.damageEnabled && !p.damage.Contains(Point{X: absX, Y: absY}) {
-		p.damageMiss = true
-		return
+	if p.damageEnabled {
+		if absX < p.damage.X || absX >= p.damage.X+p.damage.Width ||
+			absY < p.damage.Y || absY >= p.damage.Y+p.damage.Height {
+			p.damageMiss = true
+			return
+		}
 	}
 	appearance := st
 	if p.hasOverlay {
 		appearance = applyOverlay(st, p.overlay)
 	}
-	if p.cluster != nil {
+	if p.sized != nil {
+		p.sized.SetCellWidth(absX, absY, r, width, marks, appearance)
+	} else if p.cluster != nil {
 		p.cluster.SetCluster(absX, absY, r, marks, appearance)
 	} else {
 		p.frame.Set(absX, absY, r, appearance)
 	}
-	p.addInk(absX, absY, min(max(width, 1), p.rect.Width-x))
+	count := width
+	if count < 1 {
+		count = 1
+	}
+	if limit := p.rect.Width - x; count > limit {
+		count = limit
+	}
+	p.addInkFast(absX, absY, count)
+}
+
+// addInkFast widens ink for a cell that is already inside the clip rectangle.
+func (p *Painter) addInkFast(x, y, count int) {
+	right := x + count
+	if clipRight := p.clip.X + p.clip.Width; right > clipRight {
+		right = clipRight
+	}
+	if right <= x {
+		return
+	}
+	ink := &p.ink
+	if ink.Width == 0 || ink.Height == 0 {
+		ink.X, ink.Y, ink.Width, ink.Height = x, y, right-x, 1
+		return
+	}
+	if x < ink.X {
+		ink.Width += ink.X - x
+		ink.X = x
+	}
+	if right > ink.X+ink.Width {
+		ink.Width = right - ink.X
+	}
+	if y < ink.Y {
+		ink.Height += ink.Y - y
+		ink.Y = y
+	}
+	if y+1 > ink.Y+ink.Height {
+		ink.Height = y + 1 - ink.Y
+	}
 }
 
 // Text writes s starting at x, y and advances by the display width of each
