@@ -546,46 +546,30 @@ func inputEndCursor(value string) InputCursor {
 }
 
 func clampInputCursor(value string, c InputCursor) InputCursor {
-	lines := 1
-	lastStart := 0
-	for i := 0; i < len(value); i++ {
-		if value[i] == '\n' {
-			lines++
-			lastStart = i + 1
-		}
-	}
 	if c.Y < 0 {
 		c = InputCursor{}
 	}
-	if c.Y >= lines {
-		c.Y = lines - 1
-		c.X = utf8.RuneCountInString(value[lastStart:])
-	}
-	c.X = max(c.X, 0)
-	lineStart := lastStart
-	if c.Y < lines-1 {
-		lineStart = 0
-		for i, n := 0, 0; i < len(value); i++ {
-			if value[i] == '\n' {
-				if n == c.Y {
-					lineStart = i + 1
-					break
-				}
-				n++
-			}
+	line := 0
+	start := 0
+	for i := 0; i <= len(value); i++ {
+		if i != len(value) && value[i] != '\n' {
+			continue
 		}
-	}
-	if n := utf8.RuneCountInString(value[lineStart:]); c.X > n {
-		if c.Y < lines-1 {
-			end := lineStart
-			for end < len(value) && value[end] != '\n' {
-				end++
-			}
-			n = utf8.RuneCountInString(value[lineStart:end])
+		if line == c.Y {
+			c.X = min(max(c.X, 0), utf8.RuneCountInString(value[start:i]))
+			return c
 		}
-		c.X = n
+		if i == len(value) {
+			break
+		}
+		line++
+		start = i + 1
 	}
-	return c
+	last := len(value)
+	for last > 0 && value[last-1] != '\n' {
+		last--
+	}
+	return InputCursor{X: utf8.RuneCountInString(value[last:]), Y: line}
 }
 
 // cursorStyle reports the style of the cursor cell. A cursor color wins; without

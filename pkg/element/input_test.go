@@ -448,6 +448,72 @@ func TestInputDefaultCursorSource(t *testing.T) {
 	})
 }
 
+func TestInputPaintMultiLineCursorClamp(t *testing.T) {
+	t.Run("should_keep_a_multiline_cursor_on_a_line_longer_than_the_next", func(t *testing.T) {
+		frame := newFrameRecorder(18, 2)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 18, Height: 2})
+		cursor := element.InputCursor{X: 16, Y: 0}
+		input := element.Input{
+			Value:   "abcdefghijklmnop\nxy",
+			Focused: true,
+			Cursor:  &cursor,
+			Style:   element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		input.Paint(painter)
+
+		got, ok := frame.cells[point{16, 0}]
+		if !ok || got.rune != ' ' || got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor cell at {16,0} = %+v (ok=%v), want reversed space", got, ok)
+		}
+		if at := frame.cells[point{2, 0}]; at.style.Attrs&style.Reverse != 0 {
+			t.Fatalf("cursor cell at {2,0} = %+v, want it on its own line", at)
+		}
+	})
+
+	t.Run("should_follow_the_environment_cursor_on_a_line_longer_than_the_next", func(t *testing.T) {
+		frame := newFrameRecorder(18, 2)
+		env := element.WithInputCursor(
+			element.Env{Terminal: element.Size{Width: 18, Height: 2}},
+			func(path []int, value string) (element.InputCursor, bool) {
+				return element.InputCursor{X: 16, Y: 0}, true
+			},
+		)
+		painter := element.NewPainterIn(frame, element.Rect{X: 0, Y: 0, Width: 18, Height: 2}, env)
+		input := element.Input{
+			Value:   "abcdefghijklmnop\nxy",
+			Focused: true,
+			Style:   element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		input.Paint(painter)
+
+		got, ok := frame.cells[point{16, 0}]
+		if !ok || got.rune != ' ' || got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor cell at {16,0} = %+v (ok=%v), want reversed space", got, ok)
+		}
+	})
+
+	t.Run("should_not_clamp_a_middle_line_cursor_to_the_next_line", func(t *testing.T) {
+		frame := newFrameRecorder(10, 3)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 10, Height: 3})
+		cursor := element.InputCursor{X: 5, Y: 1}
+		input := element.Input{
+			Value:   "abc\ndefgh\n",
+			Focused: true,
+			Cursor:  &cursor,
+			Style:   element.InputStyle{InputType: element.InputTypeMultiLine},
+		}
+
+		input.Paint(painter)
+
+		got, ok := frame.cells[point{5, 1}]
+		if !ok || got.rune != ' ' || got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor cell at {5,1} = %+v (ok=%v), want reversed space", got, ok)
+		}
+	})
+}
+
 func TestInputClick(t *testing.T) {
 	t.Run("should_run_the_handler_when_the_input_is_clicked", func(t *testing.T) {
 		var clicks int
