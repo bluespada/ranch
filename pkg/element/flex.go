@@ -101,10 +101,20 @@ func clampFlex(row bool, child Element, size int) int {
 // distribution pass then clamps every result to the child's min/max.
 func measureChildren(children []Element, inner Constraints, row bool, main, gap int, sizes []Size) {
 	used := gapTotal(len(children), gap)
-	for i, child := range children {
-		size := child.Measure(inner)
-		sizes[i] = setMainSize(row, size, clampFlex(row, child, mainSize(row, size)))
-		used += mainSize(row, sizes[i])
+	if pool := parallelMeasurePool(inner.Env.layout, children); pool != nil {
+		pool.Parallel(len(children), func(i int) {
+			size := children[i].Measure(inner)
+			sizes[i] = setMainSize(row, size, clampFlex(row, children[i], mainSize(row, size)))
+		})
+		for i := range sizes {
+			used += mainSize(row, sizes[i])
+		}
+	} else {
+		for i, child := range children {
+			size := child.Measure(inner)
+			sizes[i] = setMainSize(row, size, clampFlex(row, child, mainSize(row, size)))
+			used += mainSize(row, sizes[i])
+		}
 	}
 	free := main - used
 	if free == 0 || main <= 0 {
@@ -115,6 +125,25 @@ func measureChildren(children []Element, inner Constraints, row bool, main, gap 
 	} else {
 		distributeFlex(children, sizes, row, -free, false)
 	}
+}
+
+// parallelMeasurePool reports the engine pool when every child is a pure leaf
+// whose Measure only reads its arguments and the locked layout cache. Any
+// custom or stateful element forces the serial path so callback order stays
+// observable and deterministic.
+func parallelMeasurePool(cache *LayoutCache, children []Element) WorkerPool {
+	pool := cache.workerPool()
+	if pool == nil || pool.Workers() <= 1 || len(children) < 64 {
+		return nil
+	}
+	for _, child := range children {
+		switch child.(type) {
+		case Text, Separator:
+		default:
+			return nil
+		}
+	}
+	return pool
 }
 
 // gapTotal reports the space n children spend on gaps of size gap.
@@ -220,10 +249,3 @@ func flexWeight(child Element, growing bool) (int, bool) {
 
 // flexSizes returns a stack-backed slice of n sizes, allocating only for large
 // child lists.
-func flexSizes(n int) []Size {
-	var stack [64]Size
-	if n <= len(stack) {
-		return stack[:n]
-	}
-	return make([]Size, n)
-}

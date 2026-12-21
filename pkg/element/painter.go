@@ -294,6 +294,129 @@ func applyOverlay(st, overlay style.Style) style.Style {
 	return st
 }
 
+// paintRecorder collects the cells one detached child paints so several pure
+// leaf children can be painted on the worker pool and replayed in tree order.
+type paintRecorder struct {
+	width, height int
+	cells         map[int]paintRecord
+}
+
+type paintRecord struct {
+	x, y  int
+	rune  rune
+	marks string
+	style style.Style
+}
+
+func (f *paintRecorder) Set(x, y int, r rune, st style.Style) {
+	f.SetCluster(x, y, r, "", st)
+}
+
+func (f *paintRecorder) SetCluster(x, y int, r rune, marks string, st style.Style) {
+	if f.cells == nil {
+		f.cells = make(map[int]paintRecord)
+	}
+	f.cells[y*f.width+x] = paintRecord{x: x, y: y, rune: r, marks: marks, style: st}
+}
+
+func (f *paintRecorder) Size() Size {
+	return Size{Width: f.width, Height: f.height}
+}
+
+type detachedPaint struct {
+	cells []paintRecord
+	node  Node
+	miss  bool
+}
+
+// paintDetached paints child into a private recorder with the same rect, clip,
+// overlay, and damage window its normal child painter would receive.
+func (p *Painter) paintDetached(child Element, rect Rect) detachedPaint {
+	absolute := Rect{
+		X:      p.rect.X + rect.X,
+		Y:      p.rect.Y + rect.Y,
+		Width:  rect.Width,
+		Height: rect.Height,
+	}.Intersect(p.rect)
+	clip := absolute.Intersect(p.clip)
+	if clip.Empty() {
+		return detachedPaint{}
+	}
+	env := Env{
+		Terminal:     p.env.Terminal,
+		Element:      absolute.Size(),
+		Parent:       p.rect.Size(),
+		Graphics:     p.env.Graphics,
+		layout:       p.env.layout,
+		clock:        p.env.clock,
+		inputCursor:  p.env.inputCursor,
+		scrollOffset: p.env.scrollOffset,
+	}
+	size := p.frame.Size()
+	recorder := &paintRecorder{width: size.Width, height: size.Height}
+	sub := NewPainterIn(recorder, absolute, env)
+	sub.clip = clip
+	sub.damage = p.damage
+	sub.damageEnabled = p.damageEnabled
+	sub.overlay = p.overlay
+	sub.hasOverlay = p.hasOverlay
+	child.Paint(sub)
+	cells := make([]paintRecord, 0, len(recorder.cells))
+	for _, cell := range recorder.cells {
+		cells = append(cells, cell)
+	}
+	return detachedPaint{
+		cells: cells,
+		miss:  sub.damageMiss,
+		node: Node{
+			Element:  child,
+			Rect:     absolute,
+			Ink:      sub.ink,
+			Env:      env,
+			Children: sub.children,
+		},
+	}
+}
+
+// paintEmpty reports whether a detached paint wrote nothing and recorded no node.
+func (d detachedPaint) paintEmpty() bool {
+	return len(d.cells) == 0 && d.node.Element == nil
+}
+
+func (p *Painter) replayDetached(d detachedPaint) {
+	if d.paintEmpty() {
+		return
+	}
+	cluster, _ := p.frame.(clusterFrame)
+	for _, cell := range d.cells {
+		if cell.marks != "" && cluster != nil {
+			cluster.SetCluster(cell.x, cell.y, cell.rune, cell.marks, cell.style)
+		} else {
+			p.frame.Set(cell.x, cell.y, cell.rune, cell.style)
+		}
+		p.addInk(cell.x, cell.y, max(ClusterWidth(cell.rune, cell.marks), 1))
+	}
+	if d.miss {
+		p.damageMiss = true
+	}
+	p.children = append(p.children, d.node)
+}
+
+// parallelPaintPool reports the engine pool when every placement is a pure
+// Text leaf and the frame has enough rows to benefit from parallel replay.
+func (p *Painter) parallelPaintPool(placements []boxPlacement) WorkerPool {
+	pool := p.env.layout.workerPool()
+	if pool == nil || pool.Workers() <= 1 || len(placements) < 64 {
+		return nil
+	}
+	for _, placement := range placements {
+		if _, ok := placement.child.(Text); !ok {
+			return nil
+		}
+	}
+	return pool
+}
+
 // Child paints child into rect and records the geometry it occupied. rect is
 // relative to this painter, so a child at the origin of the space uses
 // Rect{Width: w, Height: h}. The child is clipped to the parent rect; a child

@@ -142,6 +142,46 @@ func BenchmarkBuilder500PaintReused(b *testing.B) {
 	}
 }
 
+func benchLayeredBlocks(shift int) element.Element {
+	children := make([]element.Element, 100)
+	for i := range children {
+		children[i] = element.Positioned{
+			Child: element.Box{Style: element.BoxStyle{
+				Width:      20,
+				Height:     10,
+				Background: style.Blue,
+			}},
+			Left: (i + shift) % 80,
+			Top:  (i + shift) % 30,
+		}
+	}
+	return element.Stack{Children: children}
+}
+
+// BenchmarkLayeredBlocks100PaintDiff draws 100 overlapping opaque blocks and
+// diffs the resulting frame against the previous alternating frame.
+func BenchmarkLayeredBlocks100PaintDiff(b *testing.B) {
+	trees := [2]element.Element{benchLayeredBlocks(0), benchLayeredBlocks(1)}
+	const width, height = 120, 40
+	env := element.Env{Terminal: element.Size{Width: width, Height: height}, Element: element.Size{Width: width, Height: height}}
+	previous := renderer.NewBuffer(width, height)
+	next := renderer.NewBuffer(width, height)
+	var painter *element.Painter
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tree := trees[i&1]
+		next.Clear()
+		painter = element.ResetPainter(painter, next, element.Rect{Width: width, Height: height}, env)
+		benchSinkSize = tree.Measure(element.Constraints{MaxWidth: width, MaxHeight: height, Env: env})
+		tree.Paint(painter)
+		benchSinkSpans = renderer.Diff(previous, next)
+		previous, next = next, previous
+	}
+}
+
+var benchSinkSpans []renderer.Span
+
 func BenchmarkBoxMeasurePaint(b *testing.B) {
 	tree := benchTree()
 	buffer := renderer.NewBuffer(120, 40)

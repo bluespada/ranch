@@ -69,6 +69,8 @@ func (s Stack) Paint(p *Painter) {
 	if size.Width <= 0 || size.Height <= 0 {
 		return
 	}
+	placements := takePlacements(p.env.layout, len(s.Children))
+	defer putPlacements(p.env.layout, placements)
 	for _, child := range s.Children {
 		if child == nil {
 			continue
@@ -76,7 +78,10 @@ func (s Stack) Paint(p *Painter) {
 		positioned, ok := positionedOf(child)
 		if !ok {
 			childSize := child.Measure(Constraints{MaxWidth: size.Width, MaxHeight: size.Height, Env: p.Env()})
-			p.Child(child, Rect{Width: min(childSize.Width, size.Width), Height: min(childSize.Height, size.Height)})
+			placements = append(placements, boxPlacement{
+				child: child,
+				rect:  Rect{Width: min(childSize.Width, size.Width), Height: min(childSize.Height, size.Height)},
+			})
 			continue
 		}
 		if positioned.Child == nil {
@@ -102,7 +107,16 @@ func (s Stack) Paint(p *Painter) {
 		if positioned.Bottom > 0 {
 			y = size.Height - positioned.Bottom - h
 		}
-		p.Child(positioned.Child, Rect{X: x, Y: y, Width: w, Height: h})
+		placements = append(placements, boxPlacement{
+			child: positioned.Child,
+			rect:  Rect{X: x, Y: y, Width: w, Height: h},
+		})
+	}
+	for i, placement := range placements {
+		if coveredByLater(placement.rect, placements[i+1:]) {
+			continue
+		}
+		p.Child(placement.child, placement.rect)
 	}
 }
 

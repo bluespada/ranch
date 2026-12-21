@@ -66,7 +66,8 @@ func (b Box) Measure(c Constraints) Size {
 		main = inner.MaxHeight
 	}
 	if len(b.Children) > 0 {
-		sizes := flexSizes(len(b.Children))
+		sizes := takeSizes(c.Env.layout, len(b.Children))
+		defer putSizes(c.Env.layout, sizes)
 		measureChildren(b.Children, inner, row, main, b.Style.Gap, sizes)
 		for i, childSize := range sizes {
 			if i > 0 {
@@ -178,7 +179,8 @@ func (b Box) Paint(p *Painter) {
 	p.reserveChildren(min(count, min(mainAvailable, clipExtent)))
 	gap := max(b.Style.Gap, 0)
 	align := b.Style.Align
-	sizes := flexSizes(count)
+	sizes := takeSizes(p.env.layout, count)
+	defer putSizes(p.env.layout, sizes)
 	measureChildren(b.Children, Constraints{MaxWidth: inner.Width, MaxHeight: inner.Height, Env: p.Env()}, row, mainAvailable, gap, sizes)
 	used := 0
 	for i := range sizes {
@@ -200,12 +202,14 @@ func (b Box) Paint(p *Painter) {
 		}
 	}
 	cursor := start
+	placements := takePlacements(p.env.layout, len(b.Children))
+	defer putPlacements(p.env.layout, placements)
 	for i, child := range b.Children {
 		if i > 0 {
 			cursor += gap + gapExtra
 		}
 		if cursor >= mainAvailable {
-			return
+			break
 		}
 		childSize := sizes[i]
 		rect := boxChildRect(row, inner, crossAvailable, align, childSize, cursor)
@@ -214,8 +218,54 @@ func (b Box) Paint(p *Painter) {
 		} else {
 			cursor += childSize.Height
 		}
-		p.Child(child, rect)
+		placements = append(placements, boxPlacement{child: child, rect: rect})
 	}
+	if pool := p.parallelPaintPool(placements); pool != nil {
+		active := make([]boxPlacement, 0, len(placements))
+		for i, placement := range placements {
+			if coveredByLater(placement.rect, placements[i+1:]) {
+				continue
+			}
+			active = append(active, placement)
+		}
+		results := make([]detachedPaint, len(active))
+		pool.Parallel(len(active), func(i int) {
+			results[i] = p.paintDetached(active[i].child, active[i].rect)
+		})
+		for _, result := range results {
+			p.replayDetached(result)
+		}
+		return
+	}
+	for i, placement := range placements {
+		if coveredByLater(placement.rect, placements[i+1:]) {
+			continue
+		}
+		p.Child(placement.child, placement.rect)
+	}
+}
+
+type boxPlacement struct {
+	child Element
+	rect  Rect
+}
+
+// coveredByLater reports whether a later sibling paints every cell of rect with
+// an opaque background, so painting rect would only be overwritten.
+func coveredByLater(rect Rect, later []boxPlacement) bool {
+	for _, placement := range later {
+		box, ok := placement.child.(Box)
+		if !ok || box.Style.Background == style.Default || box.Style.Margin != (Padding{}) {
+			continue
+		}
+		cover := placement.rect
+		if rect.X >= cover.X && rect.Y >= cover.Y &&
+			rect.X+rect.Width <= cover.X+cover.Width &&
+			rect.Y+rect.Height <= cover.Y+cover.Height {
+			return true
+		}
+	}
+	return false
 }
 
 // boxChildRect reports the rect rect gives a child at cursor along the main

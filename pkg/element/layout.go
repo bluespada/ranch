@@ -1,14 +1,99 @@
 package element
 
-import "math"
+import (
+	"math"
+	"sync"
+)
 
 // LayoutCache reuses wrapped text across Measure and Paint. One cache belongs
-// to one runtime and is not safe for concurrent use. It keeps a bounded number
-// of entries so an application that renders changing text does not grow it
-// without limit.
+// to one runtime. Its maps are locked so independent pure subtrees can be
+// measured on the engine's worker pool.
 type LayoutCache struct {
-	wraps map[wrapKey]wrappedText
-	spans map[spanLayoutKey]spanLayout
+	mu         sync.Mutex
+	wraps      map[wrapKey]wrappedText
+	spans      map[spanLayoutKey]spanLayout
+	pool       WorkerPool
+	sizes      [][]Size
+	placements [][]boxPlacement
+}
+
+// takeSizes borrows a reusable measure buffer from the cache so a box measure
+// does not allocate on every frame.
+func takeSizes(cache *LayoutCache, n int) []Size {
+	if cache == nil || n > 64 {
+		return make([]Size, n)
+	}
+	cache.mu.Lock()
+	if len(cache.sizes) > 0 {
+		last := len(cache.sizes) - 1
+		buf := cache.sizes[last]
+		cache.sizes = cache.sizes[:last]
+		cache.mu.Unlock()
+		return buf[:n]
+	}
+	cache.mu.Unlock()
+	return make([]Size, 64)[:n]
+}
+
+func putSizes(cache *LayoutCache, buf []Size) {
+	if cache == nil || cap(buf) == 0 || cap(buf) > 64 {
+		return
+	}
+	cache.mu.Lock()
+	cache.sizes = append(cache.sizes, buf[:0])
+	cache.mu.Unlock()
+}
+
+func takePlacements(cache *LayoutCache, n int) []boxPlacement {
+	if cache == nil || n > 64 {
+		return make([]boxPlacement, 0, n)
+	}
+	cache.mu.Lock()
+	if len(cache.placements) > 0 {
+		last := len(cache.placements) - 1
+		buf := cache.placements[last]
+		cache.placements = cache.placements[:last]
+		cache.mu.Unlock()
+		return buf[:0]
+	}
+	cache.mu.Unlock()
+	return make([]boxPlacement, 0, 64)
+}
+
+func putPlacements(cache *LayoutCache, buf []boxPlacement) {
+	if cache == nil || cap(buf) == 0 || cap(buf) > 64 {
+		return
+	}
+	cache.mu.Lock()
+	cache.placements = append(cache.placements, buf[:0])
+	cache.mu.Unlock()
+}
+
+// WorkerPool runs independent layout tasks on the engine's fixed workers.
+type WorkerPool interface {
+	Workers() int
+	Parallel(n int, fn func(int))
+}
+
+// SetWorkerPool attaches the pool used by independent pure measures. A nil
+// pool keeps measure serial.
+func (c *LayoutCache) SetWorkerPool(pool WorkerPool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.pool = pool
+	c.mu.Unlock()
+}
+
+func (c *LayoutCache) workerPool() WorkerPool {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	pool := c.pool
+	c.mu.Unlock()
+	return pool
 }
 
 const maxLayoutEntries = 4096
@@ -63,14 +148,19 @@ func wrapLayout(cache *LayoutCache, text string, width int) wrappedText {
 		return computeWrap(text, width)
 	}
 	key := wrapKey{text: text, width: width}
-	if entry, ok := cache.wraps[key]; ok {
-		return entry
-	}
-	if len(cache.wraps) >= maxLayoutEntries {
+	cache.mu.Lock()
+	entry, ok := cache.wraps[key]
+	if !ok && len(cache.wraps) >= maxLayoutEntries {
 		clear(cache.wraps)
 	}
-	entry := computeWrap(text, width)
+	cache.mu.Unlock()
+	if ok {
+		return entry
+	}
+	entry = computeWrap(text, width)
+	cache.mu.Lock()
 	cache.wraps[key] = entry
+	cache.mu.Unlock()
 	return entry
 }
 
@@ -93,22 +183,28 @@ func spanLayoutFor(cache *LayoutCache, lines [][]Span, width int, wrap bool) ([]
 		return computeSpanLines(lines, width, wrap), nil
 	}
 	key := spanLayoutKey{hash: spansHash(lines), width: width, wrap: wrap}
-	if entry, ok := cache.spans[key]; ok && sameSpanLines(entry.source, lines) {
-		return entry.lines, entry.widths
-	}
-	if len(cache.spans) >= maxLayoutEntries {
+	cache.mu.Lock()
+	entry, ok := cache.spans[key]
+	hit := ok && sameSpanLines(entry.source, lines)
+	if !hit && len(cache.spans) >= maxLayoutEntries {
 		clear(cache.spans)
+	}
+	cache.mu.Unlock()
+	if hit {
+		return entry.lines, entry.widths
 	}
 	out := computeSpanLines(lines, width, wrap)
 	widths := make([]int, len(out))
 	for i, line := range out {
 		widths[i] = spansLineWidth(line)
 	}
+	cache.mu.Lock()
 	cache.spans[key] = spanLayout{
 		source: copySpanLines(lines),
 		lines:  out,
 		widths: widths,
 	}
+	cache.mu.Unlock()
 	return out, widths
 }
 

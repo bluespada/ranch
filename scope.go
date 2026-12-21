@@ -522,13 +522,15 @@ func liveScope(s *Scope) bool {
 }
 
 func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {
+	oldMeasure := s.measure
+	previousValid := s.measureValid
+	previousConstraints := s.constraints
 	if !s.rect.Empty() {
 		sf.damage = append(sf.damage, s.rect)
 	}
 	s.dirty = false
 	s.built = true
 	s.built2 = true
-	s.invalidateMeasure()
 	clear(s.replayIndex)
 	env := r.frameEnv()
 	if s.parent != nil {
@@ -548,6 +550,20 @@ func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {
 	s.deps, s.payload = session.takeScopeReads()
 	if s.build != nil {
 		r.adoptScopeChildren(s)
+	}
+	if previousValid && s.tree != nil {
+		// A rebuilt subtree whose measured size did not change leaves every
+		// ancestor's layout valid, so a text-only change repaints without
+		// relaying out the frame.
+		s.constraints = previousConstraints
+		s.measure = s.tree.Measure(previousConstraints)
+		if s.measure == oldMeasure {
+			s.measureValid = true
+		} else {
+			s.invalidateMeasure()
+		}
+	} else {
+		s.invalidateMeasure()
 	}
 	sf.rebuilds = append(sf.rebuilds, s)
 }
