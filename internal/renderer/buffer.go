@@ -181,7 +181,8 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 	width = max(width, 0)
 	height = max(height, 0)
 	sameSize := previous != nil && previous.width == width && previous.height == height
-	if b.width != width || b.height != height {
+	resized := b.width != width || b.height != height
+	if resized {
 		b.width = width
 		b.height = height
 		oldCells := b.cellMem
@@ -196,7 +197,7 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 	if previous != nil && previous != b {
 		if b.reuse {
 			b.cells = append(b.cells[:0], previous.cells...)
-		} else if sameSize && previous.tracked && previous.changedBase == b {
+		} else if !resized && sameSize && previous.tracked && previous.changedBase == b {
 			b.copyChangedFrom(previous)
 			delta = true
 		} else {

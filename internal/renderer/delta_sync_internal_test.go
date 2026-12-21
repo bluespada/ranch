@@ -6,6 +6,30 @@ import (
 	"github.com/bluespada/ranch/pkg/style"
 )
 
+func TestBufferShouldFullCopyWhenTheBackBufferWasResized(t *testing.T) {
+	front := NewBuffer(4, 2)
+	back := NewBuffer(4, 2)
+	front.Prepare(nil, 4, 2)
+	back.Prepare(front, 4, 2)
+	back.Set(1, 0, 'a', style.Style{})
+	back.FinishFrame(front)
+	front, back = back, front
+
+	// Simulate the previous frame shrinking to one visible row while its
+	// delta base stays attached to the old back buffer.
+	front.height = 1
+	front.cells = front.cells[:front.width]
+	front.extents = front.extents[:1]
+	back.Prepare(front, 4, 1)
+
+	if got := back.Cell(0, 0).Rune; got != ' ' {
+		t.Fatalf("back cell (0,0) = %q, want a blank space after the full copy", got)
+	}
+	if got := back.Cell(1, 0).Rune; got != 'a' {
+		t.Fatalf("back cell (1,0) = %q, want the previous frame's glyph", got)
+	}
+}
+
 func TestBufferShouldSyncSwappedFramesByTheirChangedCells(t *testing.T) {
 	front := NewBuffer(4, 2)
 	back := NewBuffer(4, 2)
