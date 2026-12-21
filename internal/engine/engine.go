@@ -86,6 +86,9 @@ type Plan struct {
 type RetainedCells struct {
 	Rect  element.Rect
 	Width int
+	// Raw is the pointer-free retained cell snapshot. When it is set, restore
+	// copies it directly instead of converting Cells.
+	Raw   []renderer.RetainedCell
 	Cells []renderer.Cell
 	Marks []string
 }
@@ -140,9 +143,10 @@ type Frame struct {
 type Config struct {
 	// Mode requests the screen mode. screen.Resolve decides which one is used.
 	Mode screen.Mode
-	// MaxFPS caps scheduled frame draws per second. Input and resize draw
-	// immediately. Values that are not positive fall back to DefaultMaxFPS, values
-	// above 240 are clamped.
+	// MaxFPS caps timer-scheduled frame draws per second, such as animations
+	// and periodic repaints. Input, resize, bound state changes, and Wake draw
+	// immediately. Values that are not positive fall back to DefaultMaxFPS,
+	// values above 240 are clamped.
 	MaxFPS int
 	// CtrlCExit makes Control-C stop the loop. When it is off, no key stops the
 	// loop unless the application binds it and calls Runtime.Quit.
@@ -332,9 +336,6 @@ type Engine struct {
 	// readerDone closes when the input reader goroutine exits, so stop can wait
 	// for it before closing the reader it is using.
 	readerDone chan struct{}
-	// wakeBound reports that the application bound its state. The loop keeps it
-	// for compatibility; idle frames are now driven only by explicit wakes.
-	wakeBound atomic.Bool
 	// viewRevision counts changes to engine-owned view state that the element tree
 	// does not describe, such as scrolling and the pointer selection. The loop draws
 	// whenever it differs from drawnViewRevision.
@@ -362,6 +363,8 @@ type Engine struct {
 	viewDamage []element.Rect
 	// viewPending is the next batch of engine-owned damage.
 	viewPending []element.Rect
+	// regionsScratch backs a cached-tree plan's regions so its slice is reused.
+	regionsScratch []element.Rect
 	// pool is the fixed worker set for parallel pure buffer passes.
 	pool *sheep.Pool
 }
@@ -369,6 +372,7 @@ type Engine struct {
 type retainedCells struct {
 	rect  element.Rect
 	width int
+	raw   []renderer.RetainedCell
 	cells []renderer.Cell
 	marks []string
 }
@@ -427,12 +431,6 @@ func (e *Engine) WakeState() {
 	case e.stateWake <- struct{}{}:
 	default:
 	}
-}
-
-// EnableWake marks the loop as driven by state updates. The loop blocks when
-// idle; bound states call WakeState and unbound fields need Wake.
-func (e *Engine) EnableWake() {
-	e.wakeBound.Store(true)
 }
 
 // ResizeNotifier asks the loop to reread the terminal size. It never blocks.
@@ -585,7 +583,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 				forced := e.forceDraw.Swap(false)
 				plan := Plan{Full: true}
 				build := true
-				e.retained = nil
+				e.retained = e.retained[:0]
 				e.viewDamage = e.consumeViewDamage()
 				if hooks.Prepare != nil {
 					frame := e.pendingFrame(delta)
@@ -601,12 +599,13 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 							continue
 						}
 					} else {
-						regions := append(slices.Clone(result.Rects), e.viewDamage...)
+						regions := append(e.regionsScratch[:0], result.Rects...)
+						regions = append(regions, e.viewDamage...)
+						e.regionsScratch = regions
 						plan = Plan{Tree: result.Tree, Regions: regions, Full: result.Full}
-						e.retained = make([]retainedCells, 0, len(result.Retained))
 						for _, block := range result.Retained {
 							e.retained = append(e.retained, retainedCells{
-								rect: block.Rect, width: block.Width, cells: block.Cells, marks: block.Marks,
+								rect: block.Rect, width: block.Width, raw: block.Raw, cells: block.Cells, marks: block.Marks,
 							})
 						}
 					}
@@ -696,8 +695,10 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 			immediate = true
 		case <-e.wake:
 			dirty = true
+			immediate = true
 		case <-e.stateWake:
 			dirty = true
+			immediate = true
 		case report := <-e.colors:
 			if e.applySelectionColor(report) && e.selection != nil {
 				e.viewRevision++
@@ -989,10 +990,6 @@ func (e *Engine) resolveDefaultInputCursor(path []int, value string) (element.In
 
 // draw paints one frame and sends the cells that changed since the last frame. The
 // geometry of every painted element is kept as the frame tree.
-func (e *Engine) draw(root func(Frame) element.Element) error {
-	return e.drawPlan(root, Plan{Full: true}, true)
-}
-
 // drawPlan paints one frame from a prepared plan. A cached tree is drawn without
 // calling root, which lets the runtime skip a clean component render. The tree
 // is measured without a height limit because the buffers hold the whole frame
@@ -1103,11 +1100,6 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	fullRepaint := plan.Full || e.reflow || e.printStart && e.state.Mode() == screen.Inline || repaintWindow ||
 		(e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop) || e.writer.IsInline()
 	if !fullRepaint {
-		if delta, ok := e.back.FrameDelta(e.front); ok && delta.Full {
-			fullRepaint = true
-		}
-	}
-	if !fullRepaint {
 		hint := e.front.DamageHint()
 		for _, rect := range e.viewDamage {
 			hint = hint.Union(rect)
@@ -1212,12 +1204,18 @@ func (e *Engine) restoreRetained(plan *Plan) {
 		if !plan.Full && !rectsIntersectList(plan.Regions, rect) {
 			continue
 		}
+		if len(block.raw) > 0 {
+			e.back.RestoreRaw(rect, block.raw, block.marks)
+			continue
+		}
 		for y := 0; y < rect.Height; y++ {
 			for x := 0; x < rect.Width; x++ {
 				cell := block.cells[y*block.width+x]
 				e.back.Set(rect.X+x, rect.Y+y, cell.Rune, cell.Style)
-				if marks := block.marks[y*block.width+x]; marks != "" {
-					e.back.SetCluster(rect.X+x, rect.Y+y, cell.Rune, marks, cell.Style)
+				if len(block.marks) > 0 {
+					if marks := block.marks[y*block.width+x]; marks != "" {
+						e.back.SetCluster(rect.X+x, rect.Y+y, cell.Rune, marks, cell.Style)
+					}
 				}
 			}
 		}
@@ -1253,7 +1251,7 @@ func regionBounds(rects []element.Rect, size element.Size) element.Rect {
 // the last frame. It runs on the loop goroutine before the frame prepares.
 func (e *Engine) consumeViewDamage() []element.Rect {
 	out := e.viewPending
-	e.viewPending = nil
+	e.viewPending = e.viewPending[:0]
 	return out
 }
 

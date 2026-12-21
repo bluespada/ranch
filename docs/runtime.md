@@ -6,7 +6,7 @@
 
 Each cell keeps its place between frames. The runtime paints a frame into a back buffer, compares it with the frame on screen, and writes only cells whose value changed.
 
-1. Wait for work. The loop blocks on input, terminal resize, and wake signals. A one-shot timer schedules a frame when one is pending, and `Options.MaxFPS` caps scheduled draws. Input and resize draw immediately.
+1. Wait for work. The loop blocks on input, terminal resize, and wake signals. A one-shot timer schedules animation and periodic repaint frames, and `Options.MaxFPS` caps those scheduled draws. Input, resize, state changes, and `Wake` draw immediately.
 2. Check dependencies. Queued store updates, route changes, and animation steps run first. The runtime compares the values recorded by the last frame. When nothing changed and no animation is moving, the frame is skipped.
 3. Measure and paint. The tree is measured at the viewport size and painted into the back buffer. Each painted element records a node with its rect, its painted cells, and its children.
 4. Diff and write. The cell differ compares the back buffer with the front buffer and emits only changed spans. A resize, reflow, or large damage falls back to a full repaint, and the differ still writes only cells that changed.
@@ -15,7 +15,7 @@ Each cell keeps its place between frames. The runtime paints a frame into a back
 ## Options
 
 - `ScreenMode` selects where frames are drawn. The zero value requests both: the alternate screen when the output is a terminal, inline drawing otherwise. `ranch.InlineRenderer` forces inline drawing and `ranch.AltRenderer` forces the alternate screen.
-- `MaxFPS` caps scheduled frames per second. Zero and negative values draw at 60 FPS, and values above 240 are clamped to 240.
+- `MaxFPS` caps timer-scheduled frames per second, such as animations and periodic repaints. Zero and negative values draw at 60 FPS, and values above 240 are clamped to 240. Input, resize, state changes, and `Wake` draw immediately.
 - `DisableCtrlCExit` keeps `Ctrl+C` from stopping the loop. `Ctrl+C` stops the loop by default.
 - `ClearOnExit` erases the last inline frame and deletes transmitted images when the loop ends. Without it, the last inline frame stays on screen and images stay in the terminal so cells in scrollback keep drawing.
 - `Debug` prints a report when the loop recovers a panic from application code. See [Panics](#panics) and [Choosing when debug is on](#choosing-when-debug-is-on).

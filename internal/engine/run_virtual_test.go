@@ -56,7 +56,6 @@ func TestRunWithVirtualTerminalAndPreparePlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New() error = %v", err)
 		}
-		engine.EnableWake()
 		done := make(chan error, 1)
 		var prepared atomic.Bool
 		go func() {
@@ -95,13 +94,29 @@ func TestRunWithVirtualTerminalAndPreparePlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New() error = %v", err)
 		}
-		engine.EnableWake()
+		started := make(chan struct{})
+		engine.SetCompletion(func(count uint64) {
+			if count == 1 {
+				close(started)
+			}
+		})
+		var selected atomic.Bool
 		done := make(chan error, 1)
 		go func() {
-			done <- engine.Run(staticRoot, Hooks{})
+			done <- engine.Run(staticRoot, Hooks{
+				Prepare: func(Frame) PrepareResult {
+					if selected.CompareAndSwap(false, true) {
+						engine.setSelection(&renderer.Selection{Anchor: element.Point{X: 0}, Focus: element.Point{X: 1}})
+					}
+					return PrepareResult{}
+				},
+			})
 		}()
-		time.Sleep(20 * time.Millisecond)
-		engine.setSelection(&renderer.Selection{Anchor: element.Point{X: 0}, Focus: element.Point{X: 1}})
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("Run did not draw the first frame")
+		}
 		engine.colors <- selectionColorReport{kind: selectionBackgroundColor, color: style.Red}
 		time.Sleep(30 * time.Millisecond)
 		engine.RequestQuit()

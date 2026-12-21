@@ -46,7 +46,10 @@ type Scope struct {
 	deps         *depIndex
 	buildSession *session
 	rect         element.Rect
-	cells        []renderer.Cell
+	oldRect      element.Rect
+	moveGen      uint64
+	moveSeen     uint64
+	cells        []renderer.RetainedCell
 	marks        []string
 	effects      scopeEffects
 	payload      any
@@ -197,6 +200,30 @@ func (s *Scope) captureCells(frame element.Frame) {
 		s.cells, s.marks = nil, nil
 		return
 	}
+	if cap(s.cells) < count {
+		s.cells = make([]renderer.RetainedCell, count)
+	} else {
+		s.cells = s.cells[:count]
+	}
+	if source, ok := frame.(interface {
+		CaptureRaw(rect element.Rect, dst []renderer.RetainedCell, marks []string) bool
+	}); ok {
+		hasMarks := false
+		if reporter, ok := frame.(interface{ HasMarks() bool }); ok {
+			hasMarks = reporter.HasMarks()
+		}
+		if hasMarks {
+			if cap(s.marks) < count {
+				s.marks = make([]string, count)
+			} else {
+				s.marks = s.marks[:count]
+			}
+		} else {
+			s.marks = nil
+		}
+		source.CaptureRaw(s.rect, s.cells, s.marks)
+		return
+	}
 	source, ok := frame.(interface {
 		Cell(x, y int) renderer.Cell
 		MarksAt(x, y int) string
@@ -204,11 +231,6 @@ func (s *Scope) captureCells(frame element.Frame) {
 	if !ok {
 		s.cells, s.marks = nil, nil
 		return
-	}
-	if cap(s.cells) < count {
-		s.cells = make([]renderer.Cell, count)
-	} else {
-		s.cells = s.cells[:count]
 	}
 	if cap(s.marks) < count {
 		s.marks = make([]string, count)
@@ -219,7 +241,7 @@ func (s *Scope) captureCells(frame element.Frame) {
 	for y := 0; y < s.rect.Height; y++ {
 		for x := 0; x < s.rect.Width; x++ {
 			at := y*s.rect.Width + x
-			s.cells[at] = source.Cell(s.rect.X+x, s.rect.Y+y)
+			s.cells[at] = renderer.RetainedCellFrom(source.Cell(s.rect.X+x, s.rect.Y+y))
 			s.marks[at] = source.MarksAt(s.rect.X+x, s.rect.Y+y)
 		}
 	}
@@ -293,7 +315,7 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 	}
 
 	rootChanged := !root.built
-	previousRects := scopeRects(root)
+	previousRects := r.scopeRects(root, r.scopeGeneration)
 	if r.lastSize != frame.Viewport || r.navRevision != r.nav.revision() {
 		sf.full = true
 		r.markScopesDirty(root)
@@ -324,7 +346,7 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 	r.preparedTree = root.tree
 	frames := len(sf.rebuilds) > 0 || sf.full || rootChanged
 	if !sf.full {
-		sf.damage = append(sf.damage, movedScopeRects(previousRects, root)...)
+		sf.damage = append(sf.damage, movedScopeRects(previousRects, root, r.scopeGeneration)...)
 	}
 	full := sf.full || rootChanged
 	result := engine.PrepareResult{
@@ -365,44 +387,51 @@ func (r *Runtime) retainScopeMotions(s *Scope) {
 	}
 }
 
+type scopeRect struct {
+	scope *Scope
+	rect  element.Rect
+}
+
 // scopeRects snapshots the painted rect of every built scope before a frame
 // rebuilds its tree. The snapshot is compared with the new rects to damage
 // cells an old scope owned and cells its resized or moved tree now owns.
-func scopeRects(root *Scope) map[*Scope]element.Rect {
-	out := make(map[*Scope]element.Rect)
+func (r *Runtime) scopeRects(root *Scope, generation uint64) []scopeRect {
+	out := r.prevScopeRects[:0]
 	var walk func(*Scope)
 	walk = func(s *Scope) {
 		if s == nil {
 			return
 		}
 		if s.built2 && !s.rect.Empty() {
-			out[s] = s.rect
+			s.oldRect = s.rect
+			s.moveGen = generation
+			out = append(out, scopeRect{scope: s, rect: s.rect})
 		}
 		for _, child := range s.children {
 			walk(child)
 		}
 	}
 	walk(root)
+	r.prevScopeRects = out
 	return out
 }
 
 // movedScopeRects reports old and new rects for scopes whose geometry changed.
 // It runs after the rebuild pass, so the current rect is already up to date.
-func movedScopeRects(previous map[*Scope]element.Rect, root *Scope) []element.Rect {
+func movedScopeRects(previous []scopeRect, root *Scope, generation uint64) []element.Rect {
 	var damage []element.Rect
-	seen := make(map[*Scope]bool, len(previous))
 	var walk func(*Scope)
 	walk = func(s *Scope) {
 		if s == nil || s.removed {
 			return
 		}
-		seen[s] = true
 		if s.built2 && !s.rect.Empty() {
-			old, existed := previous[s]
-			if !existed || old != s.rect {
-				if existed {
-					damage = append(damage, old)
+			s.moveSeen = generation
+			if s.moveGen == generation {
+				if s.oldRect != s.rect {
+					damage = append(damage, s.oldRect, s.rect)
 				}
+			} else {
 				damage = append(damage, s.rect)
 			}
 		}
@@ -411,9 +440,9 @@ func movedScopeRects(previous map[*Scope]element.Rect, root *Scope) []element.Re
 		}
 	}
 	walk(root)
-	for s, rect := range previous {
-		if !seen[s] {
-			damage = append(damage, rect)
+	for _, entry := range previous {
+		if entry.scope.moveSeen != generation {
+			damage = append(damage, entry.rect)
 		}
 	}
 	return damage
@@ -573,8 +602,7 @@ func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {
 func (r *Runtime) adoptScopeChildren(s *Scope) {
 	old := s.children
 	var found []*Scope
-	seen := make(map[*Scope]bool, len(old))
-	collectScopeChildren(s.tree, &found, seen)
+	seen := collectScopeChildren(s.tree, &found, nil)
 	for _, child := range found {
 		child.owner = s.owner
 		child.parent = s
@@ -607,67 +635,74 @@ func (r *Runtime) adoptScopeChildren(s *Scope) {
 // collectScopeChildren appends the scopes directly owned by tree, descending
 // through the built-in containers that can carry them without entering a child
 // scope's own tree.
-func collectScopeChildren(tree Element, out *[]*Scope, seen map[*Scope]bool) {
+func collectScopeChildren(tree Element, out *[]*Scope, seen map[*Scope]bool) map[*Scope]bool {
 	switch value := tree.(type) {
 	case nil:
-		return
+		return seen
 	case *Scope:
-		if value == nil || seen[value] {
-			return
+		if value == nil {
+			return seen
+		}
+		if seen == nil {
+			seen = make(map[*Scope]bool, 4)
+		}
+		if seen[value] {
+			return seen
 		}
 		seen[value] = true
 		*out = append(*out, value)
 	case Box:
 		for _, child := range value.Children {
-			collectScopeChildren(child, out, seen)
+			seen = collectScopeChildren(child, out, seen)
 		}
 	case *Box:
 		if value != nil {
 			for _, child := range value.Children {
-				collectScopeChildren(child, out, seen)
+				seen = collectScopeChildren(child, out, seen)
 			}
 		}
 	case Animate:
 		for _, child := range value.Children {
-			collectScopeChildren(child, out, seen)
+			seen = collectScopeChildren(child, out, seen)
 		}
 	case *Animate:
 		if value != nil {
 			for _, child := range value.Children {
-				collectScopeChildren(child, out, seen)
+				seen = collectScopeChildren(child, out, seen)
 			}
 		}
 	case ScrollView:
-		collectScopeChildren(value.Child, out, seen)
+		seen = collectScopeChildren(value.Child, out, seen)
 	case *ScrollView:
 		if value != nil {
-			collectScopeChildren(value.Child, out, seen)
+			seen = collectScopeChildren(value.Child, out, seen)
 		}
 	case Split:
-		collectScopeChildren(value.First, out, seen)
-		collectScopeChildren(value.Second, out, seen)
+		seen = collectScopeChildren(value.First, out, seen)
+		seen = collectScopeChildren(value.Second, out, seen)
 	case *Split:
 		if value != nil {
-			collectScopeChildren(value.First, out, seen)
-			collectScopeChildren(value.Second, out, seen)
+			seen = collectScopeChildren(value.First, out, seen)
+			seen = collectScopeChildren(value.Second, out, seen)
 		}
 	case navLayers:
 		for _, layer := range value.layers {
-			collectScopeChildren(layer, out, seen)
+			seen = collectScopeChildren(layer, out, seen)
 		}
 	case *navLayers:
 		if value != nil {
 			for _, layer := range value.layers {
-				collectScopeChildren(layer, out, seen)
+				seen = collectScopeChildren(layer, out, seen)
 			}
 		}
 	case modalLayer:
-		collectScopeChildren(value.child, out, seen)
+		seen = collectScopeChildren(value.child, out, seen)
 	case *modalLayer:
 		if value != nil {
-			collectScopeChildren(value.child, out, seen)
+			seen = collectScopeChildren(value.child, out, seen)
 		}
 	}
+	return seen
 }
 
 func (r *Runtime) markScopesDirty(s *Scope) {
@@ -697,7 +732,7 @@ func (r *Runtime) retainedScopes(root *Scope, sf *scopeFrame) []engine.RetainedC
 			}
 			if !rebuilt && len(s.cells) >= s.rect.Width*s.rect.Height {
 				out = append(out, engine.RetainedCells{
-					Rect: s.rect, Width: s.rect.Width, Cells: s.cells, Marks: s.marks,
+					Rect: s.rect, Width: s.rect.Width, Raw: s.cells, Marks: s.marks,
 				})
 			}
 		}

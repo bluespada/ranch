@@ -29,9 +29,6 @@ func startLoop(t *testing.T, config Config, enableWake bool, root func(Frame) el
 	if err != nil {
 		t.Fatalf("New() error = %v, want nil", err)
 	}
-	if enableWake {
-		engine.EnableWake()
-	}
 	harness := &loopHarness{engine: engine, done: make(chan error, 1)}
 	first := make(chan struct{})
 	var once sync.Once

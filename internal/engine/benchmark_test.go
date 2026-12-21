@@ -54,13 +54,7 @@ func benchRows(dynamic bool) []element.Element {
 
 func benchRoot(dynamic bool) func(Frame) element.Element {
 	rows := benchRows(dynamic)
-	return func(frame Frame) element.Element {
-		children := rows
-		if dynamic {
-			children = append([]element.Element{
-				element.Text{Child: fmt.Sprintf("frame %d", frame.Number)},
-			}, rows...)
-		}
+	box := func(children []element.Element) element.Element {
 		return element.Box{
 			Style: element.BoxStyle{
 				Flex:    element.StyleFlexCol,
@@ -69,6 +63,20 @@ func benchRoot(dynamic bool) func(Frame) element.Element {
 			},
 			Children: children,
 		}
+	}
+	static := box(rows)
+	if !dynamic {
+		return func(Frame) element.Element { return static }
+	}
+	first := box(append([]element.Element{element.Text{Child: "frame 1"}}, rows...))
+	second := box(append([]element.Element{element.Text{Child: "frame 2"}}, rows...))
+	next := false
+	return func(Frame) element.Element {
+		next = !next
+		if next {
+			return first
+		}
+		return second
 	}
 }
 

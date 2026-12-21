@@ -34,9 +34,6 @@ func startSkipLoop(t *testing.T, config Config, enableWake bool, root func(Frame
 	if err != nil {
 		t.Fatalf("New() error = %v, want nil", err)
 	}
-	if enableWake {
-		engine.EnableWake()
-	}
 	harness := &skipHarness{engine: engine, done: make(chan error, 1)}
 	first := make(chan struct{})
 	var once sync.Once
@@ -167,7 +164,6 @@ func TestRunFrameSkipAnimation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v, want nil", err)
 	}
-	engine.EnableWake()
 	var active atomic.Bool
 	active.Store(true)
 	var renders atomic.Int64

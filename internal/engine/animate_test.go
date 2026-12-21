@@ -16,7 +16,6 @@ func TestEngineAnimating(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New() error = %v", err)
 		}
-		engine.EnableWake()
 		var active atomic.Bool
 		active.Store(true)
 		var renders atomic.Int64
@@ -59,7 +58,6 @@ func TestEngineElementAnimation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New() error = %v", err)
 		}
-		engine.EnableWake()
 		var running atomic.Bool
 		running.Store(true)
 		var renders atomic.Int64

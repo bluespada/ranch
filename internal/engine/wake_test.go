@@ -21,13 +21,4 @@ func TestEngineWake(t *testing.T) {
 		}
 	})
 
-	t.Run("should_mark_the_loop_as_wake_driven", func(t *testing.T) {
-		engine := &Engine{wake: make(chan struct{}, 1)}
-
-		engine.EnableWake()
-
-		if !engine.wakeBound.Load() {
-			t.Fatalf("wakeBound = false, want true")
-		}
-	})
 }

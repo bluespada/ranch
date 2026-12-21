@@ -44,9 +44,10 @@ type Options struct {
 	// ScreenMode selects where frames are drawn. The zero value asks for both:
 	// the alternate screen on a terminal, inline drawing otherwise.
 	ScreenMode ScreenMode
-	// MaxFPS caps scheduled frame draws per second. Input and resize draw
-	// immediately. Zero and negative values draw at 60 frames per second; values
-	// above 240 are clamped to 240.
+	// MaxFPS caps timer-scheduled frame draws per second, such as animations
+	// and periodic repaints. Input, resize, bound state changes, and Wake draw
+	// immediately. Zero and negative values draw at 60 frames per second;
+	// values above 240 are clamped to 240.
 	MaxFPS int
 	// DisableCtrlCExit keeps Control-C from stopping the loop, which is the
 	// default otherwise. An application can bind any other key itself and call
@@ -134,6 +135,9 @@ type Runtime struct {
 	// no recorded dependency changed, which is what Wake promises. Wake is
 	// called from other goroutines, so it is atomic.
 	forceRoot atomic.Bool
+	// prevScopeRects reuses the rect snapshot between frames so scope damage
+	// checking does not allocate a map per frame.
+	prevScopeRects []scopeRect
 }
 
 // New prepares a runtime for opts.
