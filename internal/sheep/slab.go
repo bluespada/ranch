@@ -72,11 +72,6 @@ func (s *Slab) Used() int {
 	return s.offset
 }
 
-// Capacity reports the region size in bytes.
-func (s *Slab) Capacity() int {
-	return len(s.mem)
-}
-
 // Close unmaps the region. Alloc after Close returns ErrSlabFull.
 func (s *Slab) Close() error {
 	s.mu.Lock()

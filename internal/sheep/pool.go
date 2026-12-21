@@ -1,6 +1,7 @@
 package sheep
 
 import (
+	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -15,12 +16,11 @@ type Pool struct {
 
 	mu         sync.Mutex
 	start      *sync.Cond
-	done       *sync.Cond
 	generation uint64
 	total      int
 	next       atomic.Int64
 	fn         func(int)
-	finished   int
+	finished   atomic.Int64
 	closed     bool
 
 	wg sync.WaitGroup
@@ -33,7 +33,6 @@ func NewPool(workers int) *Pool {
 	}
 	p := &Pool{workers: workers}
 	p.start = sync.NewCond(&p.mu)
-	p.done = sync.NewCond(&p.mu)
 	p.wg.Add(workers)
 	for i := 0; i < workers; i++ {
 		go p.work()
@@ -68,13 +67,13 @@ func (p *Pool) Parallel(n int, fn func(int)) {
 	p.total = n
 	p.fn = fn
 	p.next.Store(0)
-	p.finished = 0
+	p.finished.Store(0)
 	p.generation++
 	p.start.Broadcast()
-	for p.finished < p.workers {
-		p.done.Wait()
-	}
 	p.mu.Unlock()
+	for p.finished.Load() < int64(p.workers) {
+		runtime.Gosched()
+	}
 }
 
 // Workers reports the number of worker goroutines in the pool.
@@ -117,12 +116,6 @@ func (p *Pool) work() {
 			}
 			fn(index)
 		}
-
-		p.mu.Lock()
-		p.finished++
-		if p.finished == p.workers {
-			p.done.Signal()
-		}
-		p.mu.Unlock()
+		p.finished.Add(1)
 	}
 }
