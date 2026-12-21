@@ -48,7 +48,17 @@ const (
 	// TableVariantGrid draws an outer border with a horizontal rule between
 	// rows and between columns.
 	TableVariantGrid
+	// TableVariantFramed draws an outer border, vertical column separators,
+	// and a rule under the header. Data rows have no rules between them, so
+	// dense reports stay compact.
+	TableVariantFramed
 )
+
+// framed reports whether the variant draws an outer border and column
+// separators.
+func (s TableStyle) framed() bool {
+	return s.Variant == TableVariantGrid || s.Variant == TableVariantFramed
+}
 
 // TableStyle is the appearance of a Table.
 type TableStyle struct {
@@ -194,7 +204,7 @@ func (t Table[T]) resolveStyle() (padding int, separator string, separatorWidth 
 	if padding < 0 {
 		padding = 0
 	}
-	if t.Style.Variant == TableVariantGrid {
+	if t.Style.framed() {
 		return padding, "│", 1
 	}
 	separator = t.Style.Separator
@@ -218,7 +228,7 @@ func (t Table[T]) columnWidths(env Env, maxWidth int, rows []T) []int {
 	if t.Width > 0 && (maxWidth <= 0 || t.Width < maxWidth) {
 		maxWidth = t.Width
 	}
-	if maxWidth > 0 && t.Style.Variant == TableVariantGrid {
+	if maxWidth > 0 && t.Style.framed() {
 		maxWidth = max(maxWidth-2, 1)
 	}
 	widths := make([]int, len(t.Columns))
@@ -346,7 +356,7 @@ func (t Table[T]) rowHeight(src int, widths []int, env Env) int {
 // a rule only when another data row follows; Table.Paint paints the header,
 // footer, and bottom rules.
 func (t Table[T]) rowRule(i int) int {
-	if t.Style.Variant == TableVariantNone || i >= len(t.Rows)-1 {
+	if i >= len(t.Rows)-1 || (t.Style.Variant != TableVariantHorizontal && t.Style.Variant != TableVariantGrid) {
 		return 0
 	}
 	return 1
@@ -366,7 +376,7 @@ func (t Table[T]) Measure(c Constraints) Size {
 	for _, columnWidth := range widths {
 		width += columnWidth + 2*padding
 	}
-	if t.Style.Variant == TableVariantGrid {
+	if t.Style.framed() {
 		width += 2
 	}
 	headerHeight := t.rowHeight(-1, widths, c.Env)
@@ -388,7 +398,7 @@ func (t Table[T]) Measure(c Constraints) Size {
 		if footerHeight > 0 {
 			frame++ // rule above the footer
 		}
-	case TableVariantGrid:
+	case TableVariantGrid, TableVariantFramed:
 		frame += 3 // top border, header rule, and bottom border
 		if footerHeight > 0 {
 			frame++ // rule above the footer
@@ -428,21 +438,21 @@ func (t Table[T]) Paint(p *Painter) {
 	for _, columnWidth := range widths {
 		tableWidth += columnWidth + 2*padding
 	}
-	if variant == TableVariantGrid {
+	if t.Style.framed() {
 		tableWidth += 2
 	}
 	if tableWidth > size.Width {
 		tableWidth = size.Width
 	}
 	rowX, rowWidth := 0, size.Width
-	if variant == TableVariantGrid {
+	if t.Style.framed() {
 		rowX, rowWidth = 1, max(tableWidth-2, 0)
 	} else if variant == TableVariantHorizontal {
 		rowWidth = tableWidth
 	}
 	borderStyle := style.Style{Fg: t.borderColor()}
 	separatorColor := t.Style.SeparatorColor
-	if variant == TableVariantGrid {
+	if t.Style.framed() {
 		separatorColor = t.borderColor()
 	}
 	rowY := 0
@@ -482,7 +492,7 @@ func (t Table[T]) Paint(p *Painter) {
 		p.Advanced().SetOverlay(overlay)
 		p.Child(tableRow{row}, Rect{X: rowX, Y: rowY, Width: rowWidth, Height: height})
 		p.Advanced().SetOverlay(previous)
-		if variant == TableVariantGrid {
+		if t.Style.framed() {
 			for y := range height {
 				p.Text(0, rowY+y, "│", borderStyle)
 				p.Text(tableWidth-1, rowY+y, "│", borderStyle)
@@ -506,11 +516,11 @@ func (t Table[T]) Paint(p *Painter) {
 		paintRow(-2, overlay, t.Style.FooterBackground, nil)
 	}
 
-	if variant == TableVariantGrid {
+	if t.Style.framed() {
 		paintRule(gridRule(widths, padding, "┌", "┬", "┐"))
 	}
 	paintHeader()
-	if variant == TableVariantGrid {
+	if t.Style.framed() {
 		paintRule(gridRule(widths, padding, "├", "┼", "┤"))
 	} else if variant == TableVariantHorizontal {
 		paintRule(strings.Repeat("─", tableWidth))
@@ -531,7 +541,7 @@ func (t Table[T]) Paint(p *Painter) {
 		if len(t.Footer) > 0 {
 			frame++ // rule above the footer
 		}
-	case TableVariantGrid:
+	case TableVariantGrid, TableVariantFramed:
 		if len(t.Footer) > 0 {
 			frame++ // rule above the footer
 		}
@@ -552,7 +562,7 @@ func (t Table[T]) Paint(p *Painter) {
 	}
 
 	switch variant {
-	case TableVariantGrid:
+	case TableVariantGrid, TableVariantFramed:
 		if len(t.Footer) > 0 {
 			paintRule(gridRule(widths, padding, "├", "┼", "┤"))
 			paintFooter()

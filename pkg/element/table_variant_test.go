@@ -33,6 +33,21 @@ func variantTable(style element.TableStyle) element.Table[tableRowData] {
 }
 
 func TestTableVariants(t *testing.T) {
+	t.Run("should_draw_a_framed_grid_without_rules_between_data_rows", func(t *testing.T) {
+		table := variantTable(element.TableStyle{Variant: element.TableVariantFramed, Padding: -1})
+		table.Rows = append(table.Rows, tableRowData{Name: "p", State: "q"})
+		frame := newFrameRecorder(5, 6)
+		painter := element.NewPainter(frame, element.Rect{Width: 5, Height: 6})
+
+		table.Paint(painter)
+
+		for y, want := range []string{"┌─┬─┐", "│A│B│", "├─┼─┤", "│x│y│", "│p│q│", "└─┴─┘"} {
+			if got := frame.row(y); got != want {
+				t.Fatalf("row %d = %q, want %q", y, got, want)
+			}
+		}
+	})
+
 	t.Run("should_draw_a_joined_horizontal_rule_between_rows", func(t *testing.T) {
 		table := variantTable(element.TableStyle{Variant: element.TableVariantHorizontal, Padding: -1})
 		frame := newFrameRecorder(3, 4)

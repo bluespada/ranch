@@ -112,7 +112,7 @@ func (r tableDataRow[T]) Paint(p *Painter) {
 	p.Advanced().SetOverlay(overlay)
 	p.Child(tableRow{row}, Rect{X: v.rowX, Y: 0, Width: v.rowWidth, Height: height})
 	p.Advanced().SetOverlay(previous)
-	if v.table.Style.Variant == TableVariantGrid {
+	if v.table.Style.framed() {
 		border := style.Style{Fg: t.borderColor()}
 		for y := range height {
 			p.Text(0, y, "│", border)

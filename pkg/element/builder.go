@@ -624,7 +624,7 @@ func (b *Builder) measureBuilderTable(id BuilderNodeID, c Constraints) Size {
 	}
 	config := n.table
 	separatorWidth := 1
-	if config.Style.Variant != TableVariantGrid && config.Style.Separator != "" {
+	if config.Style.Variant != TableVariantGrid && config.Style.Variant != TableVariantFramed && config.Style.Separator != "" {
 		separatorWidth = max(StringWidth(config.Style.Separator), 1)
 	}
 	padding := config.Style.Padding
@@ -643,7 +643,7 @@ func (b *Builder) measureBuilderTable(id BuilderNodeID, c Constraints) Size {
 		}
 		width += columnWidth
 	}
-	if config.Style.Variant == TableVariantGrid {
+	if config.Style.framed() {
 		width += 2
 	}
 	height := 1 + config.Rows
@@ -658,6 +658,11 @@ func (b *Builder) measureBuilderTable(id BuilderNodeID, c Constraints) Size {
 		}
 	case TableVariantGrid:
 		height = 2 + 1 + config.Rows + max(config.Rows-1, 0)
+		if len(n.tableFooter) > 0 {
+			height += 2
+		}
+	case TableVariantFramed:
+		height = 2 + 1 + config.Rows
 		if len(n.tableFooter) > 0 {
 			height += 2
 		}

@@ -92,10 +92,11 @@ The wheel moves the data rows when the pointer is over the table, and the scroll
   - `TableVariantNone` (zero) draws no border.
   - `TableVariantHorizontal` draws one joined horizontal rule under the header and under every row, with no vertical borders. The rule spans the full table width.
   - `TableVariantGrid` draws an outer box, vertical column separators, and horizontal rules between rows joined with corner and junction glyphs, using `│`, `─`, `┌`, `┬`, `┐`, `├`, `┼`, `┤`, `└`, `┴`, and `┘`. Footer rows are separated by a rule and closed by the bottom border.
+  - `TableVariantFramed` draws the same outer box, vertical column separators, and header rule as `TableVariantGrid`, with no rules between data rows. Use it for compact reports whose rows are already dense.
 - `BorderColor` colors the variant rules and grid lines. `ColorDefault` uses `SeparatorColor`.
 - `Responsive` lets the table grow columns to fill the available width and shrink them to wrap when the parent is narrower. With a grid variant the border and column widths recalculate for the new size. Without it the columns keep their natural widths and only shrink when the table would overflow.
 
-The grid variant ignores `Separator` and uses a single `│` between columns. `TableVariantHorizontal` keeps `Separator`, with one space by default.
+The grid and framed variants ignore `Separator` and use a single `│` between columns. `TableVariantHorizontal` keeps `Separator`, with one space by default.
 
 ## Width and wrapping
 
