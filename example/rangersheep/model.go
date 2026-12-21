@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -48,6 +49,8 @@ type App struct {
 	mu        sync.Mutex
 	walkToken uint64
 	snapshot  atomic.Pointer[dirSnapshot]
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 // NewApp resolves and validates root, leaving the directory read to the worker
@@ -80,11 +83,18 @@ func NewApp(root string, preview *previewComponent) (*App, error) {
 
 // OnMount starts the initial directory read off the render goroutine.
 func (app *App) OnMount() {
+	app.ctx, app.cancel = context.WithCancel(context.Background())
 	app.reload(app.Store.Get().Path, 0)
 }
 
-// OnUnmount invalidates any in-flight directory read.
+// OnUnmount invalidates any in-flight directory read and stops the preview.
 func (app *App) OnUnmount() {
+	if app.cancel != nil {
+		app.cancel()
+	}
+	if app.Preview != nil {
+		app.Preview.Close()
+	}
 	app.mu.Lock()
 	app.walkToken++
 	app.mu.Unlock()
@@ -108,9 +118,22 @@ func (app *App) reload(path string, selected int) {
 	token := app.walkToken
 	app.mu.Unlock()
 
-	go func() {
+	ranch.Go(func() {
+		ctx := app.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
 		parent, entries, err := readDirectory(path)
-
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
 		app.mu.Lock()
 		if app.walkToken != token {
 			app.mu.Unlock()
@@ -137,7 +160,7 @@ func (app *App) reload(path string, selected int) {
 			app.Preview.load(previewJob{path: item.path, dir: item.dir})
 		}
 		app.mu.Unlock()
-	}()
+	})
 }
 
 // updateStatus publishes a short status message.

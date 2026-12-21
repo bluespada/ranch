@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -30,7 +31,9 @@ type App struct {
 	Source ranch.ImageSource
 	// Fill stretches the root box to the terminal, which centers the picture on
 	// the alternate screen. Inline drawing leaves it at the natural size.
-	Fill bool
+	Fill   bool
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // NewApp returns the application with its image source.
@@ -43,8 +46,12 @@ func NewApp(source ranch.ImageSource) *App {
 
 // OnMount preloads the image off the render path.
 func (app *App) OnMount() {
-	go func() {
+	app.ctx, app.cancel = context.WithCancel(context.Background())
+	ranch.Go(func() {
 		_, err := app.Source.Resolve()
+		if app.ctx.Err() != nil {
+			return
+		}
 		app.Store.Update(func(state *AppState) {
 			if err != nil {
 				state.Err = err.Error()
@@ -52,7 +59,14 @@ func (app *App) OnMount() {
 			}
 			state.Loaded = true
 		})
-	}()
+	})
+}
+
+// OnUnmount cancels the image preload worker.
+func (app *App) OnUnmount() {
+	if app.cancel != nil {
+		app.cancel()
+	}
 }
 
 // OnKey implements ranch.KeyHandler. Ctrl+C exits by default; this app also

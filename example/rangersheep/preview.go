@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"image"
 	"sync"
 	"sync/atomic"
@@ -45,11 +46,14 @@ type previewComponent struct {
 	seq    atomic.Uint64
 	mu     sync.Mutex
 	timer  *time.Timer
+	ctx    context.Context
+	cancel context.CancelFunc
 	closed bool
 }
 
 func newPreviewComponent() *previewComponent {
-	return &previewComponent{store: ranch.NewStore(previewState{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &previewComponent{store: ranch.NewStore(previewState{}), ctx: ctx, cancel: cancel}
 }
 
 // Close stops any pending debounce timer and invalidates in-flight decodes.
@@ -60,6 +64,7 @@ func (p *previewComponent) Close() {
 		p.timer.Stop()
 	}
 	p.mu.Unlock()
+	p.cancel()
 	p.seq.Add(1)
 }
 
@@ -86,16 +91,21 @@ func (p *previewComponent) load(request previewJob) {
 
 // start launches one decode unless a newer request already superseded it.
 func (p *previewComponent) start(seq uint64, request previewJob) {
-	if seq != p.seq.Load() {
+	if seq != p.seq.Load() || p.ctx.Err() != nil {
 		return
 	}
-	go p.make(seq, request)
+	ranch.Go(func() { p.make(seq, request) })
 }
 
 // make does the slow read or decode and drops stale results.
 func (p *previewComponent) make(seq uint64, job previewJob) {
+	select {
+	case <-p.ctx.Done():
+		return
+	default:
+	}
 	result := loadPreview(job.path, job.dir)
-	if seq != p.seq.Load() {
+	if seq != p.seq.Load() || p.ctx.Err() != nil {
 		return
 	}
 	p.store.Update(func(state *previewState) {

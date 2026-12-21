@@ -101,7 +101,7 @@ func (app *App) OnMount() {
 // spawnPane starts a shell on a worker goroutine and attaches the ready pane
 // through a state mutation on the render goroutine.
 func (app *App) spawnPane(title string, attach func(*pane, *AppState) bool) {
-	go func() {
+	ranch.Go(func() {
 		p := newPane(title, app.shell)
 		app.spawnMu.Lock()
 		if app.closed {
@@ -135,7 +135,7 @@ func (app *App) spawnPane(title string, attach func(*pane, *AppState) bool) {
 			app.watch(p)
 			state.Draw++
 		})
-	}()
+	})
 }
 
 // queue schedules a tree mutation for the render goroutine and wakes the loop.
@@ -189,7 +189,7 @@ func (app *App) watch(p *pane) {
 	if p.session == nil {
 		return
 	}
-	go func() {
+	ranch.Go(func() {
 		buffer := make([]byte, 32*1024)
 		for {
 			n, err := p.session.Read(buffer)
@@ -209,7 +209,7 @@ func (app *App) watch(p *pane) {
 				return
 			}
 		}
-	}()
+	})
 }
 
 // OnUnmount marks the app closed, drops pending spawns, and closes every pty

@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"flag"
 	"fmt"
@@ -44,8 +45,9 @@ type App struct {
 	Mouse bool
 	// Out receives raw terminal sequences such as the OSC 52 clipboard write. It
 	// matches Options.Out so a redirected output stream carries them too.
-	Out  io.Writer
-	done chan struct{}
+	Out    io.Writer
+	ctx    context.Context
+	cancel context.CancelFunc
 	// visible is the number of task rows that fit on screen, refreshed during
 	// Render so a key handler can clamp the scroll offset.
 	visible int
@@ -63,13 +65,13 @@ func NewApp() *App {
 			},
 		}),
 		Scroll: ranch.NewStore(0),
-		done:   make(chan struct{}),
 	}
 }
 
 // OnMount starts the clock that feeds the header once per second.
 func (app *App) OnMount() {
-	go func() {
+	app.ctx, app.cancel = context.WithCancel(context.Background())
+	ranch.Go(func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
@@ -78,16 +80,18 @@ func (app *App) OnMount() {
 				app.Store.Update(func(s *State) {
 					s.Seconds++
 				})
-			case <-app.done:
+			case <-app.ctx.Done():
 				return
 			}
 		}
-	}()
+	})
 }
 
 // OnUnmount stops the goroutine started in OnMount.
 func (app *App) OnUnmount() {
-	close(app.done)
+	if app.cancel != nil {
+		app.cancel()
+	}
 }
 
 // syncScroll clamps the scroll offset and moves it so the cursor stays visible.

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -22,30 +23,31 @@ type AppState struct {
 
 // App is the application component.
 type App struct {
-	Store *ranch.Store[AppState]
-	stop  chan struct{}
+	Store  *ranch.Store[AppState]
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
-// NewApp returns the component with its stop channel ready.
+// NewApp returns the component.
 func NewApp() *App {
-	return &App{
-		Store: ranch.NewStore(AppState{}),
-		stop:  make(chan struct{}),
-	}
+	return &App{Store: ranch.NewStore(AppState{})}
 }
 
 // OnMount starts the progress timer before the first frame.
 func (app *App) OnMount() {
-	go app.run()
+	app.ctx, app.cancel = context.WithCancel(context.Background())
+	ranch.Go(func() {
+		app.run(app.ctx)
+	})
 }
 
 // run advances the shared progress on a timer.
-func (app *App) run() {
+func (app *App) run(ctx context.Context) {
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-app.stop:
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			app.Store.Update(func(state *AppState) {
@@ -71,7 +73,9 @@ func (app *App) run() {
 
 // OnUnmount stops the progress timer.
 func (app *App) OnUnmount() {
-	close(app.stop)
+	if app.cancel != nil {
+		app.cancel()
+	}
 }
 
 // cardBackground is the card fill shared by every progress bar.

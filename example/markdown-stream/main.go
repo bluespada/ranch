@@ -9,6 +9,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -50,7 +51,8 @@ type App struct {
 	Store     *ranch.Store[AppState]
 	Scroll    *ranch.Store[int]
 	alt       bool
-	done      chan struct{}
+	ctx       context.Context
+	cancel    context.CancelFunc
 	maxOffset int
 	pageRows  int
 	// followTarget is the offset Render steers to while following the tail.
@@ -96,9 +98,9 @@ func NewApp(alt bool) *App {
 
 // OnMount starts the timer that feeds the stream and the Markdown parse worker.
 func (app *App) OnMount() {
-	app.done = make(chan struct{})
-	go app.parseLoop()
-	go func() {
+	app.ctx, app.cancel = context.WithCancel(context.Background())
+	ranch.Go(func() { app.parseLoop(app.ctx) })
+	ranch.Go(func() {
 		ticker := time.NewTicker(streamTick)
 		defer ticker.Stop()
 		for {
@@ -111,11 +113,11 @@ func (app *App) OnMount() {
 						state.Done = state.Progress >= len(sampleRunes)
 					}
 				})
-			case <-app.done:
+			case <-app.ctx.Done():
 				return
 			}
 		}
-	}()
+	})
 }
 
 // contentFor returns the latest prepared snapshot without blocking on parsing.
@@ -134,10 +136,10 @@ func (app *App) contentFor(key parseKey) *markdownContent {
 }
 
 // parseLoop prepares layouts and queues a state update for the frame loop.
-func (app *App) parseLoop() {
+func (app *App) parseLoop(ctx context.Context) {
 	for {
 		select {
-		case <-app.done:
+		case <-ctx.Done():
 			return
 		case <-app.parseWake:
 		}
@@ -201,8 +203,8 @@ func (app *App) OnUnmount() {
 	if app.cancelScroll != nil {
 		app.cancelScroll()
 	}
-	if app.done != nil {
-		close(app.done)
+	if app.cancel != nil {
+		app.cancel()
 	}
 }
 
@@ -282,8 +284,15 @@ func (app *App) copySelection(text string) {
 	if text == "" {
 		return
 	}
-	go func() {
+	ranch.Go(func() {
 		err := copyToClipboard(text)
+		if app.ctx != nil {
+			select {
+			case <-app.ctx.Done():
+				return
+			default:
+			}
+		}
 		app.Store.Update(func(state *AppState) {
 			if err != nil {
 				state.Notice = "copy failed"
@@ -291,7 +300,7 @@ func (app *App) copySelection(text string) {
 			}
 			state.Notice = fmt.Sprintf("copied %d chars", len([]rune(text)))
 		})
-	}()
+	})
 }
 
 // OnKey implements ranch.KeyHandler.
