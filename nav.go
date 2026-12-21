@@ -477,14 +477,21 @@ func (m modalLayer) Paint(p *element.Painter) {
 		Env:       p.Env(),
 	}
 	childSize := m.child.Measure(constraints)
-	width := min(max(childSize.Width, 0), size.Width)
-	height := min(max(childSize.Height, 0), size.Height)
+	visible := size
+	if terminal := p.Env().Terminal; terminal.Width > 0 && terminal.Height > 0 {
+		visible.Width = min(visible.Width, terminal.Width)
+		visible.Height = min(visible.Height, terminal.Height)
+	}
+	visibleX := size.Width - visible.Width
+	visibleY := size.Height - visible.Height
+	width := min(max(childSize.Width, 0), visible.Width)
+	height := min(max(childSize.Height, 0), visible.Height)
 	if width <= 0 || height <= 0 {
 		return
 	}
 	p.Child(m.child, element.Rect{
-		X:      (size.Width - width) / 2,
-		Y:      (size.Height - height) / 2,
+		X:      visibleX + (visible.Width-width)/2,
+		Y:      visibleY + (visible.Height-height)/2,
 		Width:  width,
 		Height: height,
 	})
