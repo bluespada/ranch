@@ -222,6 +222,15 @@ func (v fixedItems) Item(i int) Element       { return listItems{list: v.list}.I
 func (v fixedItems) ItemExtent(i int) int     { return v.list.RowHeight }
 func (v fixedItems) Extent() int              { return max(v.list.Count, 0) * v.list.RowHeight }
 
+// ItemOffset implements the element seek hook for fixed-height rows, so a deep
+// scroll offset paints the visible window without walking earlier rows.
+func (v fixedItems) ItemOffset(i int) int {
+	if i < 0 {
+		return 0
+	}
+	return i * max(v.list.RowHeight, 1)
+}
+
 // listItems adapts Row and RowHeight to the shared Virtual protocol.
 type listItems struct {
 	list ListView

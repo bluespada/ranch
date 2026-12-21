@@ -76,6 +76,8 @@ type Virtual interface {
 
 The engine computes the full extent from `ItemExtent`. An item whose `ItemExtent` is zero is built and measured to find its height, so a `Virtual` with many items should report a positive extent for most of them. During paint only the items intersecting the visible window call `Item` and paint. `ListView` implements `Virtual` for its rows, and `Table` uses it internally for data rows. A child that does not implement `Virtual` is measured and painted at full extent.
 
+For a huge fixed-height list, set `ListView.RowHeight`. A `Virtual` with fixed extents can also implement `ItemOffset(i int) int`, the item's start position along the scroll axis. The view then binary-searches to the visible window instead of walking earlier items to reach a deep offset. `ListView` with a positive `RowHeight` provides it automatically.
+
 ## ListView
 
 `ranch.ListView` builds rows on demand and scrolls them in a viewport.

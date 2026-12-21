@@ -323,12 +323,28 @@ func (s ScrollView) paintChild(p *Painter, width, extent, offset, viewport int) 
 	}, Rect{Width: width, Height: viewport})
 }
 
+// virtualOffset is an optional Virtual extension that reports where item i
+// starts along the scroll axis. A list with cheap item offsets lets a
+// ScrollView seek to a deep offset instead of walking every earlier item.
+type virtualOffset interface {
+	ItemOffset(i int) int
+}
+
 // paintVirtual paints only items intersecting the viewport, plus one item of
 // overscan on each side.
 func (s ScrollView) paintVirtual(p *Painter, virtual Virtual, width, offset, viewport int) {
 	count := virtual.ItemCount()
-	cursor := 0
-	for i := 0; i < count; i++ {
+	start, cursor := 0, 0
+	if lookup, ok := virtual.(virtualOffset); ok {
+		first, found := seekVirtualItem(virtual, lookup, count, offset)
+		if found {
+			start = first
+			if start < count {
+				cursor = lookup.ItemOffset(start)
+			}
+		}
+	}
+	for i := start; i < count; i++ {
 		extent := virtual.ItemExtent(i)
 		var item Element
 		if extent <= 0 {
@@ -354,7 +370,30 @@ func (s ScrollView) paintVirtual(p *Painter, virtual Virtual, width, offset, vie
 			}
 		}
 		cursor += extent
+		if cursor >= offset+viewport {
+			break
+		}
 	}
+}
+
+// seekVirtualItem binary-searches for the first item that meets offset. It
+// reports false when an item has no known positive extent, which makes the
+// prefix offsets unavailable.
+func seekVirtualItem(virtual Virtual, lookup virtualOffset, count, offset int) (int, bool) {
+	lo, hi := 0, count
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		extent := virtual.ItemExtent(mid)
+		if extent <= 0 {
+			return 0, false
+		}
+		if lookup.ItemOffset(mid)+extent < offset {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo, true
 }
 
 // paintVirtualItem paints one visible item at its position in the window.

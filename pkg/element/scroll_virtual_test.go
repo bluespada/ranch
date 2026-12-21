@@ -12,9 +12,9 @@ import (
 // measurement records which items were built, so tests can prove only the
 // visible window is materialized.
 type virtualList struct {
-	count  int
+	count   int
 	extents []int // nil means every item has known extent 1
-	built  *[]int
+	built   *[]int
 }
 
 func (v virtualList) Measure(element.Constraints) element.Size { return element.Size{} }
@@ -33,6 +33,11 @@ func (v virtualList) ItemExtent(i int) int {
 	}
 	return v.extents[i]
 }
+
+// fixedVirtualList adds the optional ItemOffset seek hook for fixed extents.
+type fixedVirtualList struct{ virtualList }
+
+func (v fixedVirtualList) ItemOffset(i int) int { return i }
 
 type virtualItem struct {
 	index int
@@ -65,10 +70,10 @@ func (it tallVirtualItem) Paint(p *element.Painter) {
 type unknownExtentList struct{ count int }
 
 func (v unknownExtentList) Measure(element.Constraints) element.Size { return element.Size{} }
-func (v unknownExtentList) Paint(*element.Painter)                 {}
-func (v unknownExtentList) ItemCount() int                          { return v.count }
-func (v unknownExtentList) Item(i int) element.Element              { return tallVirtualItem{index: i} }
-func (v unknownExtentList) ItemExtent(i int) int                    { return 0 }
+func (v unknownExtentList) Paint(*element.Painter)                   {}
+func (v unknownExtentList) ItemCount() int                           { return v.count }
+func (v unknownExtentList) Item(i int) element.Element               { return tallVirtualItem{index: i} }
+func (v unknownExtentList) ItemExtent(i int) int                     { return 0 }
 
 func TestVirtualScrollPaint(t *testing.T) {
 	t.Run("should_auto_virtualize_a_virtual_child", func(t *testing.T) {
@@ -139,6 +144,22 @@ func TestVirtualScrollPaint(t *testing.T) {
 		// origin row must show it.
 		if got := frame.row(0); got != "i02" {
 			t.Fatalf("row 0 = %q, want i02 at offset 3", got)
+		}
+	})
+
+	t.Run("should_seek_a_huge_fixed_virtual_list_to_a_deep_offset", func(t *testing.T) {
+		var built []int
+		base := virtualList{count: 1_000_000_000, built: &built}
+		store := &intStore{value: 999_999_990}
+		view := scrollViewAt(store, element.ScrollStyle{Height: 3}, fixedVirtualList{virtualList: base})
+		paintScrollView(view, nil, 3, 3)
+		if len(built) == 0 || len(built) > 6 {
+			t.Fatalf("built %d items %v, want only near the deep offset", len(built), built)
+		}
+		for _, i := range built {
+			if i < 999_999_989 || i > 999_999_994 {
+				t.Fatalf("built item %d far from offset 999999990", i)
+			}
 		}
 	})
 
