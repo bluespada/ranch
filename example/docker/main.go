@@ -27,6 +27,7 @@ const (
 	refreshInterval = 2 * time.Second
 	listTimeout     = 3 * time.Second
 	actionTimeout   = 20 * time.Second
+	chartInterval   = 800 * time.Millisecond
 )
 
 // Container is one row of the dashboard.
@@ -148,9 +149,10 @@ type App struct {
 	Store  *ranch.Store[DockerState]
 	Scroll *ranch.Store[int]
 	client *dockerClient
+	Logs   *LogViewer
+	Chart  *ChartPanel
 	ctx    context.Context
 	cancel context.CancelFunc
-	done   chan struct{}
 	// Mouse reports whether clicking rows is enabled.
 	Mouse bool
 	// selectedID and selectedName are refreshed during Render so a key handler
@@ -162,6 +164,10 @@ type App struct {
 	viewHeight int
 	// width is the last terminal width, used to clamp a divider drag.
 	width int
+	// chartHeight and logsHeight are the right-panel component heights from
+	// the last frame, used to resize both panels while a divider drags.
+	chartHeight int
+	logsHeight  int
 }
 
 // NewApp returns the dashboard with its stores ready.
@@ -171,15 +177,32 @@ func NewApp(store *ranch.Store[DockerState], client *dockerClient) *App {
 		Store:  store,
 		Scroll: ranch.NewStore(0),
 		client: client,
+		Logs:   newLogViewer(client),
+		Chart:  newChartPanel(client),
 		ctx:    ctx,
 		cancel: cancel,
-		done:   make(chan struct{}),
+	}
+}
+
+// syncSelection tells the log viewer and resource chart which container the
+// cursor currently points at.
+func (app *App) syncSelection() {
+	state := app.Store.Get()
+	id := ""
+	if state.Cursor >= 0 && state.Cursor < len(state.Containers) {
+		id = state.Containers[state.Cursor].ID
+	}
+	if app.Logs != nil {
+		app.Logs.Select(id)
+	}
+	if app.Chart != nil {
+		app.Chart.Select(id)
 	}
 }
 
 // OnMount starts the poller and loads containers immediately.
 func (app *App) OnMount() {
-	go func() {
+	ranch.Go(func() {
 		app.refresh()
 		ticker := time.NewTicker(refreshInterval)
 		defer ticker.Stop()
@@ -187,11 +210,11 @@ func (app *App) OnMount() {
 			select {
 			case <-ticker.C:
 				app.refresh()
-			case <-app.done:
+			case <-app.ctx.Done():
 				return
 			}
 		}
-	}()
+	})
 }
 
 // OnUnmount stops the poller and cancels any in-flight request.
@@ -199,7 +222,12 @@ func (app *App) OnUnmount() {
 	if app.cancel != nil {
 		app.cancel()
 	}
-	close(app.done)
+	if app.Logs != nil {
+		app.Logs.Close()
+	}
+	if app.Chart != nil {
+		app.Chart.Close()
+	}
 }
 
 func (app *App) refresh() {
@@ -224,6 +252,7 @@ func (app *App) refresh() {
 		}
 		app.syncScroll(state)
 	})
+	app.syncSelection()
 }
 
 // syncScroll clamps the offset and keeps the cursor in the table viewport.
@@ -252,6 +281,7 @@ func (app *App) move(delta int) {
 		state.Cursor = (state.Cursor + delta + count) % count
 		app.syncScroll(state)
 	})
+	app.syncSelection()
 }
 
 func (app *App) selectIndex(index int) {
@@ -261,6 +291,7 @@ func (app *App) selectIndex(index int) {
 			app.syncScroll(state)
 		}
 	})
+	app.syncSelection()
 }
 
 func (app *App) act(action string) {
@@ -272,7 +303,7 @@ func (app *App) act(action string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	go func() {
+	ranch.Go(func() {
 		err := app.client.action(ctx, id, action)
 		app.Store.Update(func(state *DockerState) {
 			if err != nil {
@@ -283,7 +314,7 @@ func (app *App) act(action string) {
 			state.Message = fmt.Sprintf("%s %s", action, name)
 		})
 		app.refresh()
-	}()
+	})
 }
 
 // OnKey implements ranch.KeyHandler.
@@ -303,7 +334,7 @@ func (app *App) OnKey(key ranch.Key) bool {
 	case ranch.KeyR:
 		app.act("restart")
 	case ranch.KeyF:
-		go app.refresh()
+		ranch.Go(app.refresh)
 	case ranch.KeyQ, 'Q', ranch.KeyEsc:
 		ranch.Quit()
 	default:
@@ -440,7 +471,7 @@ func (app *App) Render() ranch.Element {
 		if listWidth == 0 {
 			listWidth = clamp(width/2, 28, 44)
 		}
-		leftWidth = clamp(listWidth, 20, max(width-24, 20))
+		leftWidth = clamp(listWidth, 20, max(width-25, 20))
 	}
 	stateWidth := 7
 	nameColWidth := clamp(leftWidth/3, 10, 20)
@@ -517,38 +548,19 @@ func (app *App) Render() ranch.Element {
 			},
 		}
 	}
-	bodyChildren := []ranch.Element{
-		ranch.Box{
-			Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol, Width: leftWidth, Height: bodyHeight},
-			Children: []ranch.Element{
-				ranch.ScrollView{
-					Style:  ranch.ScrollStyle{Width: leftWidth, Height: bodyHeight},
-					Offset: app.Scroll,
-					Child:  content,
-				},
+	leftPane := ranch.Box{
+		Style: ranch.BoxStyle{Flex: ranch.StyleFlexCol, Width: leftWidth, Height: bodyHeight},
+		Children: []ranch.Element{
+			ranch.ScrollView{
+				Style:  ranch.ScrollStyle{Width: leftWidth, Height: bodyHeight},
+				Offset: app.Scroll,
+				Child:  content,
 			},
 		},
 	}
+	var body ranch.Element = leftPane
 	if showDetail {
-		rightWidth := max(width-leftWidth-3, 1)
-		bodyChildren = append(bodyChildren, ranch.Box{
-			Style: ranch.BoxStyle{
-				Width:  1,
-				Height: bodyHeight,
-				Border: ranch.BorderOutline{Left: true},
-				Color:  ranch.ColorHex("#3B4048"),
-			},
-			Resize: ranch.ResizeRight,
-			OnResize: func(size ranch.Size) {
-				app.Store.Update(func(state *DockerState) {
-					base := state.ListWidth
-					if base == 0 {
-						base = clamp(app.width/2, 28, 44)
-					}
-					state.ListWidth = clamp(base+size.Width-1, 20, max(app.width-24, 20))
-				})
-			},
-		})
+		rightWidth := max(width-leftWidth-1, 1)
 		detail := []ranch.Element{ranch.Text{
 			Style: ranch.TextStyle{Bold: true, Color: accentColor},
 			Child: "DETAILS",
@@ -576,18 +588,57 @@ func (app *App) Render() ranch.Element {
 		} else {
 			detail = append(detail, ranch.Text{Style: ranch.TextStyle{Dim: true}, Child: "no container selected"})
 		}
-		for len(detail) < bodyHeight {
-			detail = append(detail, ranch.Text{Child: " "})
+		if len(detail) > bodyHeight {
+			detail = detail[:bodyHeight]
 		}
-		bodyChildren = append(bodyChildren, ranch.Box{
-			Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol},
-			Children: detail,
-		})
-	}
-
-	body := ranch.Box{
-		Style:    ranch.BoxStyle{Flex: ranch.StyleFlexRow, Gap: 1},
-		Children: bodyChildren,
+		remaining := bodyHeight - len(detail)
+		chartHeight, logsHeight := 0, remaining
+		if remaining >= 5 {
+			chartHeight = clamp(remaining/2, 4, 7)
+			if remaining-chartHeight < 1 {
+				chartHeight = remaining - 1
+			}
+			logsHeight = remaining - chartHeight
+		} else if remaining >= 3 {
+			chartHeight = 2
+			logsHeight = remaining - chartHeight
+		}
+		app.chartHeight, app.logsHeight = chartHeight, logsHeight
+		rightChildren := append([]ranch.Element{}, detail...)
+		if chartHeight > 0 {
+			app.Chart.SetSize(rightWidth, chartHeight)
+			rightChildren = append(rightChildren, ranch.Box{
+				Style:    ranch.BoxStyle{Width: rightWidth, Height: chartHeight},
+				Children: []ranch.Element{ranch.Mount(app.Chart)},
+			})
+		}
+		if logsHeight > 0 {
+			app.Logs.SetSize(rightWidth, logsHeight)
+			rightChildren = append(rightChildren, ranch.Box{
+				Style:    ranch.BoxStyle{Width: rightWidth, Height: logsHeight},
+				Children: []ranch.Element{ranch.Mount(app.Logs)},
+			})
+		}
+		rightPane := ranch.Box{
+			Style:    ranch.BoxStyle{Flex: ranch.StyleFlexCol, Height: bodyHeight},
+			Children: rightChildren,
+		}
+		body = ranch.Split{
+			Axis:   ranch.SplitHorizontal,
+			Size:   leftWidth,
+			Min:    20,
+			Max:    max(width-25, 20),
+			First:  leftPane,
+			Second: rightPane,
+			OnResize: func(size int) {
+				app.Store.Update(func(state *DockerState) {
+					state.ListWidth = size
+				})
+				rightWidth := max(app.width-size-1, 1)
+				app.Chart.SetSize(rightWidth, app.chartHeight)
+				app.Logs.SetSize(rightWidth, app.logsHeight)
+			},
+		}
 	}
 
 	hint := "j/k move  s start  x stop  r restart  f refresh  q quit"
