@@ -72,44 +72,53 @@ func main() {
 		fmt.Fprintln(os.Stderr, "bench:", err)
 		os.Exit(2)
 	}
-	failed := false
-	for _, name := range scenarios {
-		var rep *report
+	run := func(name string) *report {
 		switch name {
 		case "flood":
-			rep = runFlood(exe, opts)
+			return runFlood(exe, opts)
 		case "animation":
-			rep = runAnimation(exe, opts)
+			return runAnimation(exe, opts)
 		case "diff":
-			rep = runDiff(exe, opts)
+			return runDiff(exe, opts)
 		case "unicode":
-			rep = runUnicode(exe, opts)
+			return runUnicode(exe, opts)
 		case "latency":
-			rep = runLatency(exe, opts)
+			return runLatency(exe, opts)
 		case "resize":
-			rep = runResize(exe, opts)
+			return runResize(exe, opts)
 		case "memory":
-			rep = runMemory(exe, opts)
+			return runMemory(exe, opts)
 		case "files":
-			rep = runFiles(exe, opts)
+			return runFiles(exe, opts)
 		case "editor":
-			rep = runEditor(exe, opts)
+			return runEditor(exe, opts)
 		case "dashboard":
-			rep = runDashboard(exe, opts)
+			return runDashboard(exe, opts)
 		case "modal":
-			rep = runModal(exe, opts)
+			return runModal(exe, opts)
 		case "palette":
-			rep = runPalette(exe, opts)
+			return runPalette(exe, opts)
 		case "autoscroll":
-			rep = runAutoscroll(exe, opts)
+			return runAutoscroll(exe, opts)
 		default:
 			fmt.Fprintf(os.Stderr, "bench: unknown scenario %q\nscenarios: %s\n", name, strings.Join(scenarioNames, ", "))
 			os.Exit(2)
+			return nil
 		}
-		rep.print()
+	}
+	reports := runScenarios(scenarios, run)
+	failed := false
+	for _, rep := range reports {
 		if rep.failed() {
 			failed = true
 		}
+	}
+	for _, rep := range reports {
+		rep.print()
+		fmt.Println()
+	}
+	if len(reports) > 1 {
+		printSummary(os.Stdout, reports)
 	}
 	if failed {
 		os.Exit(1)
@@ -122,20 +131,28 @@ type checkResult struct {
 	detail string
 }
 
+type metricEntry struct {
+	name  string
+	value string
+}
+
 type report struct {
-	name    string
-	size    string
-	metrics []string
-	checks  []checkResult
-	notes   []string
+	name      string
+	size      string
+	metrics   []metricEntry
+	runtimeAt int
+	checks    []checkResult
+	notes     []string
 }
 
 func newReport(name string, opts options) *report {
-	return &report{name: name, size: fmt.Sprintf("%dx%d", opts.cols, opts.rows)}
+	return &report{name: name, size: fmt.Sprintf("%dx%d", opts.cols, opts.rows), runtimeAt: -1}
 }
 
 func (r *report) metric(format string, args ...any) {
-	r.metrics = append(r.metrics, fmt.Sprintf(format, args...))
+	text := fmt.Sprintf(format, args...)
+	name, value, _ := strings.Cut(text, ": ")
+	r.metrics = append(r.metrics, metricEntry{name: name, value: value})
 }
 
 func (r *report) check(name string, ok bool, format string, args ...any) {
@@ -156,24 +173,7 @@ func (r *report) failed() bool {
 }
 
 func (r *report) print() {
-	status := "PASS"
-	if r.failed() {
-		status = "FAIL"
-	}
-	fmt.Printf("== %s (%s) %s ==\n", r.name, r.size, status)
-	for _, m := range r.metrics {
-		fmt.Printf("  metric: %s\n", m)
-	}
-	for _, c := range r.checks {
-		mark := "pass"
-		if !c.ok {
-			mark = "FAIL"
-		}
-		fmt.Printf("  check [%s] %s: %s\n", mark, c.name, c.detail)
-	}
-	for _, n := range r.notes {
-		fmt.Printf("  note: %s\n", n)
-	}
+	printReport(os.Stdout, r)
 }
 
 func launch(exe, scenario string, extraEnv []string, cols, rows int) (*ptyProcess, *liveScreen, error) {
@@ -216,6 +216,9 @@ func addRuntimeMetrics(rep *report, start, end childStats, elapsed time.Duration
 	if !ok {
 		rep.note("child runtime telemetry unavailable")
 		return
+	}
+	if rep.runtimeAt < 0 {
+		rep.runtimeAt = len(rep.metrics)
 	}
 	frames := end.Frames - start.Frames
 	allocs := end.Allocs - start.Allocs
