@@ -1,6 +1,10 @@
 package ranch
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/bluespada/ranch/pkg/element"
+)
 
 func TestTerminalSizeHook(t *testing.T) {
 	t.Run("reports the viewport while a frame is open", func(t *testing.T) {
@@ -14,6 +18,26 @@ func TestTerminalSizeHook(t *testing.T) {
 	t.Run("reports zero outside a frame", func(t *testing.T) {
 		if got := TerminalSize(); got != (Size{}) {
 			t.Fatalf("TerminalSize() = %v, want zero", got)
+		}
+	})
+}
+
+func TestActiveDragHook(t *testing.T) {
+	t.Run("reports the drag state of the frame", func(t *testing.T) {
+		state := DragState{Active: true, Item: DragItem{Kind: "card", ID: "c1"}, Start: Point{X: 1}, Point: Point{X: 4, Y: 2}}
+		beginFrame(element.WithDrag(Env{}, &state))
+		defer endFrame()
+		if got := ActiveDrag(); got != state {
+			t.Fatalf("ActiveDrag() = %+v, want %+v", got, state)
+		}
+		if got := ActiveDrag().Delta(); got != (Point{X: 3, Y: 2}) {
+			t.Fatalf("Delta() = %v, want {3 2}", got)
+		}
+	})
+
+	t.Run("reports an inactive state outside a frame", func(t *testing.T) {
+		if got := ActiveDrag(); got.Active || got.Pending || got.HasTarget {
+			t.Fatalf("ActiveDrag() = %+v, want zero", got)
 		}
 	})
 }

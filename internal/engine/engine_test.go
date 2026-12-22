@@ -84,6 +84,7 @@ func TestFrameContext(t *testing.T) {
 			Viewport: element.Size{Width: 40, Height: 12},
 			Rect:     element.Rect{X: 0, Y: 0, Width: 40, Height: 1},
 			Number:   1,
+			Drag:     got.Drag,
 		}
 		if got != want {
 			t.Fatalf("frameContext() = %+v, want %+v", got, want)
@@ -99,6 +100,7 @@ func TestFrameContext(t *testing.T) {
 			Viewport: element.Size{Width: 40, Height: 12},
 			Rect:     element.Rect{X: 0, Y: 0, Width: 40, Height: 12},
 			Number:   1,
+			Drag:     got.Drag,
 		}
 		if got != want {
 			t.Fatalf("frameContext() = %+v, want %+v", got, want)

@@ -102,10 +102,8 @@ func clampFlex(row bool, child Element, size int) int {
 func measureChildren(children []Element, inner Constraints, row bool, main, gap int, sizes []Size) {
 	used := gapTotal(len(children), gap)
 	if pool := parallelMeasurePool(inner.Env.layout, children); pool != nil {
-		pool.Parallel(len(children), func(i int) {
-			size := children[i].Measure(inner)
-			sizes[i] = setMainSize(row, size, clampFlex(row, children[i], mainSize(row, size)))
-		})
+		parallelChildren := inner
+		measureChildrenParallel(pool, children, &parallelChildren, row, sizes)
 		for i := range sizes {
 			used += mainSize(row, sizes[i])
 		}
@@ -249,3 +247,12 @@ func flexWeight(child Element, growing bool) (int, bool) {
 
 // flexSizes returns a stack-backed slice of n sizes, allocating only for large
 // child lists.
+
+// measureChildrenParallel measures the children with the worker pool. It is
+// separate so the serial path does not capture inner in a closure.
+func measureChildrenParallel(pool WorkerPool, children []Element, inner *Constraints, row bool, sizes []Size) {
+	pool.Parallel(len(children), func(i int) {
+		size := children[i].Measure(*inner)
+		sizes[i] = setMainSize(row, size, clampFlex(row, children[i], mainSize(row, size)))
+	})
+}

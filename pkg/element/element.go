@@ -61,6 +61,17 @@ type Env struct {
 	// scrollOffset supplies the engine-owned offset source for scrollable
 	// elements that do not carry an application store.
 	scrollOffset PathOffsetStore
+	// drag is the active pointer drag of the frame being rendered.
+	drag *DragState
+}
+
+// DragState reports the active pointer drag of the frame an element is rendered
+// in. Outside a frame it reports an inactive state.
+func (e Env) DragState() DragState {
+	if e.drag == nil {
+		return DragState{}
+	}
+	return *e.drag
 }
 
 // Element is one node of the interface tree.

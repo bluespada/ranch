@@ -407,6 +407,7 @@ func (p *Painter) paintDetached(child Element, rect Rect) detachedPaint {
 		clock:        p.env.clock,
 		inputCursor:  p.env.inputCursor,
 		scrollOffset: p.env.scrollOffset,
+		drag:         p.env.drag,
 	}
 	size := p.frame.Size()
 	recorder := &paintRecorder{width: size.Width, height: size.Height}
@@ -501,6 +502,7 @@ func (p *Painter) Child(child Element, rect Rect) {
 		clock:        p.env.clock,
 		inputCursor:  p.env.inputCursor,
 		scrollOffset: p.env.scrollOffset,
+		drag:         p.env.drag,
 	}
 	sub := p.newChild(absolute, clip, env)
 	child.Paint(sub)
@@ -585,6 +587,7 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		clock:        p.env.clock,
 		inputCursor:  p.env.inputCursor,
 		scrollOffset: p.env.scrollOffset,
+		drag:         p.env.drag,
 	}
 	sub := p.newChild(absolute, clipAbsolute, env)
 	child.Paint(sub)

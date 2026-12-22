@@ -117,6 +117,53 @@ With hover enabled, the engine changes the pointer shape over a resizable edge w
 
 The node helpers are `Node.ResizeAt(p) (func(ranch.Size), ranch.ResizeEdges, bool)`. A custom element can implement `ranch.Resizable` with a `ResizeHandle() (func(ranch.Size), ranch.ResizeEdges)` method, and `ranch.ResizeLimits` to bound the resolved size.
 
+## Dragging
+
+`ranch.DragRegion` wraps a child and reports pointer drags over its painted cells: `OnDragStart` runs on a left-button press, `OnDrag` runs on each pointer motion while the button is held, and `OnDragEnd` runs on release. A drag consumes the press, so the element under the region does not also receive a click or start a text selection. It draws nothing itself.
+
+```go
+ranch.DragRegion{
+	Child: window,
+	OnDragStart: func(event ranch.DragEvent) { app.start = event.Point },
+	OnDrag: func(event ranch.DragEvent) {
+		app.Offset = event.Delta()
+	},
+	OnDragEnd: func(event ranch.DragEvent) { app.commit(event.Delta()) },
+}
+```
+
+`ranch.DragEvent` carries `Start`, the frame cell where the press landed, and `Point`, the current frame cell. `Delta()` reports the pointer movement since the press. Both points stay in frame cells when the dragged element moves under the pointer.
+
+With hover enabled, the engine sends the `grab` OSC 22 pointer shape over a drag region and `grabbing` while a drag is active. Terminals that do not support OSC 22 ignore the sequence.
+
+The node helper is `Node.DragAt(p) (ranch.DragCallbacks, ranch.Rect, bool)`. A custom element can implement `ranch.DragSource` with a `DragHandle() ranch.DragCallbacks` method.
+
+### Value drags
+
+For moving data between elements use `ranch.Draggable` and `ranch.DropZone`. A `Draggable` carries a `ranch.DragItem{Kind, ID}`. A press starts a drag only after the pointer leaves the pressed cell, so a press released without moving runs `OnClick`. `DropZone` accepts items with `Accepts`, reports an insertion slot from `Index`, and runs `OnDrop(item, index)` on release. A drop zone's `Highlight` overlay covers its cells while it is the active target.
+
+```go
+ranch.Draggable{
+	Item:    ranch.DragItem{Kind: "card", ID: card.ID},
+	OnClick: func() { app.open(card) },
+	Child:   cardView,
+}
+
+ranch.DropZone{
+	ID:      column.Title,
+	Accepts: func(item ranch.DragItem) bool { return item.Kind == "card" },
+	Index:   func(p ranch.Point, size ranch.Size) int { return app.slotAt(p.Y) },
+	OnDrop:  func(item ranch.DragItem, at int) { app.moveCard(item.ID, at) },
+	Child:   columnView,
+}
+```
+
+`ranch.ActiveDrag()` reports the drag of the frame being rendered as a `ranch.DragState` (`Active`, `Pending`, `Item`, `Start`, `Point`, `HasTarget`, `Target`, `TargetID`, `Index`, and `Delta()`), so a component can highlight the dragged card or active column. `Node.DropAt(p, item)` resolves the deepest accepting drop zone and returns a `ranch.DropTarget` whose `Drop(item)` runs the zone's callback.
+
+`ranch.SortableList[T]` stacks items and reorders them by dragging one over another, reporting `OnMove(from, to)` with final indices. `ranch.Movable` places a child at `Pos`, clamps it inside `Bounds`, and reports drag movement through `OnMove` for free-roam layers.
+
+A drag cancels on `Esc` without dropping. See [todo-kanban](../example/todo-kanban/main.go) for a complete board built on this API.
+
 `ranch.Split` combines two panes and a draggable divider. It applies the same resize limits and calls `OnResize` with the first pane's resolved size. See [Split](components/split.md).
 
 ## Wheel and scrolling

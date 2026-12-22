@@ -137,6 +137,8 @@ type Frame struct {
 	Number uint64
 	// Delta is the time since the previous frame, which animations advance by.
 	Delta time.Duration
+	// Drag is the active pointer drag for the frame, nil when none is active.
+	Drag *element.DragState
 }
 
 // Config configures one engine run.
@@ -305,6 +307,22 @@ type Engine struct {
 	resizeLimits element.ResizeLimits
 	// resizePoint is the frame cell where the active resize press landed.
 	resizePoint element.Point
+	// drag holds the callbacks of the element whose pointer drag is active, and
+	// dragActive reports whether a drag is active. dragPending reports a press
+	// on a value drag that has not left its cell.
+	drag        element.DragCallbacks
+	dragActive  bool
+	dragPending bool
+	// dragStart is the frame cell where the active drag press landed, and
+	// dragPoint is the last drag pointer cell.
+	dragStart element.Point
+	dragPoint element.Point
+	// dragTarget is the drop zone under the pointer, when dragHasTarget is true.
+	dragTarget    element.DropTarget
+	dragHasTarget bool
+	// frameDrag is the drag state handed to the frame being built. It is reused
+	// so a steady frame does not allocate.
+	frameDrag element.DragState
 	// pointer is the mouse pointer shape last sent to the terminal, empty when
 	// none has been sent.
 	pointer string
@@ -1027,6 +1045,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	}
 	frameEnv = element.WithInputCursor(frameEnv, e.cursorSource)
 	frameEnv = element.WithScrollOffset(frameEnv, e)
+	frameEnv = element.WithDrag(frameEnv, frame.Drag)
 	constraints := element.Constraints{
 		MaxWidth: viewport.Width,
 		Env:      frameEnv,
@@ -1322,7 +1341,14 @@ func (e *Engine) pendingFrame(delta time.Duration) Frame {
 		Rect:     rect,
 		Number:   e.state.Frames() + 1,
 		Delta:    delta,
+		Drag:     e.frameDragState(),
 	}
+}
+
+// frameDragState refreshes the reusable drag state handed to a frame.
+func (e *Engine) frameDragState() *element.DragState {
+	e.frameDrag = e.dragState()
+	return &e.frameDrag
 }
 
 // frameContext reports the frame the loop draws next.
@@ -1332,7 +1358,7 @@ func (e *Engine) frameContext() Frame {
 	if e.state.Mode() == screen.Inline {
 		rect.Height = min(max(e.contentHeight, 1), viewport.Height)
 	}
-	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta}
+	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta, Drag: e.frameDragState()}
 }
 
 // resize reacts to a terminal size change reported by the operating system.
@@ -1364,6 +1390,7 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.selectBounds = element.Rect{}
 	e.dragged = false
 	e.scrollDrag = nil
+	e.clearDrag()
 	if e.state.Mode() == screen.Inline {
 		if previous.Width != size.Width {
 			e.openSync()

@@ -25,6 +25,14 @@ func ElementSize() Size {
 	return currentEnv().Element
 }
 
+// ActiveDrag reports the pointer drag of the frame being rendered, so a
+// component can highlight the dragged item or its active drop zone.
+//
+// It reports an inactive state outside Render.
+func ActiveDrag() DragState {
+	return currentEnv().DragState()
+}
+
 // ParentSize reports the box of the parent element. It is zero at the root.
 func ParentSize() Size {
 	return currentEnv().Parent

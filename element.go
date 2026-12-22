@@ -35,6 +35,32 @@ type (
 	LayoutBuilder = element.LayoutBuilder
 	// PointerRegion wraps a child with pointer callbacks.
 	PointerRegion = element.PointerRegion
+	// DragRegion wraps a child and reports pointer drags over its painted cells.
+	DragRegion = element.DragRegion
+	// DragEvent is one position of an active pointer drag in frame cells.
+	DragEvent = element.DragEvent
+	// DragCallbacks holds the callbacks one drag target receives.
+	DragCallbacks = element.DragCallbacks
+	// DragSource is implemented by elements that react to a pointer drag.
+	DragSource = element.DragSource
+	// DragItem is the value a value drag carries to a drop zone.
+	DragItem = element.DragItem
+	// DragState is the state of the active pointer drag for one frame.
+	DragState = element.DragState
+	// Draggable wraps a child and starts a value drag on a left-button press.
+	Draggable = element.Draggable
+	// DropZone wraps a child and accepts value drags dropped over its rect.
+	DropZone = element.DropZone
+	// DropTarget is one drop zone under the pointer, resolved by Node.DropAt.
+	DropTarget = element.DropTarget
+	// DropCallbacks holds the callbacks of one drop zone.
+	DropCallbacks = element.DropCallbacks
+	// Droppable is implemented by elements that accept a dragged DragItem.
+	Droppable = element.Droppable
+	// SortableList stacks items and reorders them by dragging one over another.
+	SortableList[T any] = element.SortableList[T]
+	// Movable places its child at Pos and drags it inside Bounds.
+	Movable = element.Movable
 	// Builder builds a reusable flat tree that paints as an Element.
 	Builder = element.Builder
 	// BuilderNodeID identifies one node in a Builder.
@@ -218,6 +244,9 @@ func InputCursorEnd(value string) InputCursor {
 func WrapSpans(spans []Span, width int) [][]Span {
 	return element.WrapSpans(spans, width)
 }
+
+// SortableItemKind is the DragItem.Kind of items dragged inside a SortableList.
+const SortableItemKind = element.SortableItemKind
 
 // Text overflow modes.
 const (

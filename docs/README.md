@@ -9,4 +9,4 @@
 - [Motion](motion.md) covers the `Animate` element and frame timing.
 - [Custom elements](custom-elements.md) covers `Element`, `Painter`, geometry, virtualization, spans, and hit testing.
 - [Components](components/README.md) covers Box, Text, Spans, Link, Input, Image, Table, ScrollView, ListView, Split, and the style and color types they share.
-- [Layout primitives](components/layout.md) covers Stack, Positioned, Wrap, Clip, Separator, LayoutBuilder, PointerRegion, and Focus.
+- [Layout primitives](components/layout.md) covers Stack, Positioned, Wrap, Clip, Separator, LayoutBuilder, PointerRegion, DragRegion, Draggable, DropZone, and Focus.

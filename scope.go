@@ -302,7 +302,7 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 		root.build = r.rootBuild()
 	}
 	r.scopeGeneration++
-	env := element.Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}
+	env := element.WithDrag(element.Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, frame.Drag)
 	sf := &scopeFrame{owner: r, env: env, viewport: frame.Viewport,
 		rect: element.Rect{Width: frame.Rect.Width, Height: frame.Rect.Height}}
 	previous := currentSession()

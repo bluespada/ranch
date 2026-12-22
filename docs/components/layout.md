@@ -66,6 +66,24 @@ ranch.PointerRegion{
 }
 ```
 
+## DragRegion
+
+`ranch.DragRegion` wraps a child and reports pointer drags over its painted cells: `OnDragStart`, `OnDrag`, and `OnDragEnd`. Each callback receives a `ranch.DragEvent` with the press cell, the current cell, and `Delta()`. It draws nothing itself and shows the terminal's `grab` pointer over the region and `grabbing` during a drag.
+
+```go
+ranch.DragRegion{
+	Child:   panel,
+	OnDrag:  func(event ranch.DragEvent) { app.Offset = event.Delta() },
+	OnDragEnd: func(event ranch.DragEvent) { app.commit(event.Delta()) },
+}
+```
+
+## Draggable and DropZone
+
+`ranch.Draggable` wraps a child and carries a `ranch.DragItem` to drop zones. A press starts the drag after the pointer leaves the pressed cell; a press released in place runs `OnClick`. `ranch.DropZone` wraps a child, accepts items with `Accepts`, reports a slot from `Index(point, size)`, and runs `OnDrop(item, index)` on release. Its `Highlight` overlay marks the zone while it is the active drop target. See [Dragging](../input.md#dragging) for the shared drag state and `ranch.ActiveDrag()`.
+
+`ranch.SortableList[T]` is the ready-made reorderable column: items are draggable, they accept drops from each other, and `OnMove(from, to)` reports final indices. `ranch.Movable` positions a child at `Pos` inside `Bounds` and drives `OnMove` for popups and free-roam layers.
+
 ## Focus
 
 `ranch.Focus` is a focus manager with no widget. It owns an ordered list of IDs, the active ID, disabled entries, and Tab traversal.

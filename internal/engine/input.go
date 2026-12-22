@@ -34,6 +34,10 @@ const (
 	pointerHand = "pointer"
 	// pointerText marks a text field.
 	pointerText = "text"
+	// pointerGrab marks a draggable element the pointer can pick up.
+	pointerGrab = "grab"
+	// pointerGrabbing marks an active drag.
+	pointerGrabbing = "grabbing"
 	// disableMouseTracking undoes enableMouseTracking.
 	disableMouseTracking = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
 	// enableKeyEvents asks for key release and repeat events with the Kitty
@@ -318,11 +322,70 @@ func (e *Engine) updatePointer(mouse pkginput.Mouse) {
 			return
 		}
 	}
+	if _, _, ok := e.root.DragAt(point); ok {
+		e.setPointer(pointerGrab)
+		return
+	}
 	if e.root.ClickableAt(point) {
 		e.setPointer(pointerHand)
 		return
 	}
 	e.setPointer(pointerDefault)
+}
+
+// clearDrag drops all state of the current drag without running callbacks.
+func (e *Engine) clearDrag() {
+	e.drag = element.DragCallbacks{}
+	e.dragActive = false
+	e.dragPending = false
+	e.dragStart = element.Point{}
+	e.dragPoint = element.Point{}
+	e.dragTarget = element.DropTarget{}
+	e.dragHasTarget = false
+}
+
+// cancelDrag stops the current drag without dropping the item and ends a
+// started drag through its End callback.
+func (e *Engine) cancelDrag() {
+	if !e.dragActive && !e.dragPending {
+		return
+	}
+	callbacks, start, point, active := e.drag, e.dragStart, e.dragPoint, e.dragActive
+	e.clearDrag()
+	if active && callbacks.End != nil {
+		callbacks.End(element.DragEvent{Start: start, Point: point})
+	}
+	e.setPointer(pointerDefault)
+}
+
+// updateDragTarget resolves the drop zone under point for the dragged item.
+func (e *Engine) updateDragTarget(point element.Point) {
+	target, ok := e.root.DropAt(point, e.drag.Item)
+	if !ok {
+		e.dragTarget = element.DropTarget{}
+		e.dragHasTarget = false
+		return
+	}
+	e.dragTarget = target
+	e.dragHasTarget = true
+}
+
+// dragState reports the active drag for a frame to render.
+func (e *Engine) dragState() element.DragState {
+	state := element.DragState{
+		Active:  e.dragActive,
+		Pending: e.dragPending,
+		Item:    e.drag.Item,
+		Start:   e.dragStart,
+		Point:   e.dragPoint,
+	}
+	if e.dragHasTarget {
+		state.HasTarget = true
+		state.Target = e.dragTarget.Rect
+		state.TargetID = e.dragTarget.ID
+		state.Index = e.dragTarget.Index
+	}
+	return state
 }
 
 // framePoint reports the frame cell a screen cell points at, and whether it lands inside
@@ -346,6 +409,11 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 	switch value := event.(type) {
 	case pkginput.Key:
 		if value.Kind == pkginput.KeyRelease {
+			return false
+		}
+		if value.Code == pkginput.KeyEsc && (e.dragPending || e.dragActive) {
+			e.cancelDrag()
+			e.forceDraw.Store(true)
 			return false
 		}
 		e.forceDraw.Store(true)
@@ -372,7 +440,7 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 			e.forceDraw.Store(true)
 		case pkginput.MouseMotion:
 			// Only an active drag changes selection or size.
-			if e.resizing != nil || e.pressing {
+			if e.dragPending || e.dragActive || e.resizing != nil || e.pressing {
 				e.forceDraw.Store(true)
 			}
 		}
@@ -507,6 +575,7 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			return
 		}
 		e.scrollDrag = nil
+		e.clearDrag()
 		if node, ok := resizePressedNode(e.root, point); ok {
 			handler, edges, _ := node.ResizeAt(point)
 			e.resizing = handler
@@ -533,6 +602,28 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.setSelection(nil)
 			return
 		}
+		if callbacks, _, ok := e.root.DragAt(point); ok {
+			e.drag = callbacks
+			e.dragStart = point
+			e.dragPoint = point
+			e.pressing = false
+			e.pressSelectable = false
+			e.selectBounds = element.Rect{}
+			e.dragged = false
+			e.setSelection(nil)
+			if callbacks.HasItem {
+				e.dragPending = true
+				e.dragActive = false
+				return
+			}
+			e.dragActive = true
+			e.dragPending = false
+			e.setPointer(pointerGrabbing)
+			if callbacks.Start != nil {
+				callbacks.Start(element.DragEvent{Start: point, Point: point})
+			}
+			return
+		}
 		e.pressing = true
 		e.pressPoint = point
 		e.pressSelectable = false
@@ -550,6 +641,40 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 			e.pressing = false
 		}
 	case pkginput.MouseMotion:
+		if e.dragPending {
+			point, inside := e.framePoint(mouse)
+			if !inside || point == e.dragStart {
+				return
+			}
+			e.dragPending = false
+			e.dragActive = true
+			e.dragPoint = point
+			e.setPointer(pointerGrabbing)
+			if e.drag.Start != nil {
+				e.drag.Start(element.DragEvent{Start: e.dragStart, Point: point})
+			}
+			if e.drag.HasItem {
+				e.updateDragTarget(point)
+			}
+			if e.drag.Drag != nil {
+				e.drag.Drag(element.DragEvent{Start: e.dragStart, Point: point})
+			}
+			return
+		}
+		if e.dragActive {
+			point, inside := e.framePoint(mouse)
+			if !inside {
+				return
+			}
+			e.dragPoint = point
+			if e.drag.HasItem {
+				e.updateDragTarget(point)
+			}
+			if e.drag.Drag != nil {
+				e.drag.Drag(element.DragEvent{Start: e.dragStart, Point: point})
+			}
+			return
+		}
 		if e.resizing != nil {
 			point, inside := e.framePoint(mouse)
 			if !inside {
@@ -622,6 +747,43 @@ func (e *Engine) mouseEvent(mouse pkginput.Mouse) {
 		}
 	case pkginput.MouseRelease:
 		if mouse.Button != pkginput.ButtonLeft {
+			return
+		}
+		if e.dragPending {
+			click := e.drag.Click
+			e.clearDrag()
+			if click != nil {
+				click()
+			}
+			if e.config.Hover {
+				e.updatePointer(mouse)
+			} else {
+				e.setPointer(pointerDefault)
+			}
+			return
+		}
+		if e.dragActive {
+			point, inside := e.framePoint(mouse)
+			if inside {
+				e.dragPoint = point
+				if e.drag.HasItem {
+					e.updateDragTarget(point)
+				}
+			}
+			callbacks, start, end := e.drag, e.dragStart, e.dragPoint
+			item, target, hasTarget := e.drag.Item, e.dragTarget, e.dragHasTarget
+			e.clearDrag()
+			if hasTarget {
+				target.Drop(item)
+			}
+			if callbacks.End != nil {
+				callbacks.End(element.DragEvent{Start: start, Point: end})
+			}
+			if e.config.Hover {
+				e.updatePointer(mouse)
+			} else {
+				e.setPointer(pointerDefault)
+			}
 			return
 		}
 		if e.resizing != nil {

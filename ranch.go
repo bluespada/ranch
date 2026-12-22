@@ -367,7 +367,7 @@ func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Elemen
 		if r.preparedTree != nil {
 			return r.preparedTree
 		}
-		session := beginFrame(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()})
+		session := beginFrame(element.WithDrag(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, frame.Drag))
 		session.setWake(r.engine.WakeState)
 		session.motions = r.motions
 		defer endFrame()
@@ -386,7 +386,7 @@ func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Elemen
 
 // frameEnv returns the geometry environment for a frame built by Prepare.
 func (r *Runtime) frameEnv() element.Env {
-	return element.Env{Terminal: r.lastFrame.Viewport, Element: r.lastFrame.Rect.Size()}
+	return element.WithDrag(element.Env{Terminal: r.lastFrame.Viewport, Element: r.lastFrame.Rect.Size()}, r.lastFrame.Drag)
 }
 
 // navPayload reports the payload of the top route for a scope built outside a

@@ -11,6 +11,6 @@ Each page covers one element, its fields, and the styles it uses. The root `ranc
 - [ScrollView and ListView](scroll.md) clips content to a viewport, handles the wheel and scrollbar, and builds list rows lazily.
 - [Split](split.md) places two panes beside each other with a draggable divider.
 - [Styles and colors](styles.md) lists the color helpers and the style structs shared by the components.
-- [Layout primitives](layout.md) covers Stack, Positioned, Wrap, Clip, Separator, LayoutBuilder, PointerRegion, and Focus.
+- [Layout primitives](layout.md) covers Stack, Positioned, Wrap, Clip, Separator, LayoutBuilder, PointerRegion, DragRegion, Draggable, DropZone, and Focus.
 
 All elements implement `ranch.Element`. An element value is copied every frame, so it must not hold mutable state. Keep state in a store and rebuild the tree in `Render`, as described in [State and stores](../state.md). For the `Element` and `Painter` interfaces behind these components, see [Custom elements](../custom-elements.md).
