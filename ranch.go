@@ -80,6 +80,9 @@ type Options struct {
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. A terminal that accelerates wheel input itself always moves one row.
 	WheelLines int
+	// DisableSmoothScroll keeps wheel scrolling from easing to its target, so
+	// each wheel event moves the view immediately. Smoothing is on by default.
+	DisableSmoothScroll bool
 	// In is the stream keys are read from. It defaults to os.Stdin.
 	In io.Reader
 	// Out is the stream frames are written to. It defaults to os.Stdout.
@@ -147,17 +150,18 @@ type Runtime struct {
 // Render or Close restores it.
 func New(opts Options) (*Runtime, error) {
 	prepared, err := engine.New(engine.Config{
-		Mode:          opts.ScreenMode,
-		MaxFPS:        opts.MaxFPS,
-		CtrlCExit:     !opts.DisableCtrlCExit,
-		ClearOnExit:   opts.ClearOnExit,
-		Debug:         opts.Debug,
-		Mouse:         !opts.DisableMouse,
-		Hover:         !opts.DisableMouse && !opts.DisableHover,
-		WheelLines:    opts.WheelLines,
-		In:            opts.In,
-		Out:           opts.Out,
-		ImageProtocol: opts.ImageProtocol,
+		Mode:                opts.ScreenMode,
+		MaxFPS:              opts.MaxFPS,
+		CtrlCExit:           !opts.DisableCtrlCExit,
+		ClearOnExit:         opts.ClearOnExit,
+		Debug:               opts.Debug,
+		Mouse:               !opts.DisableMouse,
+		Hover:               !opts.DisableMouse && !opts.DisableHover,
+		WheelLines:          opts.WheelLines,
+		DisableSmoothScroll: opts.DisableSmoothScroll,
+		In:                  opts.In,
+		Out:                 opts.Out,
+		ImageProtocol:       opts.ImageProtocol,
 	})
 	if err != nil {
 		return nil, err

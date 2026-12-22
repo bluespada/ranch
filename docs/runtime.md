@@ -22,6 +22,7 @@ Each cell keeps its place between frames. The runtime paints a frame into a back
 - `DisableMouse` keeps the terminal from reporting pointer events, so `OnPress`, `OnClick`, `OnSelect`, and resize drags do not run. Mouse reporting is on by default.
 - `DisableHover` keeps the terminal from reporting pointer motion without a button, so the pointer shape does not change over resizable edges. Hover is on by default and requires mouse reporting.
 - `WheelLines` sets a fixed row count per wheel event when positive. Zero selects the accelerator described under [Scrolling](#scrolling).
+- `DisableSmoothScroll` turns off eased wheel scrolling so each wheel event moves the view immediately. Smoothing is on by default.
 - `In` and `Out` replace `os.Stdin` and `os.Stdout`. Use them for tests and embedded runtimes.
 - `ImageProtocol` overrides how `Image` draws. The zero value detects Kitty placeholder support from the environment and falls back to half-block cells elsewhere. See [Protocol images](components/image.md#protocol-images).
 
@@ -195,13 +196,14 @@ A terminal resize runs layout again at the new size. Every scope is marked dirty
 On the alternate screen the engine owns scrolling. A frame taller than the viewport keeps its full height in the frame buffers, and scrolling moves a window over those rows.
 
 - The wheel scrolls one row for an isolated notch and up to six rows for a fast spin. A fraction of a row carries into the next event. Set `Options.WheelLines` to a positive number for a fixed row count per event.
+- Wheel scrolling is eased by default: a wheel event moves the target offset and frames follow it with a decelerating curve, so the view settles instead of snapping to a stop. The ease runs at `Options.MaxFPS` and stops once it reaches the target. Set `Options.DisableSmoothScroll` to move immediately on every wheel event.
 - `PgUp` and `PgDn` move by the viewport height minus two rows. Handlers run before these keys.
 - `Runtime.ScrollBy(rows)` moves the viewport from application code.
 - Rows that arrive while the user is scrolled back leave the view in place. Scrolling back to the tail reattaches the view to new rows.
 
 The terminal sends wheel events only when mouse reporting is on. Page keys and `Runtime.ScrollBy` work without it. Inline drawing delegates scrolling to the terminal, so `Runtime.ScrollBy` does nothing inline.
 
-A `ScrollView`, `ListView`, or `Table` owns its own offset. The engine routes the wheel to the deepest scrollable element under the pointer, and scrollbar clicks and drags move that element. When the element has no `Offset` store, the engine keeps the offset by painted path. See [ScrollView and ListView](components/scroll.md).
+A `ScrollView`, `ListView`, or `Table` owns its own offset. The engine routes the wheel to the deepest scrollable element under the pointer, and scrollbar clicks and drags move that element. The same eased wheel scrolling applies to these views, clamped to the content edge. When the element has no `Offset` store, the engine keeps the offset by painted path. See [ScrollView and ListView](components/scroll.md).
 
 ## Testing
 

@@ -174,6 +174,9 @@ type Config struct {
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. Terminals that already accelerate wheel input themselves always move one row.
 	WheelLines int
+	// DisableSmoothScroll turns off the default eased wheel scrolling, which
+	// animates the offset to its target and decelerates to a stop.
+	DisableSmoothScroll bool
 	// In and Out are the streams keys are read from and frames are written to.
 	// They default to os.Stdin and os.Stdout.
 	In  io.Reader
@@ -323,6 +326,10 @@ type Engine struct {
 	// frameDrag is the drag state handed to the frame being built. It is reused
 	// so a steady frame does not allocate.
 	frameDrag element.DragState
+	// smooth enables eased wheel scrolling, and smoothScrolls holds the active
+	// wheel targets animating toward their offsets.
+	smooth        bool
+	smoothScrolls []smoothScroll
 	// pointer is the mouse pointer shape last sent to the terminal, empty when
 	// none has been sent.
 	pointer string
@@ -598,6 +605,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 				if !lastFrame.IsZero() {
 					delta = now.Sub(lastFrame)
 				}
+				e.stepSmoothScroll(delta)
 				forced := e.forceDraw.Swap(false)
 				plan := Plan{Full: true}
 				build := true
@@ -640,7 +648,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 					return err
 				}
 				_ = e.applyFocusedInput()
-				dirty = e.animating(hooks)
+				dirty = e.animating(hooks) || e.smoothScrollActive()
 				immediate = false
 				stopTimer()
 				continue
@@ -837,6 +845,8 @@ func (e *Engine) start() error {
 	e.printStart = mode == screen.Inline
 	e.retained = nil
 	e.wheel = wheelScroll{lines: e.config.WheelLines, accelerate: !terminalAcceleratesWheel()}
+	e.smooth = !e.config.DisableSmoothScroll
+	e.smoothScrolls = e.smoothScrolls[:0]
 	if e.pool == nil {
 		e.pool = sheep.NewPool(runtime.GOMAXPROCS(0))
 	}
@@ -1025,6 +1035,9 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		e.clock.Reset()
 	}
 	frame := e.frameContext()
+	if !e.running.Load() {
+		e.stepSmoothScroll(frame.Delta)
+	}
 	var tree element.Element
 	if build || plan.Tree == nil {
 		tree = root(frame)
@@ -1324,7 +1337,7 @@ func (e *Engine) clearAltBelow(rows int) error {
 // mustDraw reports whether the engine has a view change of its own that forces a
 // frame regardless of the dependencies the root builder records.
 func (e *Engine) mustDraw() bool {
-	return !e.drawn || e.viewRevision != e.drawnViewRevision || e.reflow || len(e.viewPending) > 0
+	return !e.drawn || e.viewRevision != e.drawnViewRevision || e.reflow || len(e.viewPending) > 0 || e.smoothScrollActive()
 }
 
 // pendingFrame reports the frame the loop will draw next without advancing the frame

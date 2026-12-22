@@ -6,7 +6,6 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/bluespada/ranch/pkg/element"
 	pkginput "github.com/bluespada/ranch/pkg/input"
 	"github.com/bluespada/ranch/pkg/screen"
 )
@@ -108,6 +107,7 @@ func (e *Engine) scrollOnLoop(rows int) {
 	if e.state == nil || e.state.Mode() != screen.Alt || rows == 0 {
 		return
 	}
+	e.cancelSmoothScroll(true, nil)
 	e.scrollOffset += rows
 	e.viewRevision++
 }
@@ -163,8 +163,7 @@ func (e *Engine) scrollWheel(mouse pkginput.Mouse) bool {
 	if point, inside := e.framePoint(mouse); inside {
 		// A wheel up moves toward earlier content, which is a negative delta.
 		if path, ok := e.root.ScrollAt(point); ok {
-			command := element.ScrollCommand{Path: e.scrollPath(path), Delta: -direction * rows}
-			e.applyScrollCommand(command, now)
+			e.smoothPathBy(e.scrollPath(path), -direction*rows, now)
 			return true
 		}
 		// A blocking layer such as a modal owns the wheel even when it contains
@@ -173,6 +172,6 @@ func (e *Engine) scrollWheel(mouse pkginput.Mouse) bool {
 			return true
 		}
 	}
-	e.scrollOnLoop(direction * rows)
+	e.smoothViewportBy(direction*rows, now)
 	return true
 }

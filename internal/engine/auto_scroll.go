@@ -175,6 +175,7 @@ func (e *Engine) scrollPath(path []int) []int {
 // applyScrollCommand writes a scroll command to the target view's offset store
 // and marks activity. Physics clamping happens when the view paints.
 func (e *Engine) applyScrollCommand(command element.ScrollCommand, now time.Time) {
+	e.cancelSmoothScroll(false, command.Path)
 	if command.UseFraction {
 		e.SetProgress(command.Path, command.Fraction)
 		e.scroll.recordActivity(command.Path, now)
