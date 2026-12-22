@@ -193,9 +193,13 @@ func (t *Terminal) writeControl(sequence string) error {
 }
 
 func fileDescriptor(stream any) (int, bool) {
-	file, ok := stream.(*os.File)
-	if !ok {
-		return 0, false
+	if file, ok := stream.(*os.File); ok {
+		return int(file.Fd()), true
 	}
-	return int(file.Fd()), true
+	if fd, ok := stream.(interface{ Fd() uintptr }); ok {
+		if descriptor := fd.Fd(); descriptor > 0 {
+			return int(descriptor), true
+		}
+	}
+	return 0, false
 }
