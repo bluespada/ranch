@@ -1098,6 +1098,9 @@ func (p *Painter) batchRow(x, y, count int, r rune, st style.Style) {
 	if count <= 0 {
 		return
 	}
+	if p.hasOverlay {
+		st = applyOverlay(st, p.overlay)
+	}
 	absX, absY := p.rect.X+x, p.rect.Y+y
 	rowDamage := p.textDamage(y)
 	if rowDamage.Empty() {
