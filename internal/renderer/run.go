@@ -2,6 +2,7 @@ package renderer
 
 import (
 	"github.com/bluespada/ranch/internal/sheep"
+	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/style"
 )
 
@@ -62,15 +63,30 @@ func orBits(bits []uint64, index int, mask uint64) {
 }
 
 // plainRunRange reports whether every old cell in the run can be overwritten
-// by a single-width printable run without resetting a wide neighbor.
-func (b *Buffer) plainRunRange(base, count int) bool {
+// by a single-width run without resetting a wide neighbor.
+func (b *Buffer) plainRunRange(y, base, count int) bool {
+	if y >= 0 && y < len(b.plainRows) && b.plainRows[y] {
+		return true
+	}
 	for i := 0; i < count; i++ {
-		old := b.cells[base+i]
-		if old.Wide || old.Rune < 0x20 || old.Rune >= 0x7F {
+		if cellUnsafe(b.cells[base+i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// cellUnsafe reports whether overwriting c with a single-width cell could leave
+// a wide rune's other half behind.
+func cellUnsafe(c rawCell) bool {
+	if c.Wide {
+		return true
+	}
+	r := c.Rune
+	if r == 0 || (r >= 0x20 && r < 0x7F) || (r >= 0x2500 && r <= 0x257F) {
+		return false
+	}
+	return element.RuneWidth(r) != 1
 }
 
 func printableASCII(s string) bool {
@@ -92,20 +108,35 @@ func (b *Buffer) fillRun(y, base, count int, r rune, st style.Style) {
 		return
 	}
 	run := asTriples(b.cells[base : base+count])
+	if b.tracked && anyBitsInRange(b.painted, base, base+count) {
+		b.changedExact = false
+	}
 	changed := false
 	for off := 0; off < count; off += 64 {
 		chunk := min(64, count-off)
-		mask := sheep.MaskNotEqual(run[off:off+chunk], value)
-		if mask == 0 {
+		part := run[off : off+chunk]
+		if !sheep.AnyDiff(part, value) {
 			continue
 		}
 		changed = true
+		mask := sheep.MaskNotEqual(part, value)
 		orBits(b.changed, base+off, mask)
+	}
+	if !changed {
+		orRangeBits(b.painted, base, count)
+		return
 	}
 	if changed {
 		sheep.FillRun(run, value)
 		if y < len(b.extents) {
-			b.extents[y] = -1
+			end := base + count - y*b.width
+			if b.extents[y] >= 0 && next != blankRaw {
+				if end > b.extents[y] {
+					b.extents[y] = end
+				}
+			} else {
+				b.extents[y] = -1
+			}
 		}
 	}
 	orRangeBits(b.painted, base, count)
@@ -114,6 +145,7 @@ func (b *Buffer) fillRun(y, base, count int, r rune, st style.Style) {
 // fillText writes a printable ASCII string with one style and keeps the same
 // damage state as the per-cell writeWidth1 path.
 func (b *Buffer) fillText(y, base int, s string, st style.Style) {
+	b.changedExact = false
 	template := rawCell{Fg: st.Fg, Bg: st.Bg, Attrs: st.Attrs, Link: internLink(st.Link)}
 	count := len(s)
 	if !b.tracked {

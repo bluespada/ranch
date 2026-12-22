@@ -91,6 +91,26 @@ type Buffer struct {
 	extentTask func(int)
 	// changedBase is the buffer whose cells the changed bitset is relative to.
 	changedBase *Buffer
+	// pendingRun coalesces adjacent identical single-width writes into one run,
+	// so a grid painted one cell at a time costs one fill per horizontal run
+	// instead of one tracked write per cell. flushPending commits it.
+	pending      bool
+	pendingX     int
+	pendingY     int
+	pendingCount int
+	pendingR     rune
+	pendingFg    uint32
+	pendingBg    uint32
+	pendingAttrs uint16
+	// onRead flushes a painter's pending run before any frame read, so callers
+	// that inspect cells directly see every write.
+	onRead func()
+	// plainRows marks rows that hold no wide or continuation cell, so a
+	// single-width run can overwrite them without the per-cell safety scan.
+	plainRows []bool
+	// changedExact reports that no cell was written more than once this frame,
+	// so the changed bitset already gives the exact changed bounds.
+	changedExact bool
 }
 
 // NewBuffer returns a width by height buffer of blank cells.
@@ -107,6 +127,7 @@ func (b *Buffer) Size() element.Size {
 
 // Resize changes the buffer dimensions and blanks every cell.
 func (b *Buffer) Resize(width, height int) {
+	b.pending = false
 	b.width = max(width, 0)
 	b.height = max(height, 0)
 	clear(b.diffSpans)
@@ -120,6 +141,10 @@ func (b *Buffer) Resize(width, height int) {
 	}
 	b.releaseTracking()
 	b.extents = make([]int, b.height)
+	b.plainRows = make([]bool, b.height)
+	for i := range b.plainRows {
+		b.plainRows[i] = true
+	}
 	b.tracked = false
 	b.preparePrevious = nil
 	b.prevExtents = nil
@@ -129,7 +154,11 @@ func (b *Buffer) Resize(width, height int) {
 
 // Clear resets every cell to blank.
 func (b *Buffer) Clear() {
+	b.pending = false
 	b.clearCells()
+	for i := range b.plainRows {
+		b.plainRows[i] = true
+	}
 	b.clearMarks()
 	b.resetTracking()
 }
@@ -180,6 +209,7 @@ func (b *Buffer) clearCells() {
 // from previous cells. FinishFrame clears cells left over from the previous
 // frame and computes damage from final cell values.
 func (b *Buffer) Prepare(previous *Buffer, width, height int) {
+	b.flushPending()
 	width = max(width, 0)
 	height = max(height, 0)
 	sameSize := previous != nil && previous.width == width && previous.height == height
@@ -213,23 +243,44 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 		}
 	}
 	b.changedBase = previous
+	if len(b.plainRows) != b.height {
+		b.plainRows = make([]bool, b.height)
+		for i := range b.plainRows {
+			b.plainRows[i] = true
+		}
+	}
+	if previous != nil && previous != b && len(previous.plainRows) == previous.height {
+		copy(b.plainRows, previous.plainRows)
+		for y := len(previous.plainRows); y < len(b.plainRows); y++ {
+			b.plainRows[y] = true
+		}
+	}
 	clearMarksOnly(b)
 	if previous != nil && previous != b {
 		b.copyMarks(previous)
-	}
-	for i := range b.extents {
-		b.extents[i] = -1
 	}
 	b.tracked = true
 	b.preparePrevious = previous
 	b.prevExtents = nil
 	if previous != nil && previous != b && sameSize {
 		b.prevExtents = previous.cacheExtents()
+		if len(b.extents) == b.height && len(b.prevExtents) == b.height {
+			copy(b.extents, b.prevExtents)
+		} else {
+			for i := range b.extents {
+				b.extents[i] = -1
+			}
+		}
+	} else {
+		for i := range b.extents {
+			b.extents[i] = -1
+		}
 	}
 	if !delta && sameSize && previous != nil && previous != b {
 		b.copyPainted(previous)
 	}
 	b.resetTracking()
+	b.changedExact = true
 }
 
 // copyChangedFrom syncs the cells previous changed relative to b. It is used
@@ -245,13 +296,49 @@ func (b *Buffer) copyChangedFrom(previous *Buffer) {
 		copy(b.cells, previous.cells)
 		return
 	}
-	for i := 0; i < words; i++ {
-		for changed := previous.changed[i]; changed != 0; changed &= changed - 1 {
-			index := i*64 + bits.TrailingZeros64(changed)
-			if index >= len(b.cells) {
+	if b.width == previous.width && b.height == previous.height {
+		for y := 0; y < b.height; y++ {
+			start := y * b.width
+			from, to := changedBounds(previous.changed, start, start+b.width)
+			if from < 0 {
 				continue
 			}
-			b.cells[index] = previous.cells[index]
+			if to >= len(b.cells) {
+				to = len(b.cells) - 1
+			}
+			copy(b.cells[from:to+1], previous.cells[from:to+1])
+		}
+		return
+	}
+	for i := 0; i < words; i++ {
+		word := previous.changed[i]
+		pos := i * 64
+		for word != 0 {
+			tz := bits.TrailingZeros64(word)
+			word >>= uint(tz)
+			pos += tz
+			run := bits.TrailingZeros64(^word)
+			n := run
+			if pos >= len(b.cells) {
+				break
+			}
+			if pos+n > len(b.cells) {
+				n = len(b.cells) - pos
+			}
+			if n > 0 {
+				if n <= 16 {
+					for k := 0; k < n; k++ {
+						b.cells[pos+k] = previous.cells[pos+k]
+					}
+				} else {
+					copy(b.cells[pos:pos+n], previous.cells[pos:pos+n])
+				}
+			}
+			if run >= 64 {
+				break
+			}
+			word >>= uint(run)
+			pos += run
 		}
 	}
 }
@@ -290,6 +377,7 @@ func clearMarksOnly(b *Buffer) {
 // value clears its changed bit, so an unchanged background plus child text emits
 // nothing.
 func (b *Buffer) FinishFrame(previous *Buffer) {
+	b.flushPending()
 	if !b.tracked {
 		return
 	}
@@ -324,6 +412,7 @@ func (b *Buffer) FinishFrame(previous *Buffer) {
 // is otherwise unchanged. Frame-specific changes such as animations or state
 // updates are not known here, so engine callers verify the hint after painting.
 func (b *Buffer) DamageHint() element.Rect {
+	b.flushPending()
 	if !b.tracked || b.width == 0 || b.height == 0 {
 		return element.Rect{}
 	}
@@ -341,6 +430,10 @@ func (b *Buffer) DamageHint() element.Rect {
 // FrameDelta reports the damaged cells and their bounds against previous.
 // Untracked buffers, size changes, and large damage fall back to a full repaint.
 func (b *Buffer) FrameDelta(previous *Buffer) (FrameDelta, bool) {
+	b.flushPending()
+	if previous != nil {
+		previous.flushPending()
+	}
 	if !b.tracked || previous == nil || previous == b || previous.Size() != b.Size() {
 		return FrameDelta{Full: true}, true
 	}
@@ -348,7 +441,7 @@ func (b *Buffer) FrameDelta(previous *Buffer) (FrameDelta, bool) {
 	if len(extents) != b.height {
 		extents = previous.cacheExtents()
 	}
-	region := Region{width: b.width, height: b.height, clips: true, rects: b.deltaRects[:0]}
+	region := Region{width: b.width, height: b.height, clips: true, rects: b.deltaRects[:0], rowsSorted: true}
 	for y := 0; y < b.height; y++ {
 		if !b.rowDirty(y) {
 			continue
@@ -368,7 +461,14 @@ func (b *Buffer) FrameDelta(previous *Buffer) (FrameDelta, bool) {
 	if len(region.rects) == 0 && !region.full {
 		return FrameDelta{}, true
 	}
-	damageCells := region.count(b.width, b.height)
+	damageCells := 0
+	if region.rowsSorted {
+		for _, rect := range region.rects {
+			damageCells += rect.Width * rect.Height
+		}
+	} else {
+		damageCells = region.count(b.width, b.height)
+	}
 	if damageCells*2 > 3*b.width*b.height {
 		return FrameDelta{Full: true}, true
 	}
@@ -404,13 +504,25 @@ func (b *Buffer) computeDirty(previous *Buffer) {
 		for y := 0; y < b.height; y++ {
 			start := y * width
 			end := start + width
-			if !anyBitsInRange(b.changed, start, end) {
+			from, to := changedBounds(b.changed, start, end)
+			if from < 0 {
 				continue
 			}
-			first, last := sheep.Bounds(asTriples(previous.cells[start:end]), asTriples(b.cells[start:end]))
+			if b.changedExact {
+				b.dirtyRows[y>>6] |= 1 << uint(y&63)
+				b.dirtyMin[y] = from - start
+				b.dirtyMax[y] = to - start
+				continue
+			}
+			first, last := sheep.Bounds(
+				asTriples(previous.cells[from:to+1]),
+				asTriples(b.cells[from:to+1]),
+			)
 			if first < 0 {
 				continue
 			}
+			first += from - start
+			last += from - start
 			b.dirtyRows[y>>6] |= 1 << uint(y&63)
 			b.dirtyMin[y] = first
 			b.dirtyMax[y] = last
@@ -440,6 +552,49 @@ func (b *Buffer) computeDirty(previous *Buffer) {
 			b.dirtyMax[y] = max(b.dirtyMax[y], x)
 		}
 	}
+}
+
+// changedBounds reports the first and last set bit in bits within [start, end),
+// or -1, -1 when the range has none.
+func changedBounds(words []uint64, start, end int) (int, int) {
+	if start >= end || len(words) == 0 {
+		return -1, -1
+	}
+	first := start >> 6
+	last := (end - 1) >> 6
+	if first >= len(words) {
+		return -1, -1
+	}
+	if last >= len(words) {
+		last = len(words) - 1
+	}
+	from, to := -1, -1
+	for w := first; w <= last; w++ {
+		word := words[w]
+		if w == first {
+			word &^= lowBits(start & 63)
+		}
+		if w == last {
+			word &= lowBits((end-1)&63 + 1)
+		}
+		if word == 0 {
+			continue
+		}
+		if from < 0 {
+			from = w*64 + bits.TrailingZeros64(word)
+		}
+		to = w*64 + 63 - bits.LeadingZeros64(word)
+	}
+	if from < 0 {
+		return -1, -1
+	}
+	if from < start {
+		from = start
+	}
+	if to >= end {
+		to = end - 1
+	}
+	return from, to
 }
 
 // anyBitsInRange reports whether bits has a set bit in [start, end).
@@ -612,6 +767,7 @@ func (b *Buffer) HasMarks() bool { return b.markCount != 0 }
 // marks into marksDst when the buffer carries any. Rows are copied flat with
 // copy, so capture costs one memmove per row instead of a per-cell conversion.
 func (b *Buffer) CaptureRaw(rect element.Rect, dst []RetainedCell, marksDst []string) bool {
+	b.flushPending()
 	width, height := rect.Width, rect.Height
 	if width <= 0 || height <= 0 {
 		return false
@@ -674,6 +830,8 @@ func (b *Buffer) CaptureRaw(rect element.Rect, dst []RetainedCell, marksDst []st
 // RestoreRaw writes retained raw cells back into the rect and marks them
 // painted, so a skipped scope is not cleared by FinishFrame.
 func (b *Buffer) RestoreRaw(rect element.Rect, cells []RetainedCell, marks []string) {
+	b.changedExact = false
+	b.flushPending()
 	width, height := rect.Width, rect.Height
 	if width <= 0 || height <= 0 || len(cells) < width*height {
 		return
@@ -689,7 +847,11 @@ func (b *Buffer) RestoreRaw(rect element.Rect, cells []RetainedCell, marks []str
 				continue
 			}
 			index := sy*b.width + sx
-			b.cells[index] = cells[y*width+x]
+			cell := cells[y*width+x]
+			b.cells[index] = cell
+			if cellUnsafe(cell) && sy < len(b.plainRows) {
+				b.plainRows[sy] = false
+			}
 			if b.markCount != 0 || len(marks) > 0 {
 				m := ""
 				if len(marks) > 0 {
@@ -718,6 +880,7 @@ func (b *Buffer) RestoreRaw(rect element.Rect, cells []RetainedCell, marks []str
 // when the buffer carries any. It returns true when the frame has marks.
 // The caller sizes dst and marksDst to rect.Width*rect.Height.
 func (b *Buffer) CaptureRect(rect element.Rect, dst []Cell, marksDst []string) bool {
+	b.flushPending()
 	width, height := rect.Width, rect.Height
 	if width <= 0 || height <= 0 {
 		return false
@@ -768,6 +931,7 @@ func (b *Buffer) CaptureRect(rect element.Rect, dst []Cell, marksDst []string) b
 // Cell returns the cell at x, y, or a blank cell outside the buffer. Marks are
 // not part of Cell; read them with MarksAt.
 func (b *Buffer) Cell(x, y int) Cell {
+	b.flushPending()
 	if !b.contains(x, y) {
 		return blank
 	}
@@ -778,6 +942,7 @@ func (b *Buffer) Cell(x, y int) Cell {
 // the combining diacritics a Kitty placeholder uses for its row and column or
 // the rest of an emoji cluster.
 func (b *Buffer) MarksAt(x, y int) string {
+	b.flushPending()
 	if !b.contains(x, y) {
 		return ""
 	}
@@ -970,12 +1135,14 @@ func (b *Buffer) trimMarks(limit int) {
 // also writes the continuation cell to its right, and a rune that no longer fits
 // is dropped.
 func (b *Buffer) Set(x, y int, r rune, st style.Style) {
+	b.flushPending()
 	b.SetCluster(x, y, r, "", st)
 }
 
 // SetRun writes count identical cells on one row. It is the batched frame path
 // painters use for text, fills, and horizontal border runs.
 func (b *Buffer) SetRun(x, y int, count int, r rune, st style.Style) {
+	b.flushCells()
 	if count <= 0 || y < 0 || y >= b.height {
 		return
 	}
@@ -1003,7 +1170,7 @@ func (b *Buffer) SetRun(x, y int, count int, r rune, st style.Style) {
 		return
 	}
 	base := y*b.width + x
-	if b.markCount == 0 && r >= 0x20 && r < 0x7F && b.plainRunRange(base, count) {
+	if b.markCount == 0 && b.plainRunRange(y, base, count) {
 		b.fillRun(y, base, count, r, st)
 		return
 	}
@@ -1016,6 +1183,7 @@ func (b *Buffer) SetRun(x, y int, count int, r rune, st style.Style) {
 // it for every contiguous text run so a string costs one call instead of one
 // call per character.
 func (b *Buffer) SetText(x, y int, s string, st style.Style) {
+	b.flushCells()
 	if len(s) == 0 || y < 0 || y >= b.height {
 		return
 	}
@@ -1030,7 +1198,7 @@ func (b *Buffer) SetText(x, y int, s string, st style.Style) {
 		s = s[:limit]
 	}
 	base := y*b.width + x
-	if b.markCount == 0 && printableASCII(s) && b.plainRunRange(base, len(s)) {
+	if b.markCount == 0 && printableASCII(s) && b.plainRunRange(y, base, len(s)) {
 		b.fillText(y, base, s, st)
 		return
 	}
@@ -1085,6 +1253,7 @@ func (b *Buffer) writeWidth1Known(x, y, index int, r rune, st style.Style, link 
 }
 
 func (b *Buffer) writeWidth1Changed(x, y, index int, r rune, st style.Style, link uint32, marks string, cell *rawCell) {
+	b.changedExact = false
 	oldWide := cell.Wide
 	if !oldWide && cell.Rune != 0 && (cell.Rune < 0x20 || cell.Rune >= 0x7F) {
 		oldWide = b.cellWidth(index) == 2
@@ -1117,9 +1286,84 @@ func cellMatchesQuick(cell *rawCell, r rune, fg, bg uint32, attrs uint16) bool {
 		words[2] == uint64(attrs)
 }
 
+// SetCellFast writes one width-one unlinked cell without coalescing.
+func (b *Buffer) SetCellFast(x, y int, r rune, fg, bg uint32, attrs uint16) {
+	b.flushCells()
+	if b.tracked && uint(x) < uint(b.width) && uint(y) < uint(b.height) {
+		index := y*b.width + x
+		if b.painted[index>>6]&(uint64(1)<<uint(index&63)) != 0 {
+			b.changedExact = false
+		}
+	}
+	b.setCellQuickDirect(x, y, r, 1, fg, bg, attrs)
+}
+
 // SetCellQuick writes one unlinked cell whose appearance arrives as fields,
 // which is the common painter path for cells without a hyperlink or overlay.
+// Adjacent identical single-width cells are coalesced into a run that
+// flushPending writes in one batch.
 func (b *Buffer) SetCellQuick(x, y int, r rune, width int, fg, bg uint32, attrs uint16) {
+	b.changedExact = false
+	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
+		return
+	}
+	if width == 1 && b.markCount == 0 && r >= 0x20 && r < 0x7F {
+		if b.pending && b.pendingY == y && b.pendingX+b.pendingCount == x &&
+			b.pendingR == r && b.pendingFg == fg && b.pendingBg == bg && b.pendingAttrs == attrs {
+			b.pendingCount++
+			return
+		}
+		b.flushPending()
+		b.pending = true
+		b.pendingX, b.pendingY, b.pendingCount = x, y, 1
+		b.pendingR = r
+		b.pendingFg, b.pendingBg, b.pendingAttrs = fg, bg, attrs
+		return
+	}
+	b.flushPending()
+	b.setCellQuickDirect(x, y, r, width, fg, bg, attrs)
+}
+
+// SetFlushHook registers the painter callback that materializes pending cell
+// writes before this buffer is read.
+func (b *Buffer) SetFlushHook(fn func()) { b.onRead = fn }
+
+// flushPending materializes any painter-coalesced run and then the buffer's own
+// pending run, before a read or a non-run write.
+func (b *Buffer) flushPending() {
+	if b.onRead != nil {
+		b.onRead()
+	}
+	b.flushCells()
+}
+
+// flushCells writes the coalesced run SetCellQuick buffered, if any.
+func (b *Buffer) flushCells() {
+	if !b.pending {
+		return
+	}
+	b.pending = false
+	x, y, count := b.pendingX, b.pendingY, b.pendingCount
+	r := b.pendingR
+	fg, bg, attrs := b.pendingFg, b.pendingBg, b.pendingAttrs
+	if count == 1 {
+		b.setCellQuickDirect(x, y, r, 1, fg, bg, attrs)
+		return
+	}
+	base := y*b.width + x
+	if b.markCount == 0 && b.plainRunRange(y, base, count) {
+		b.fillRun(y, base, count, r, style.Style{
+			Fg: style.Color(fg), Bg: style.Color(bg), Attrs: style.Attrs(attrs),
+		})
+		return
+	}
+	for i := 0; i < count; i++ {
+		b.setCellQuickDirect(x+i, y, r, 1, fg, bg, attrs)
+	}
+}
+
+// setCellQuickDirect writes one cell without coalescing.
+func (b *Buffer) setCellQuickDirect(x, y int, r rune, width int, fg, bg uint32, attrs uint16) {
 	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
 		return
 	}
@@ -1127,6 +1371,16 @@ func (b *Buffer) SetCellQuick(x, y int, r rune, width int, fg, bg uint32, attrs 
 		index := y*b.width + x
 		cell := &b.cells[index]
 		if b.markCount == 0 && r >= 0x20 && r < 0x7F {
+			if cellMatchesQuick(cell, r, fg, bg, attrs) {
+				if b.tracked {
+					word := index >> 6
+					bit := uint64(1) << uint(index&63)
+					if b.painted[word]&bit == 0 {
+						b.painted[word] |= bit
+					}
+				}
+				return
+			}
 			oldWide := cell.Wide
 			if !oldWide && cell.Rune != 0 && (cell.Rune < 0x20 || cell.Rune >= 0x7F) {
 				oldWide = b.cellWidth(index) == 2
@@ -1170,6 +1424,7 @@ func (b *Buffer) SetCellQuick(x, y int, r rune, width int, fg, bg uint32, attrs 
 }
 
 func (b *Buffer) writeWidth1ChangedQuick(x, y, index int, r rune, fg, bg uint32, attrs uint16, link uint32, marks string, cell *rawCell) {
+	b.changedExact = false
 	oldWide := cell.Wide
 	if !oldWide && cell.Rune != 0 && (cell.Rune < 0x20 || cell.Rune >= 0x7F) {
 		oldWide = b.cellWidth(index) == 2
@@ -1197,6 +1452,8 @@ func (b *Buffer) writeWidth1ChangedQuick(x, y, index int, r rune, fg, bg uint32,
 // The painter uses it so a painted cell does not repeat the cluster width
 // lookup in the buffer.
 func (b *Buffer) SetCellWidth(x, y int, r rune, width int, marks string, st style.Style) {
+	b.changedExact = false
+	b.flushPending()
 	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
 		return
 	}
@@ -1231,6 +1488,8 @@ func (b *Buffer) SetCellWidth(x, y int, r rune, width int, marks string, st styl
 // Kitty placeholder's row and column diacritics or an emoji's variation
 // selector. The cell spans the whole cluster's width.
 func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
+	b.changedExact = false
+	b.flushPending()
 	if uint(x) >= uint(b.width) || uint(y) >= uint(b.height) {
 		return
 	}
@@ -1244,6 +1503,10 @@ func (b *Buffer) SetCluster(x, y int, r rune, marks string, st style.Style) {
 func (b *Buffer) setClusterWidth(x, y int, r rune, width int, marks string, st style.Style) {
 	if width == 0 || (width == 2 && x+1 >= b.width) {
 		return
+	}
+	b.changedExact = false
+	if width > 1 && y >= 0 && y < len(b.plainRows) {
+		b.plainRows[y] = false
 	}
 	index := y*b.width + x
 	if width == 1 && marks == "" {
@@ -1298,6 +1561,7 @@ func (b *Buffer) setClusterWidth(x, y int, r rune, width int, marks string, st s
 // that appended rows keeps every earlier row for the diff. Rows are added blank at the
 // bottom. A smaller height is ignored, because shrinking a frame is a full repaint.
 func (b *Buffer) Grow(height int) {
+	b.flushPending()
 	if height <= b.height {
 		return
 	}
@@ -1333,6 +1597,16 @@ func (b *Buffer) Grow(height int) {
 		extents[i] = -1
 	}
 	b.extents = extents
+	if cap(b.plainRows) < height {
+		rows := make([]bool, height)
+		copy(rows, b.plainRows)
+		b.plainRows = rows
+	}
+	oldPlain := len(b.plainRows)
+	b.plainRows = b.plainRows[:height]
+	for i := oldPlain; i < height; i++ {
+		b.plainRows[i] = true
+	}
 	b.changedBase = nil
 	if b.denseMarks != nil {
 		dense := b.denseMarks
@@ -1370,6 +1644,7 @@ func (b *Buffer) Grow(height int) {
 // Truncate shrinks the buffer height while keeping the rows it already holds. A
 // height that is not smaller is ignored.
 func (b *Buffer) Truncate(height int) {
+	b.flushPending()
 	height = max(height, 0)
 	if height >= b.height {
 		return
@@ -1387,6 +1662,16 @@ func (b *Buffer) Truncate(height int) {
 		copy(extents, b.extents)
 		b.extents = extents
 	}
+	if len(b.plainRows) > height {
+		b.plainRows = b.plainRows[:height]
+	} else if len(b.plainRows) < height {
+		rows := make([]bool, height)
+		copy(rows, b.plainRows)
+		for i := len(b.plainRows); i < height; i++ {
+			rows[i] = true
+		}
+		b.plainRows = rows
+	}
 	b.trimMarks(len(b.cells))
 }
 
@@ -1399,6 +1684,7 @@ func (b *Buffer) SetPool(pool *sheep.Pool) {
 // cacheExtents resolves every row extent once, for writers that print whole
 // rows and would otherwise rescan each one.
 func (b *Buffer) cacheExtents() []int {
+	b.flushPending()
 	if cap(b.extentCache) < b.height {
 		b.extentCache = make([]int, b.height)
 	}
@@ -1431,6 +1717,7 @@ func (b *Buffer) contentAt(index int) bool {
 
 // RowExtent reports how many cells of row y carry anything other than a blank.
 func (b *Buffer) RowExtent(y int) int {
+	b.flushPending()
 	if y < 0 || y >= b.height {
 		return 0
 	}
@@ -1457,6 +1744,7 @@ func (b *Buffer) RowExtent(y int) int {
 // Lines renders the buffer as one string per row. Continuation cells are
 // skipped, because the wide rune to their left already covers them.
 func (b *Buffer) Lines() []string {
+	b.flushPending()
 	lines := make([]string, b.height)
 	for y := 0; y < b.height; y++ {
 		var line strings.Builder
@@ -1503,6 +1791,7 @@ func (b *Buffer) cellWidth(index int) int {
 // resetCell blanks x, y and the other half of a wide rune it belongs to, so an
 // overwritten wide rune never leaves a stray cell behind.
 func (b *Buffer) resetCell(x, y int) {
+	b.changedExact = false
 	if !b.contains(x, y) {
 		return
 	}

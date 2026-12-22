@@ -20,6 +20,9 @@ func fillBlocksAVX2(dst unsafe.Pointer, blocks int, v0, v1, v2 uint64)
 //go:noescape
 func maskBlocksAVX2(cells unsafe.Pointer, blocks int, v0, v1, v2 uint64) (mask uint64)
 
+//go:noescape
+func diffBlocksAVX2(cells unsafe.Pointer, blocks int, v0, v1, v2 uint64) int
+
 func init() {
 	if !cpu.X86.HasAVX2 {
 		return
@@ -28,4 +31,5 @@ func init() {
 	extentBlocks = extentBlocksAVX2
 	fillBlocks = fillBlocksAVX2
 	maskBlocks = maskBlocksAVX2
+	diffBlocks = diffBlocksAVX2
 }

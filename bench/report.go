@@ -89,16 +89,6 @@ func printReport(w io.Writer, r *report) {
 	}
 	fmt.Fprintln(w, head)
 
-	split := r.runtimeAt
-	if split < 0 {
-		split = len(r.metrics)
-	}
-	if measured := r.metrics[:split]; len(measured) > 0 {
-		printSection(w, th, "Metrics", metricsTable(measured))
-	}
-	if runtimeMetrics := r.metrics[split:]; len(runtimeMetrics) > 0 {
-		printSection(w, th, "Runtime", metricsTable(runtimeMetrics))
-	}
 	if total > 0 {
 		printSection(w, th, "Checks", checksTable(r.checks))
 	}
@@ -108,6 +98,98 @@ func printReport(w io.Writer, r *report) {
 		for _, note := range r.notes {
 			fmt.Fprintln(w, th.dim("•"), note)
 		}
+	}
+	if len(r.metrics) > 0 {
+		printSection(w, th, "Metrics", metricsTable(r.metrics))
+	}
+}
+
+// printReports prints one pooled report for a multi-scenario run so the whole
+// output holds three tables: Checks, Metrics, and the summary printed by
+// printSummary. A single scenario keeps its compact per-scenario layout.
+func printReports(w io.Writer, reports []*report) {
+	if len(reports) == 1 {
+		printReport(w, reports[0])
+		return
+	}
+	th := newTheme()
+	var checks []pooledCheck
+	var metrics []pooledMetric
+	var notes []string
+	for _, r := range reports {
+		for _, c := range r.checks {
+			checks = append(checks, pooledCheck{scenario: r.name, checkResult: c})
+		}
+		for _, m := range r.metrics {
+			metrics = append(metrics, pooledMetric{scenario: r.name, metricEntry: m})
+		}
+		for _, note := range r.notes {
+			notes = append(notes, r.name+": "+note)
+		}
+	}
+	if len(checks) > 0 {
+		printSection(w, th, "Checks", pooledChecksTable(checks))
+	}
+	if len(notes) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, th.bold("Notes"))
+		for _, note := range notes {
+			fmt.Fprintln(w, th.dim("•"), note)
+		}
+	}
+	if len(metrics) > 0 {
+		printSection(w, th, "Metrics", pooledMetricsTable(metrics))
+	}
+}
+
+type pooledCheck struct {
+	scenario string
+	checkResult
+}
+
+type pooledMetric struct {
+	scenario string
+	metricEntry
+}
+
+func pooledChecksTable(checks []pooledCheck) element.Table[pooledCheck] {
+	return element.Table[pooledCheck]{
+		Columns: []element.Column[pooledCheck]{
+			{Title: "Scenario", Cell: func(c pooledCheck, _ int) element.Element {
+				return element.Text{Child: c.scenario}
+			}},
+			{Title: "Result", Cell: func(c pooledCheck, _ int) element.Element {
+				return statusElement(c.ok)
+			}},
+			{Title: "Check", Cell: func(c pooledCheck, _ int) element.Element {
+				return element.Text{Child: c.name}
+			}},
+			{Title: "Detail", Cell: func(c pooledCheck, _ int) element.Element {
+				return element.Text{Child: c.detail}
+			}},
+		},
+		Rows:     checks,
+		Selected: -1,
+		Style:    tableStyle(),
+	}
+}
+
+func pooledMetricsTable(metrics []pooledMetric) element.Table[pooledMetric] {
+	return element.Table[pooledMetric]{
+		Columns: []element.Column[pooledMetric]{
+			{Title: "Scenario", Cell: func(m pooledMetric, _ int) element.Element {
+				return element.Text{Child: m.scenario}
+			}},
+			{Title: "Metric", Cell: func(m pooledMetric, _ int) element.Element {
+				return element.Text{Child: m.name, Style: element.TextStyle{Dim: true}}
+			}},
+			{Title: "Value", Cell: func(m pooledMetric, _ int) element.Element {
+				return element.Text{Child: m.value}
+			}},
+		},
+		Rows:     metrics,
+		Selected: -1,
+		Style:    tableStyle(),
 	}
 }
 
@@ -123,7 +205,7 @@ func printSummary(w io.Writer, reports []*report) {
 	for _, r := range reports {
 		passed, total := passCount(r.checks)
 		ok := passed == total
-		row := summaryRow{name: r.name, ok: ok, checks: fmt.Sprintf("%d/%d", passed, total)}
+		row := summaryRow{name: r.name, size: r.size, ok: ok, checks: fmt.Sprintf("%d/%d", passed, total)}
 		if failedScenarios > 0 {
 			var failures []string
 			for _, c := range r.checks {
@@ -141,6 +223,9 @@ func printSummary(w io.Writer, reports []*report) {
 		}},
 		{Title: "Result", Cell: func(row summaryRow, _ int) element.Element {
 			return statusElement(row.ok)
+		}},
+		{Title: "Size", Cell: func(row summaryRow, _ int) element.Element {
+			return element.Text{Child: row.size}
 		}},
 		{Title: "Checks", Cell: func(row summaryRow, _ int) element.Element {
 			return element.Text{Child: row.checks}
@@ -274,6 +359,7 @@ func checksTable(checks []checkResult) element.Table[checkResult] {
 
 type summaryRow struct {
 	name     string
+	size     string
 	ok       bool
 	checks   string
 	failures string

@@ -45,6 +45,7 @@ func anchorInline(top, rows, viewport int) (string, int) {
 // instead of scrolling the prompt the program was started from away. A block that
 // does not fit on the screen moves up by the rows the reservation scrolled.
 func (e *Engine) reanchorInline(rows, viewport int) error {
+	e.resetOutputStyle()
 	sequence, start := anchorInline(e.blockTop, rows, viewport)
 	if _, err := e.term.Writer().WriteString(sequence); err != nil {
 		return err
@@ -60,6 +61,7 @@ func (e *Engine) reanchorInline(rows, viewport int) error {
 // no longer fits below its top row the terminal scrolls just enough to make room.
 func (e *Engine) extendInline(rows, viewport int) error {
 	out := e.term.Writer()
+	e.resetOutputStyle()
 	overflow := max(e.blockTop+rows-viewport, 0)
 	if overflow > 0 {
 		if _, err := fmt.Fprintf(out, "\x1b[%d;1H", max(viewport, 1)); err != nil {
@@ -90,6 +92,7 @@ func (e *Engine) extendInline(rows, viewport int) error {
 // stay painted and update through the next diff.
 func (e *Engine) shrinkInline(rows, viewport int) error {
 	out := e.term.Writer()
+	e.resetOutputStyle()
 	if firstRemoved := e.blockTop + rows; firstRemoved < viewport {
 		if _, err := fmt.Fprintf(out, "\x1b[%d;1H\x1b[J", firstRemoved+1); err != nil {
 			return err
@@ -132,6 +135,7 @@ func (e *Engine) printStartInline(frame *renderer.Buffer, viewport element.Size,
 // cursor ends on the first row of the block, which is the first row of the screen.
 func (e *Engine) reflowInline(frame *renderer.Buffer) error {
 	out := e.term.Writer()
+	e.resetOutputStyle()
 	if _, err := out.WriteString(eraseScreen + cursorHome + eraseScrollback); err != nil {
 		return err
 	}
@@ -177,6 +181,7 @@ func (e *Engine) inlineTop() int {
 func (e *Engine) closeInlineBlock() {
 	out := e.term.Writer()
 	if e.config.ClearOnExit {
+		e.resetOutputStyle()
 		out.WriteString(eraseBelow)
 		return
 	}

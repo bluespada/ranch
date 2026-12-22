@@ -2,7 +2,6 @@ package renderer
 
 import (
 	"io"
-	"strconv"
 	"unicode/utf8"
 
 	"github.com/bluespada/ranch/internal/sheep"
@@ -37,8 +36,11 @@ type Writer struct {
 	// wrapped reports that the last write filled the row, so the terminal holds
 	// its cursor on the last column with a pending wrap.
 	wrapped     bool
+	persist     bool
+	persistCur  bool
 	frame       []byte
 	sgr         map[sgrKey]string
+	sgrCache    [512]sgrCacheEntry
 	pool        *sheep.Pool
 	rowBase     int
 	rowPrev     *Buffer
@@ -52,6 +54,62 @@ type Writer struct {
 type sgrKey struct {
 	from style.Style
 	to   style.Style
+}
+
+// sgrRawKey identifies a style transition by its SGR fields, which is what the
+// emitted sequence depends on.
+type sgrRawKey struct {
+	fromFg, fromBg style.Color
+	toFg, toBg     style.Color
+	fromAttrs      style.Attrs
+	toAttrs        style.Attrs
+}
+
+type sgrCacheEntry struct {
+	key   sgrRawKey
+	seq   string
+	valid bool
+}
+
+// SetPersistStyle keeps the active SGR state across frames, so a frame that
+// starts with the style the previous frame left does not restate it. The
+// caller resets the terminal style when the run ends.
+func (w *Writer) SetPersistStyle(on bool) { w.persist = on }
+
+// SetPersistCursor keeps the writer's cursor model across frames, so a frame
+// can start with a relative move from where the previous frame left the cursor.
+// Only callers that own every cursor-moving write to the output may enable it.
+func (w *Writer) SetPersistCursor(on bool) { w.persistCur = on }
+
+// SetCursor records the terminal cursor after a control write outside the
+// writer, so a persistent cursor model stays accurate.
+func (w *Writer) SetCursor(row, col int) {
+	w.row = row
+	w.col = col
+	w.wrapped = false
+}
+
+// InvalidateCursor drops the recorded cursor position, forcing the next write
+// to address the terminal absolutely.
+func (w *Writer) InvalidateCursor() {
+	w.row = -1
+	w.col = -1
+	w.wrapped = false
+}
+
+// ResetStyle closes any active link and resets the terminal style when a
+// persistent writer leaves one set.
+func (w *Writer) ResetStyle() {
+	if w.style.IsDefault() && w.link == "" && w.rawLink == 0 {
+		return
+	}
+	w.frame = w.closeLink(w.frame)
+	if !w.style.IsDefault() {
+		w.frame = append(w.frame, resetStyle...)
+		w.style = style.Style{}
+		w.rawFg, w.rawBg, w.rawAttrs = 0, 0, 0
+	}
+	_ = w.flush()
 }
 
 // IsInline reports whether the writer addresses rows relative to the first row
@@ -77,8 +135,12 @@ func (w *Writer) Write(previous, next *Buffer) error {
 // WriteDelta paints only the damaged cells described by delta. A full delta
 // repaints next the way a size change does, using cached row extents.
 func (w *Writer) WriteDelta(previous, next *Buffer, delta FrameDelta) error {
+	next.flushPending()
 	if delta.Previous != nil {
 		previous = delta.Previous
+	}
+	if previous != nil {
+		previous.flushPending()
 	}
 	w.startFrame()
 	if previous == nil || delta.Full || previous.Size() != next.Size() {
@@ -108,27 +170,58 @@ func (w *Writer) WriteDelta(previous, next *Buffer, delta FrameDelta) error {
 		return w.endFrame()
 	}
 	written := 0
-	for y := 0; y < next.height; y++ {
-		if !rowInRegion(delta.Region, y) {
-			continue
+	if delta.Region.rowsSorted {
+		rects := delta.Region.rects
+		cursor := 0
+		for y := 0; y < next.height; y++ {
+			for cursor < len(rects) && rects[cursor].Y+rects[cursor].Height <= y {
+				cursor++
+			}
+			if cursor >= len(rects) || y < rects[cursor].Y {
+				continue
+			}
+			first := rects[cursor].X
+			last := first + rects[cursor].Width - 1
+			if last >= next.width {
+				last = next.width - 1
+			}
+			start := y * next.width
+			nextRow := next.cells[start : start+next.width]
+			if first < next.width && nextRow[first].Wide && first > 0 {
+				first--
+			}
+			if last < next.width && nextRow[last].Wide && last < next.width-1 {
+				last++
+			}
+			span := Span{Y: y, X: first, Cells: nextRow[first : last+1]}
+			if err := w.writeDeltaSpan(previous, next, span, delta.PrevExtents); err != nil {
+				return err
+			}
+			written++
 		}
-		first, last := rowBoundsInRegion(delta.Region, y)
-		if first < 0 {
-			continue
+	} else {
+		for y := 0; y < next.height; y++ {
+			if !rowInRegion(delta.Region, y) {
+				continue
+			}
+			first, last := rowBoundsInRegion(delta.Region, y)
+			if first < 0 {
+				continue
+			}
+			start := y * next.width
+			nextRow := next.cells[start : start+next.width]
+			if first < next.width && nextRow[first].Wide && first > 0 {
+				first--
+			}
+			if last < next.width && nextRow[last].Wide && last < next.width-1 {
+				last++
+			}
+			span := Span{Y: y, X: first, Cells: nextRow[first : last+1]}
+			if err := w.writeDeltaSpan(previous, next, span, delta.PrevExtents); err != nil {
+				return err
+			}
+			written++
 		}
-		start := y * next.width
-		nextRow := next.cells[start : start+next.width]
-		if first < next.width && nextRow[first].Wide && first > 0 {
-			first--
-		}
-		if last < next.width && nextRow[last].Wide && last < next.width-1 {
-			last++
-		}
-		span := Span{Y: y, X: first, Cells: nextRow[first : last+1]}
-		if err := w.writeDeltaSpan(previous, next, span, delta.PrevExtents); err != nil {
-			return err
-		}
-		written++
 	}
 	if written > 0 && w.inline {
 		if err := w.returnToFirstRow(); err != nil {
@@ -198,29 +291,7 @@ func (w *Writer) writeDeltaSpan(previous, next *Buffer, span Span, prevExtents [
 		return err
 	}
 	frame := w.frame
-	col := span.X
-	hasMarks := next.markCount != 0
-	for i, cell := range cells {
-		if cell.Wide {
-			continue
-		}
-		marks := ""
-		if hasMarks {
-			marks = next.MarksAt(span.X+i, span.Y)
-		}
-		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
-			cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
-			frame = append(frame, byte(cell.Rune))
-			col++
-			continue
-		}
-		frame = w.appendRawCell(frame, cell, marks)
-		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
-			col++
-		} else {
-			col += element.ClusterWidth(cell.Rune, marks)
-		}
-	}
+	frame, col := w.encodeCells(frame, cells, next, span)
 	w.finishSpan(col, next.width)
 	if erase {
 		frame = w.closeLink(frame)
@@ -229,6 +300,125 @@ func (w *Writer) writeDeltaSpan(previous, next *Buffer, span Span, prevExtents [
 	}
 	w.frame = frame
 	return nil
+}
+
+// appendByteRun appends count copies of b to frame.
+func appendByteRun(frame []byte, b byte, count int) []byte {
+	if count <= 0 {
+		return frame
+	}
+	start := len(frame)
+	if cap(frame)-start < count {
+		frame = append(frame, make([]byte, count)...)
+	} else {
+		frame = frame[:start+count]
+	}
+	for i := start; i < start+count; i++ {
+		frame[i] = b
+	}
+	return frame
+}
+
+// encodeCells appends the cells of one span to frame and returns the column
+// after the last cell. Runs of identical single-width ASCII cells are emitted
+// with REP so a uniform row costs one character and one repeat sequence.
+func (w *Writer) encodeCells(frame []byte, cells []rawCell, next *Buffer, span Span) ([]byte, int) {
+	col := span.X
+	hasMarks := next.markCount != 0
+	if hasMarks {
+		for i, cell := range cells {
+			if cell.Wide {
+				continue
+			}
+			marks := next.MarksAt(span.X+i, span.Y)
+			if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
+				cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
+				frame = append(frame, byte(cell.Rune))
+				col++
+				continue
+			}
+			frame = w.appendRawCell(frame, cell, marks)
+			if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
+				col++
+			} else {
+				col += element.ClusterWidth(cell.Rune, marks)
+			}
+		}
+		return frame, col
+	}
+	for i := 0; i < len(cells); {
+		cell := cells[i]
+		if cell.Wide {
+			i++
+			continue
+		}
+		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
+			j := i + 1
+			for j < len(cells) && cells[j] == cell {
+				j++
+			}
+			count := j - i
+			if cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
+				frame = appendASCIIRun(frame, byte(cell.Rune), count)
+			} else {
+				frame = w.appendRawCell(frame, cell, "")
+				if count > 1 {
+					if repSaves(count - 1) {
+						frame = appendREP(frame, count-1)
+					} else {
+						frame = appendByteRun(frame, byte(cell.Rune), count-1)
+					}
+				}
+			}
+			col += count
+			i = j
+			continue
+		}
+		frame = w.appendRawCell(frame, cell, "")
+		if cell.Rune >= 0x20 && cell.Rune < 0x7F {
+			col++
+		} else {
+			col += element.ClusterWidth(cell.Rune, "")
+		}
+		i++
+	}
+	return frame, col
+}
+
+// appendASCIIRun appends count copies of b, using REP when it is shorter.
+func appendASCIIRun(frame []byte, b byte, count int) []byte {
+	if count <= 0 {
+		return frame
+	}
+	frame = append(frame, b)
+	if count > 1 {
+		if repSaves(count - 1) {
+			frame = appendREP(frame, count-1)
+		} else {
+			frame = appendByteRun(frame, b, count-1)
+		}
+	}
+	return frame
+}
+
+// repSaves reports whether a REP sequence is shorter than n literal bytes.
+func repSaves(n int) bool {
+	if n <= 0 {
+		return false
+	}
+	digits := 1
+	for v := n; v >= 10; v /= 10 {
+		digits++
+	}
+	return n > 4+digits
+}
+
+// appendREP appends a repeat-character sequence for n copies of the preceding
+// graphic character.
+func appendREP(frame []byte, n int) []byte {
+	frame = append(frame, 0x1b, '[')
+	frame = appendSmallInt(frame, n)
+	return append(frame, 'b')
 }
 
 // finishSpan records the cursor column after a span wrote col cells into a row
@@ -267,7 +457,12 @@ func trimDeltaSpan(previous, next *Buffer, span Span, prevExtents []int) ([]rawC
 			kept--
 		}
 	}
-	extent := next.RowExtent(span.Y)
+	extent := 0
+	if next.markCount == 0 && len(span.Cells) > 0 && span.X+len(span.Cells) >= next.width && cellHasContent(span.Cells[len(span.Cells)-1]) {
+		extent = next.width
+	} else {
+		extent = next.RowExtent(span.Y)
+	}
 	if span.X >= extent {
 		return span.Cells[:0], previousExtent > span.X
 	}
@@ -316,6 +511,10 @@ func (w *Writer) scanRowBounds(previous, next *Buffer, base int) {
 // offset is how many rows of the buffer the terminal has already scrolled away, so a
 // frame that holds the whole content writes only the part that is on screen.
 func (w *Writer) WriteWindow(previous, next *Buffer, offset int) error {
+	next.flushPending()
+	if previous != nil {
+		previous.flushPending()
+	}
 	w.startFrame()
 	written := 0
 	if previous.Size() != next.Size() {
@@ -415,6 +614,7 @@ func rowDiffBounds(previous, next *Buffer, y int) (int, int) {
 // leaves the rows above it in the terminal's scrollback. The caller clears the screen
 // first. park is the screen row the cursor is left on, the first row of the block.
 func (w *Writer) WriteAll(next *Buffer, park int) error {
+	next.flushPending()
 	w.startFrame()
 	w.row = 0
 	w.col = 0
@@ -463,6 +663,7 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 // of it. It repaints a window that moved inside the frame, where the cells of the screen
 // change although the buffer did not.
 func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
+	next.flushPending()
 	return w.WriteRowsAt(next, from, rows, 0)
 }
 
@@ -470,6 +671,7 @@ func (w *Writer) WriteRows(next *Buffer, from, rows int) error {
 // rows starting at top. Inline blocks use top to keep their first row where the
 // terminal placed them instead of overwriting the rows above the block.
 func (w *Writer) WriteRowsAt(next *Buffer, from, rows, top int) error {
+	next.flushPending()
 	w.startFrame()
 	hasMarks := next.markCount != 0
 	frame := w.frame
@@ -524,29 +726,7 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 		return err
 	}
 	frame := w.frame
-	col := span.X
-	hasMarks := next.markCount != 0
-	for i, cell := range cells {
-		if cell.Wide {
-			continue
-		}
-		marks := ""
-		if hasMarks {
-			marks = next.MarksAt(span.X+i, span.Y)
-		}
-		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
-			cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
-			frame = append(frame, byte(cell.Rune))
-			col++
-			continue
-		}
-		frame = w.appendRawCell(frame, cell, marks)
-		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F {
-			col++
-		} else {
-			col += element.ClusterWidth(cell.Rune, marks)
-		}
-	}
+	frame, col := w.encodeCells(frame, cells, next, span)
 	w.finishSpan(col, next.width)
 	if erase {
 		frame = w.closeLink(frame)
@@ -568,6 +748,25 @@ func (w *Writer) writeSpan(previous, next *Buffer, span Span, offset int) error 
 // CUP (H), CUU/CUD/CUF/CUB (A/B/C/D), carriage return, EL (K), and SGR. It does
 // not use VPA, CNL, CPL, CHA, or omitted default parameters.
 func (w *Writer) move(row, x int) error {
+	if !w.inline && w.row >= 0 && row == w.row+1 {
+		frame := w.frame
+		if x == 0 {
+			frame = append(frame, '\r', '\n')
+			w.col = 0
+		} else if w.wrapped {
+			frame = append(frame, '\r', '\n')
+			w.col = 0
+			frame = w.appendHorizontal(frame, x)
+		} else {
+			frame = append(frame, '\n')
+			frame = w.appendHorizontal(frame, x)
+		}
+		w.frame = frame
+		w.row = row
+		w.col = x
+		w.wrapped = false
+		return nil
+	}
 	var bestBuf [48]byte
 	best := bestBuf[:0]
 	if w.wrapped {
@@ -649,15 +848,40 @@ func appendHorizontalRelative(dst []byte, delta int) []byte {
 		return appendCSI(dst, delta, 'C')
 	}
 	if delta < 0 {
-		return appendCSI(dst, -delta, 'D')
+		n := -delta
+		if n <= 3 {
+			for i := 0; i < n; i++ {
+				dst = append(dst, '\b')
+			}
+			return dst
+		}
+		return appendCSI(dst, n, 'D')
 	}
 	return dst
 }
 
 func appendCSI(dst []byte, n int, code byte) []byte {
 	dst = append(dst, 0x1b, '[')
-	dst = strconv.AppendInt(dst, int64(n), 10)
+	dst = appendSmallInt(dst, n)
 	return append(dst, code)
+}
+
+// appendSmallInt appends a non-negative integer without the strconv buffer.
+func appendSmallInt(dst []byte, n int) []byte {
+	if n < 10 {
+		if n < 0 {
+			n = 0
+		}
+		return append(dst, byte('0'+n))
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return append(dst, buf[i:]...)
 }
 
 func appendPosition(dst []byte, row int) []byte {
@@ -666,9 +890,9 @@ func appendPosition(dst []byte, row int) []byte {
 
 func appendPositionColumn(dst []byte, row, x int) []byte {
 	dst = append(dst, 0x1b, '[')
-	dst = strconv.AppendInt(dst, int64(row+1), 10)
+	dst = appendSmallInt(dst, row+1)
 	dst = append(dst, ';')
-	dst = strconv.AppendInt(dst, int64(x+1), 10)
+	dst = appendSmallInt(dst, x+1)
 	return append(dst, 'H')
 }
 
@@ -757,18 +981,32 @@ func (w *Writer) sgrSequence(previous, st style.Style) string {
 	if st.IsDefault() {
 		return resetStyle
 	}
+	key := sgrRawKey{
+		fromFg: previous.Fg, fromBg: previous.Bg, toFg: st.Fg, toBg: st.Bg,
+		fromAttrs: previous.Attrs, toAttrs: st.Attrs,
+	}
+	h := uint64(key.fromFg)<<32 | uint64(key.fromBg)
+	h ^= (uint64(key.toFg)<<32 | uint64(key.toBg)) * 0x9e3779b97f4a7c15
+	h ^= uint64(key.fromAttrs)<<16 | uint64(key.toAttrs)
+	h ^= h >> 29
+	slot := uint32(h) & (uint32(len(w.sgrCache)) - 1)
+	if entry := &w.sgrCache[slot]; entry.valid && entry.key == key {
+		return entry.seq
+	}
 	if w.sgr == nil {
 		w.sgr = make(map[sgrKey]string)
 	}
-	key := sgrKey{from: previous, to: st}
-	if sequence, ok := w.sgr[key]; ok {
+	mapKey := sgrKey{from: previous, to: st}
+	if sequence, ok := w.sgr[mapKey]; ok {
+		w.sgrCache[slot] = sgrCacheEntry{key: key, seq: sequence, valid: true}
 		return sequence
 	}
 	sequence := st.SGRFrom(previous)
 	if sequence == "" {
 		sequence = resetStyle
 	}
-	w.sgr[key] = sequence
+	w.sgr[mapKey] = sequence
+	w.sgrCache[slot] = sgrCacheEntry{key: key, seq: sequence, valid: true}
 	return sequence
 }
 
@@ -792,12 +1030,17 @@ func (w *Writer) returnToFirstRow() error {
 // about to be encoded. The frame encoder is a function of its two buffers and
 // its mode: nothing the writer sent earlier can change the bytes of this frame.
 func (w *Writer) startFrame() {
-	w.row = -1
-	w.col = -1
-	w.wrapped = false
-	w.style = style.Style{}
+	if !w.persistCur {
+		w.row = -1
+		w.col = -1
+		w.wrapped = false
+	}
+	if !w.persist {
+		w.style = style.Style{}
+		w.rawFg, w.rawBg, w.rawAttrs = 0, 0, 0
+	}
 	w.link = ""
-	w.rawFg, w.rawBg, w.rawAttrs, w.rawLink = 0, 0, 0, 0
+	w.rawLink = 0
 	w.frame = w.frame[:0]
 }
 
@@ -805,7 +1048,9 @@ func (w *Writer) startFrame() {
 // encoded frame.
 func (w *Writer) endFrame() error {
 	w.frame = w.closeLink(w.frame)
-	w.frame = w.closeStyle(w.frame)
+	if !w.persist {
+		w.frame = w.closeStyle(w.frame)
+	}
 	return w.flush()
 }
 

@@ -113,12 +113,12 @@ func main() {
 			failed = true
 		}
 	}
-	for _, rep := range reports {
-		rep.print()
-		fmt.Println()
-	}
+	printReports(os.Stdout, reports)
 	if len(reports) > 1 {
+		fmt.Println()
 		printSummary(os.Stdout, reports)
+	} else {
+		fmt.Println()
 	}
 	if failed {
 		os.Exit(1)
@@ -137,16 +137,15 @@ type metricEntry struct {
 }
 
 type report struct {
-	name      string
-	size      string
-	metrics   []metricEntry
-	runtimeAt int
-	checks    []checkResult
-	notes     []string
+	name    string
+	size    string
+	metrics []metricEntry
+	checks  []checkResult
+	notes   []string
 }
 
 func newReport(name string, opts options) *report {
-	return &report{name: name, size: fmt.Sprintf("%dx%d", opts.cols, opts.rows), runtimeAt: -1}
+	return &report{name: name, size: fmt.Sprintf("%dx%d", opts.cols, opts.rows)}
 }
 
 func (r *report) metric(format string, args ...any) {
@@ -170,10 +169,6 @@ func (r *report) failed() bool {
 		}
 	}
 	return false
-}
-
-func (r *report) print() {
-	printReport(os.Stdout, r)
 }
 
 func launch(exe, scenario string, extraEnv []string, cols, rows int) (*ptyProcess, *liveScreen, error) {
@@ -216,9 +211,6 @@ func addRuntimeMetrics(rep *report, start, end childStats, elapsed time.Duration
 	if !ok {
 		rep.note("child runtime telemetry unavailable")
 		return
-	}
-	if rep.runtimeAt < 0 {
-		rep.runtimeAt = len(rep.metrics)
 	}
 	frames := end.Frames - start.Frames
 	allocs := end.Allocs - start.Allocs

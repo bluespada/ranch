@@ -19,6 +19,8 @@ type Span struct {
 // A size change cannot be diffed cell by cell, so every row of next is reported
 // and the terminal repaints the whole frame.
 func Diff(previous, next *Buffer) []Span {
+	previous.flushPending()
+	next.flushPending()
 	spans := next.diffSpans[:0]
 	if previous.Size() != next.Size() {
 		for y := 0; y < next.height; y++ {

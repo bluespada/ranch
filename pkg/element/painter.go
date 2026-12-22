@@ -67,6 +67,21 @@ type Painter struct {
 	// widthKeys and widthVals cache non-ASCII rune widths for repeated paints.
 	widthKeys [8]rune
 	widthVals [8]int8
+	// flusher is the frame's pending-run hook, when the frame supports one,
+	// and flushHook materializes the coalesced run before the frame is read.
+	flusher   flushFrame
+	flushHook func()
+	hookFrame Frame
+	// pendingRun coalesces adjacent identical width-one cells into one batch
+	// write. Any frame read or non-fast write flushes it first. pendingX is the
+	// next expected column of the run, pendingY its row, and a negative pendingX
+	// means there is no pending run. The keys hold the rune and foreground, and
+	// the background and attributes.
+	pendingX     int
+	pendingY     int
+	pendingCount int
+	pendingK0    uint64
+	pendingK1    uint64
 }
 
 const painterBlockSize = 8
@@ -95,8 +110,11 @@ func (a *painterArena) alloc() *Painter {
 	a.next++
 	children := painter.children[:cap(painter.children)]
 	clear(children)
+	hook := painter.flushHook
 	*painter = Painter{}
 	painter.children = children[:0]
+	painter.flushHook = hook
+	painter.pendingX = -1
 	return painter
 }
 
@@ -164,26 +182,31 @@ func ResetPainter(p *Painter, frame Frame, r Rect, env Env) *Painter {
 	arena.Reset()
 	children := p.children[:cap(p.children)]
 	clear(children)
+	hook := p.flushHook
 	bounds := Rect{Width: frame.Size().Width, Height: frame.Size().Height}
 	rect := r.Intersect(bounds)
 	cluster, _ := frame.(clusterFrame)
 	sized, _ := frame.(sizedFrame)
 	quick, _ := frame.(quickFrame)
 	batch, _ := frame.(batchFrame)
+	flusher, _ := frame.(flushFrame)
 	*p = Painter{
-		frame:    frame,
-		cluster:  cluster,
-		sized:    sized,
-		quick:    quick,
-		batch:    batch,
-		rect:     rect,
-		clip:     rect,
-		fullClip: true,
-		env:      env,
-		children: children[:0],
-		arena:    arena,
+		frame:     frame,
+		cluster:   cluster,
+		sized:     sized,
+		quick:     quick,
+		batch:     batch,
+		flusher:   flusher,
+		flushHook: hook,
+		rect:      rect,
+		clip:      rect,
+		fullClip:  true,
+		env:       env,
+		children:  children[:0],
+		arena:     arena,
 	}
 	p.updateFastSet()
+	p.pendingX = -1
 	return p
 }
 
@@ -197,6 +220,7 @@ func (p *Painter) updateFastSet() {
 // full-frame painting.
 func (a *PainterAdvanced) SetDamage(rect Rect) {
 	p := a.p
+	p.flushPending()
 	p.damage = rect
 	p.damageEnabled = rect.Width > 0 && rect.Height > 0
 	if !rect.Empty() && (rect.X < 0 || rect.Y < 0) {
@@ -208,6 +232,7 @@ func (a *PainterAdvanced) SetDamage(rect Rect) {
 // DamageMiss reports whether a cell write fell outside the damage region. A
 // true result means the frame cannot be repaired by that region alone.
 func (a *PainterAdvanced) DamageMiss() bool {
+	a.p.flushPending()
 	return a.p.damageMiss
 }
 
@@ -235,11 +260,13 @@ func (p *Painter) Env() Env {
 
 // Nodes reports the children painted so far, in painting order.
 func (a *PainterAdvanced) Nodes() []Node {
+	a.p.flushPending()
 	return a.p.children
 }
 
 // Frame reports the cell grid this painter writes into.
 func (a *PainterAdvanced) Frame() Frame {
+	a.p.flushPending()
 	return a.p.frame
 }
 
@@ -288,6 +315,7 @@ func (p *Painter) inputPath() []int {
 // coordinates. A painter that wrote nothing reports the zero rect, and a click is
 // only reported inside ink, so an element answers where it drew.
 func (p *Painter) Ink() Rect {
+	p.flushPending()
 	return p.ink
 }
 
@@ -299,6 +327,7 @@ func (p *Painter) Ink() Rect {
 // A container uses it to tint the cells of an element it did not write, such as
 // the selected row of a Table.
 func (a *PainterAdvanced) SetOverlay(st style.Style) {
+	a.p.flushPending()
 	a.p.overlay = st
 	a.p.hasOverlay = st != (style.Style{})
 	a.p.updateFastSet()
@@ -413,6 +442,7 @@ func (d detachedPaint) paintEmpty() bool {
 }
 
 func (p *Painter) replayDetached(d detachedPaint) {
+	p.flushPending()
 	if d.paintEmpty() {
 		return
 	}
@@ -451,6 +481,7 @@ func (p *Painter) parallelPaintPool(placements []boxPlacement) WorkerPool {
 // Rect{Width: w, Height: h}. The child is clipped to the parent rect; a child
 // whose visible clip is empty is skipped and records no node.
 func (p *Painter) Child(child Element, rect Rect) {
+	p.flushPending()
 	absolute := Rect{
 		X:      p.rect.X + rect.X,
 		Y:      p.rect.Y + rect.Y,
@@ -473,6 +504,7 @@ func (p *Painter) Child(child Element, rect Rect) {
 	}
 	sub := p.newChild(absolute, clip, env)
 	child.Paint(sub)
+	sub.flushPending()
 	p.children = append(p.children, Node{
 		Element:  child,
 		Rect:     absolute,
@@ -500,6 +532,7 @@ func (p *Painter) newChild(absolute, clip Rect, env Env) *Painter {
 	sub.fullClip = clip == absolute
 	sub.env = env
 	sub.batch = p.batch
+	sub.flusher = p.flusher
 	sub.damage = p.damage
 	sub.damageEnabled = p.damageEnabled
 	sub.overlay = p.overlay
@@ -527,6 +560,7 @@ func (p *Painter) reserveChildren(count int) {
 // the painter clips cells rather than shrinking the rect the child measures. A
 // child whose visible clip is empty is skipped and records no node.
 func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
+	p.flushPending()
 	absolute := Rect{
 		X:      p.rect.X + rect.X,
 		Y:      p.rect.Y + rect.Y,
@@ -554,6 +588,7 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 	}
 	sub := p.newChild(absolute, clipAbsolute, env)
 	child.Paint(sub)
+	sub.flushPending()
 	p.children = append(p.children, Node{
 		Element:  child,
 		Rect:     clipAbsolute,
@@ -567,42 +602,125 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 // outside the rect. The cell widens the painter's ink, by both columns when the rune
 // is wide, and a wide rune at the right edge only claims the column that fits.
 func (p *Painter) Set(x, y int, r rune, st style.Style) {
+	if uint(x) < uint(p.rect.Width) && p.pendingX == x && p.pendingY == y &&
+		len(st.Link) == 0 &&
+		p.pendingK0 == uint64(uint32(r))<<32|uint64(uint32(st.Fg)) &&
+		p.pendingK1 == uint64(uint32(st.Bg))<<32|uint64(uint16(st.Attrs)) {
+		p.pendingX++
+		p.pendingCount++
+		return
+	}
+	p.setGeneral(x, y, r, st)
+}
+
+// setGeneral handles the first cell of a run and every non-fast case.
+func (p *Painter) setGeneral(x, y int, r rune, st style.Style) {
 	if p.fastSet && st.Link == "" {
 		if uint(x) >= uint(p.rect.Width) || uint(y) >= uint(p.rect.Height) {
 			return
 		}
-		absX, absY := p.rect.X+x, p.rect.Y+y
-		width := 1
-		if r < 0x20 || r >= 0x7F {
-			width = p.cellWidth(r)
-		}
-		if width != 1 {
-			p.setCluster(x, y, r, "", width, st)
+		if (r >= 0x20 && r < 0x7F) || (r >= 0x2500 && r <= 0x257F) {
+			p.startRun(x, y, uint64(uint32(r))<<32|uint64(uint32(st.Fg)),
+				uint64(uint32(st.Bg))<<32|uint64(uint16(st.Attrs)))
 			return
 		}
-		p.quick.SetCellQuick(absX, absY, r, 1, uint32(st.Fg), uint32(st.Bg), uint16(st.Attrs))
-		ink := &p.ink
-		if ink.Width == 0 || ink.Height == 0 {
-			ink.X, ink.Y, ink.Width, ink.Height = absX, absY, 1, 1
-		} else if absX < ink.X || absX >= ink.X+ink.Width || absY < ink.Y || absY >= ink.Y+ink.Height {
-			right := absX + 1
-			if absX < ink.X {
-				ink.Width += ink.X - absX
-				ink.X = absX
-			}
-			if right > ink.X+ink.Width {
-				ink.Width = right - ink.X
-			}
-			if absY < ink.Y {
-				ink.Height += ink.Y - absY
-				ink.Y = absY
-			}
-			if absY+1 > ink.Y+ink.Height {
-				ink.Height = absY + 1 - ink.Y
-			}
-		}
+		p.setFastRune(x, y, r, st)
 		return
 	}
+	p.flushPending()
+	p.setSlow(x, y, r, st)
+}
+
+// startRun flushes the previous pending run and begins a new one at x, y.
+func (p *Painter) startRun(x, y int, k0, k1 uint64) {
+	p.flushPending()
+	p.pendingX = x + 1
+	p.pendingY = y
+	p.pendingCount = 1
+	p.pendingK0 = k0
+	p.pendingK1 = k1
+	if p.flusher != nil && p.hookFrame != p.frame {
+		if p.flushHook == nil {
+			p.flushHook = func() { p.flushPending() }
+		}
+		p.hookFrame = p.frame
+		p.flusher.SetFlushHook(p.flushHook)
+	}
+}
+
+// flushPending writes the coalesced run Set buffered, if any.
+func (p *Painter) flushPending() {
+	if p.pendingX < 0 {
+		return
+	}
+	count := p.pendingCount
+	x, y := p.rect.X+p.pendingX-count, p.rect.Y+p.pendingY
+	p.pendingX = -1
+	k0, k1 := p.pendingK0, p.pendingK1
+	r := rune(k0 >> 32)
+	fg, bg, attrs := uint32(k0), uint32(k1>>32), uint16(k1)
+	if count < 4 {
+		for i := 0; i < count; i++ {
+			p.quick.SetCellFast(x+i, y, r, fg, bg, attrs)
+		}
+	} else if p.batch != nil {
+		p.batch.SetRun(x, y, count, r, style.Style{
+			Fg: style.Color(fg), Bg: style.Color(bg), Attrs: style.Attrs(attrs),
+		})
+	} else {
+		for i := 0; i < count; i++ {
+			p.quick.SetCellQuick(x+i, y, r, 1, fg, bg, attrs)
+		}
+	}
+	p.expandInk(x, y, count)
+}
+
+// setFastRune handles a non-ASCII rune through the full-clip fast path.
+func (p *Painter) setFastRune(x, y int, r rune, st style.Style) {
+	width := p.cellWidth(r)
+	if width != 1 {
+		p.flushPending()
+		p.setCluster(x, y, r, "", width, st)
+		return
+	}
+	k0 := uint64(uint32(r))<<32 | uint64(uint32(st.Fg))
+	k1 := uint64(uint32(st.Bg))<<32 | uint64(uint16(st.Attrs))
+	if p.pendingX == x && p.pendingY == y && p.pendingK0 == k0 && p.pendingK1 == k1 {
+		p.pendingX++
+		p.pendingCount++
+		return
+	}
+	p.startRun(x, y, k0, k1)
+}
+
+// expandInk widens the painter's ink for a run of width cells at x, y.
+func (p *Painter) expandInk(x, y, width int) {
+	ink := &p.ink
+	if ink.Width == 0 || ink.Height == 0 {
+		ink.X, ink.Y, ink.Width, ink.Height = x, y, width, 1
+		return
+	}
+	right := x + width
+	if x < ink.X || right > ink.X+ink.Width || y < ink.Y || y >= ink.Y+ink.Height {
+		if x < ink.X {
+			ink.Width += ink.X - x
+			ink.X = x
+		}
+		if right > ink.X+ink.Width {
+			ink.Width = right - ink.X
+		}
+		if y < ink.Y {
+			ink.Height += ink.Y - y
+			ink.Y = y
+		}
+		if y+1 > ink.Y+ink.Height {
+			ink.Height = y + 1 - ink.Y
+		}
+	}
+}
+
+// setSlow is the general Set path for clipped, damaged, overlaid, or linked cells.
+func (p *Painter) setSlow(x, y int, r rune, st style.Style) {
 	if uint(x) >= uint(p.rect.Width) || uint(y) >= uint(p.rect.Height) {
 		return
 	}
@@ -693,6 +811,7 @@ func (p *Painter) cellWidth(r rune) int {
 // base rune.
 func (a *PainterAdvanced) SetCluster(x, y int, r rune, marks string, st style.Style) {
 	p := a.p
+	p.flushPending()
 	if x < 0 || y < 0 || x >= p.rect.Width || y >= p.rect.Height {
 		return
 	}
@@ -716,6 +835,8 @@ type sizedFrame interface {
 // the interface for the common painted cell.
 type quickFrame interface {
 	SetCellQuick(x, y int, r rune, width int, fg, bg uint32, attrs uint16)
+	// SetCellFast writes one width-one cell without coalescing or buffering.
+	SetCellFast(x, y int, r rune, fg, bg uint32, attrs uint16)
 }
 
 // batchFrame is an optional Frame interface for writing horizontal runs in one
@@ -727,6 +848,13 @@ type batchFrame interface {
 	// SetText writes a run of printable ASCII cells starting at x, y with no
 	// zero-width marks.
 	SetText(x, y int, s string, st style.Style)
+}
+
+// flushFrame is an optional Frame interface for registering the painter's
+// pending-run flush. A frame that buffers writes across calls to Set flushes
+// that run before any read of its cells.
+type flushFrame interface {
+	SetFlushHook(func())
 }
 
 func (p *Painter) setWidth(x, y int, r rune, width int, st style.Style) {
@@ -811,6 +939,7 @@ func (p *Painter) addInkFast(x, y, count int) {
 // sequence or an emoji modifier draws as one cluster. A wide cluster that does
 // not fit before the right edge is dropped whole.
 func (p *Painter) Text(x, y int, s string, st style.Style) {
+	p.flushPending()
 	if y < 0 || y >= p.rect.Height || x >= p.rect.Width {
 		return
 	}
@@ -866,6 +995,7 @@ func (p *Painter) Text(x, y int, s string, st style.Style) {
 
 // Fill writes ch into every cell of r, in this painter's coordinates.
 func (p *Painter) Fill(r Rect, ch rune, st style.Style) {
+	p.flushPending()
 	r = r.Intersect(Rect{Width: p.rect.Width, Height: p.rect.Height})
 	if r.Empty() {
 		return

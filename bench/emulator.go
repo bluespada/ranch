@@ -43,6 +43,8 @@ type emulator struct {
 	params        []byte
 	pending       string
 	tailUTF8      []byte
+	lastCluster   string
+	lastWidth     int
 	clears        int
 	sync          bool
 	syncBuf       []byte
@@ -236,6 +238,8 @@ func (e *emulator) putCluster(cluster string, width int) {
 	if width > 2 {
 		width = 2
 	}
+	e.lastCluster = cluster
+	e.lastWidth = width
 	if e.wrap {
 		e.col = 0
 		e.wrap = false
@@ -452,6 +456,13 @@ func (e *emulator) handleCSI(final byte) {
 		case 2026:
 			// Synchronized output commits a complete frame on the end marker.
 			e.sync = final == 'h'
+		}
+	case 'b':
+		if private || e.lastCluster == "" {
+			return
+		}
+		for i := 0; i < arg(0, 1); i++ {
+			e.putCluster(e.lastCluster, e.lastWidth)
 		}
 	case 'm':
 		// SGR styles are not needed to model cells; the text and widths are.

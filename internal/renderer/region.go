@@ -11,6 +11,9 @@ type Region struct {
 	clips  bool
 	width  int
 	height int
+	// rowsSorted reports that rects are in ascending row order without
+	// overlapping rows, so a writer can walk them with a cursor.
+	rowsSorted bool
 }
 
 // Add includes rect in the region. When a frame size is set, rects are clipped

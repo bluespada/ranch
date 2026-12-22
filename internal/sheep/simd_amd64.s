@@ -183,6 +183,58 @@ extentNone:
 	VZEROUPPER
 	RET
 
+// func diffBlocksAVX2(cells unsafe.Pointer, blocks int, v0, v1, v2 uint64) int
+// Returns 1 as soon as any byte of any block differs from the repeated value,
+// 0 when every block matches.
+TEXT ·diffBlocksAVX2(SB), NOSPLIT, $96-48
+	MOVQ	cells+0(FP), SI
+	MOVQ	blocks+8(FP), CX
+	MOVQ	v0+16(FP), AX
+	MOVQ	AX, 0(SP)
+	MOVQ	AX, 24(SP)
+	MOVQ	AX, 48(SP)
+	MOVQ	AX, 72(SP)
+	MOVQ	v1+24(FP), AX
+	MOVQ	AX, 8(SP)
+	MOVQ	AX, 32(SP)
+	MOVQ	AX, 56(SP)
+	MOVQ	AX, 80(SP)
+	MOVQ	v2+32(FP), AX
+	MOVQ	AX, 16(SP)
+	MOVQ	AX, 40(SP)
+	MOVQ	AX, 64(SP)
+	MOVQ	AX, 88(SP)
+	VMOVDQU	0(SP), Y9
+	VMOVDQU	32(SP), Y10
+	VMOVDQU	64(SP), Y11
+	TESTQ	CX, CX
+	JZ	diffNone
+diffLoop:
+	VMOVDQU	(SI), Y0
+	VMOVDQU	32(SI), Y1
+	VMOVDQU	64(SI), Y2
+	VPCMPEQB Y0, Y9, Y3
+	VPCMPEQB Y1, Y10, Y4
+	VPCMPEQB Y2, Y11, Y5
+	VPAND	Y3, Y4, Y6
+	VPAND	Y6, Y5, Y6
+	VPMOVMSKB Y6, AX
+	CMPL	AX, $-1
+	JNE	diffFound
+	ADDQ	$96, SI
+	DECQ	CX
+	JNZ	diffLoop
+diffNone:
+	XORQ	AX, AX
+	MOVQ	AX, ret+40(FP)
+	VZEROUPPER
+	RET
+diffFound:
+	MOVQ	$1, AX
+	MOVQ	AX, ret+40(FP)
+	VZEROUPPER
+	RET
+
 // func fillBlocksAVX2(dst unsafe.Pointer, blocks int, v0, v1, v2 uint64)
 TEXT ·fillBlocksAVX2(SB), NOSPLIT, $96-40
 	MOVQ	dst+0(FP), SI

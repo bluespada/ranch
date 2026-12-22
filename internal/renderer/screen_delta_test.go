@@ -178,7 +178,7 @@ func TestWriterWriteWindowOtherPaths(t *testing.T) {
 		if err != nil {
 			t.Fatalf("WriteWindow() error = %v, want nil", err)
 		}
-		const want = "\x1b[1;1H\x1b[1Bb"
+		const want = "\x1b[1;1H\r\nb"
 		if out.String() != want {
 			t.Fatalf("output = %q, want %q", out.String(), want)
 		}

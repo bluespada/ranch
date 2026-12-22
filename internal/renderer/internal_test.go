@@ -193,8 +193,8 @@ func TestAppendMovement(t *testing.T) {
 	})
 
 	t.Run("should_move_left_forward_or_not_at_all", func(t *testing.T) {
-		if got := string(appendHorizontalRelative(nil, -2)); got != "\x1b[2D" {
-			t.Fatalf("appendHorizontalRelative(-2) = %q, want %q", got, "\x1b[2D")
+		if got := string(appendHorizontalRelative(nil, -2)); got != "\b\b" {
+			t.Fatalf("appendHorizontalRelative(-2) = %q, want %q", got, "\b\b")
 		}
 		if got := string(appendHorizontalRelative(nil, 0)); got != "" {
 			t.Fatalf("appendHorizontalRelative(0) = %q, want no bytes", got)

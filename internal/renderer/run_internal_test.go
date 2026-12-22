@@ -99,8 +99,9 @@ func TestRunFastPathMatchesLegacyWrites(t *testing.T) {
 		}
 		if withWide && width > 1 {
 			base.cells[y*width+width-1] = rawCell{Wide: true}
+			base.plainRows[y] = false
 		}
-		if base.markCount == 0 && base.plainRunRange(y*width+x, count) {
+		if base.markCount == 0 && base.plainRunRange(y, y*width+x, count) {
 			fastCases++
 		}
 
@@ -115,7 +116,9 @@ func TestRunFastPathMatchesLegacyWrites(t *testing.T) {
 			fast = NewBuffer(width, height)
 			legacy = NewBuffer(width, height)
 			copy(fast.cells, base.cells)
+			copy(fast.plainRows, base.plainRows)
 			copy(legacy.cells, base.cells)
+			copy(legacy.plainRows, base.plainRows)
 		}
 
 		if useRun {
@@ -141,8 +144,8 @@ func TestRunFastPathMatchesLegacyWrites(t *testing.T) {
 			compareWords(t, "painted", fast.painted, legacy.painted)
 			compareWords(t, "changed", fast.changed, legacy.changed)
 			for i := range fast.extents {
-				if fast.extents[i] != legacy.extents[i] {
-					t.Fatalf("iter %d extent[%d] = %d, want %d", iter, i, fast.extents[i], legacy.extents[i])
+				if fast.RowExtent(i) != legacy.RowExtent(i) {
+					t.Fatalf("iter %d RowExtent(%d) = %d, want %d", iter, i, fast.RowExtent(i), legacy.RowExtent(i))
 				}
 			}
 		}

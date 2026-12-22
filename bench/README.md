@@ -8,7 +8,7 @@ The implementation is contained in this directory and depends only on the Go sta
 
 - A child process runs the application on a PTY through `ranch.Runtime.Render`. Rendering, state application, scope evaluation, diffing, escape-sequence encoding, and PTY writes execute in that child.
 - The reference terminal model in `emulator.go` decodes terminal output into cells. Checks therefore evaluate the screen a terminal would display, and an application cannot pass by skipping paint or emitting fewer cells than the screen requires.
-- The parent prints observations as a `Metrics` table and runtime telemetry as a `Runtime` table, followed by a `Checks` table that lists every invariant. Failing checks appear alongside passing checks. Scenario reports are pooled and printed once the run finishes, and multi-scenario runs end with a summary table. Tables fit the output terminal when stdout is one and stay within 110 columns otherwise, wrap long details, and use color only when stdout is a terminal and `NO_COLOR` is unset. On a terminal, a spinner on stderr shows the running scenario while the scenarios execute on a `ranch.Go` worker.
+- The parent prints one `Checks` table that lists every invariant across all scenarios, then one `Metrics` table that holds every observation and runtime telemetry at the very bottom, and multi-scenario runs end with a `Summary` table. Failing checks appear alongside passing checks. A full run is therefore three tables; a single-scenario run prints two. Scenario reports are pooled and printed once the run finishes, and multi-scenario runs end with a summary table. Tables fit the output terminal when stdout is one and stay within 110 columns otherwise, wrap long details, and use color only when stdout is a terminal and `NO_COLOR` is unset. On a terminal, a spinner on stderr shows the running scenario while the scenarios execute on a `ranch.Go` worker.
 - Every scenario reports runtime cost over its measured window, including `ops` (completed render frames), `ops_sec`, `allocs`, `alloc_bytes`, `allocs_per_op`, `alloc_bytes_per_op`, `frees`, `gc_cycles`, `gc_pause_ms`, `gc_cpu_fraction`, `heap_alloc_mib`, `heap_sys_mib`, and `runtime_sys_mib`.
 - A single execution constitutes one observation. Statistical comparisons require repeated runs on the same machine and Go version. Component microbenchmarks remain in `*_test.go` files and are compared with `benchstat`.
 
@@ -101,9 +101,9 @@ The reference screen model and the telemetry harness do not enforce either rule.
 - PTY setup and resizing use `/dev/ptmx` and `TIOCSWINSZ`, and process metrics are read from `/proc`. The harness is Linux-only at present. Other platforms build a stub that reports a platform error. Porting requires implementing `pty_linux.go` and `proc_linux.go` and updating the build tags.
 - Reports represent single runs and do not constitute statistical comparisons. Re-run the scenarios on the same machine and Go version before and after a change, and compare `go test -bench` output with `benchstat`.
 
-## Reference run (2026-12-21)
+## Reference run (2026-12-22)
 
-The full suite was executed via `go run ./bench` at the default `120x40` size. All 13 scenarios passed and the command exited with status 0.
+The full suite was executed three times via `go run ./bench` at the default `120x40` size. All 13 scenarios passed in all three runs and every command exited with status 0. The table values below come from the first run; the other two runs completed with the same 13/13 result and similar spread.
 
 | Component | Value |
 |---|---|
@@ -117,38 +117,38 @@ The full suite was executed via `go run ./bench` at the default `120x40` size. A
 
 | Scenario | Result | Selected metrics |
 |---|---|---|
-| flood | PASS | 4,153,472 lines produced, 1,383,298 lines/s, 151,449 B/s, key latency under flood p50 1.21 ms and p95 2.30 ms, idle key latency p50 0.55 ms, 40/40 keys |
-| animation | PASS | 172 updates, 57.3 FPS, frame interval p50 17.45 ms and p95 18.51 ms, 7 dropped counter jumps, 7.3% of one CPU core, 1,739,004 B/s, 30,334 B/update, 0 screen clears |
-| diff | PASS | single-cell change of 1 cell and 7 bytes, full frame of 4,681 changed cells and 4,895 bytes, ratio 0.00143, 1.05 bytes per changed cell on a full frame |
+| flood | PASS | 100,194 lines produced, 33,384 lines/s, 166,142 B/s, key latency under flood p50 52.00 ms and p95 228.00 ms, idle key latency p50 16.00 ms, 100,237 produced final |
+| animation | PASS | 5 updates, 1.7 FPS, frame interval p50 588.20 ms and p95 630.00 ms, 0 dropped counter jumps, 4.3% of one CPU core, 51,371 B/s, 30,218 B/update, 0 screen clears |
+| diff | PASS | single-cell change of 1 cell and 12 bytes, full frame of 4,681 changed cells and 4,771 bytes, ratio 0.00252, 1.02 bytes per changed cell on a full frame |
 | unicode | PASS | box width 64, right border at column 63 on all seven content rows, 20/20 redraw probes rendered, left border, corners, containment, row content, and panic checks passed |
-| latency | PASS | idle key latency p50 0.32 ms and p95 1.04 ms, 1,000-key burst settled in 10.66 ms, 93,830 keys/s, post-burst latency 0.71 ms, 1,021/1,021 final keys |
-| resize | PASS | 60 storm steps in 225.5 ms, settle time 71.19 ms, 61 screen clears, final size rendered at 120x40 with intact full-viewport border |
-| memory | PASS | 512.0 MiB dataset, 64-byte records, 8,388,608 records, time to first frame 7.89 ms, RSS 11.8 MiB before and 12.4 MiB after jump, RSS delta 0.6 MiB, jump latency 0.94 ms |
-| files | PASS | 200 entries, 000-README.md selected first, emoji selection intact, move latency p50 1.34 ms and p95 2.09 ms (n=23), end offset 162, top offset 0, divider and preview borders intact |
-| editor | PASS | 300 lines, move latency p50 0.56 ms and p95 1.01 ms (n=40), scroll top 3, bottom top 262, insert, backspace, Escape, and gutter alignment checks passed |
-| dashboard | PASS | 120 processes, 30 ticks observed in the 3 s window, key latency p50 0.97 ms and p95 1.18 ms (n=2), end offset 83, top offset 0, 8 gauge geometry checks passed |
+| latency | PASS | idle key latency p50 17.20 ms and p95 58.80 ms, 1,000-key burst settled in 420.40 ms, 2,379 keys/s, post-burst latency 23.60 ms, 1,021/1,021 final keys |
+| resize | PASS | 60 storm steps in 7,676.0 ms, settle time 1,050.0 ms, 61 screen clears, final size rendered at 120x40 with intact full-viewport border |
+| memory | PASS | 512.0 MiB dataset, 64-byte records, 8,388,608 records, time to first frame 353.20 ms, RSS 14.1 MiB before and 14.6 MiB after jump, RSS delta 0.5 MiB, jump latency 28.00 ms |
+| files | PASS | 200 entries, 000-README.md selected first, emoji selection intact, move latency p50 48.80 ms and p95 88.40 ms (n=23), end offset 162, top offset 0, divider and preview borders intact |
+| editor | PASS | 300 lines, move latency p50 28.40 ms and p95 45.60 ms (n=40), scroll top 3, bottom top 262, insert, backspace, Escape, and gutter alignment checks passed |
+| dashboard | PASS | 120 processes, 30 ticks observed in the 3 s window, key latency p50 34.40 ms and p95 36.00 ms (n=2), end offset 83, top offset 0, 8 gauge geometry checks passed |
 | modal | PASS | 60 deployments, 10 after filtering, modal 44 cells wide at left 38 and top 18, apply, reopen, clear, no-match, restore, and post-filter navigation checks passed |
-| palette | PASS | 80 commands, arrow down moved cursor to 10 with key latency p50 0.32 ms and p95 0.53 ms (n=10), centered offset 6 after down and 72 after End, selected rows stayed visible |
+| palette | PASS | 80 commands, arrow down moved cursor to 10 with key latency p50 20.40 ms and p95 69.20 ms (n=10), centered offset 6 after down and 72 after End, selected rows stayed visible |
 | autoscroll | PASS | ticker advanced the offset 12 times, screen followed to offset 12 with first row `row 012 release notes` |
 
 ### Runtime telemetry
 
-The telemetry values below come from the same run. One op represents one completed render frame, and per-operation values divide by frames rendered in the measured window. Heap allocation remained between 0.9 and 2.2 MiB and runtime system memory between 8.0 and 18.2 MiB across scenarios.
+The telemetry values below come from the same run. One op represents one completed render frame, and per-operation values divide by frames rendered in the measured window. Heap allocation remained between 0.9 and 2.1 MiB and runtime system memory between 8.0 and 18.2 MiB across scenarios.
 
 | Scenario | ops | ops/s | allocs | allocs/op | alloc bytes/op | gc cycles | gc pause ms | gc CPU fraction |
 |---|---|---|---|---|---|---|---|---|
-| flood | 210 | 68.5 | 8,331,347 | 39,673.1 | 2,071,432 | 156 | 17.09 | 0.0073 |
-| animation | 173 | 57.6 | 3,848 | 22.2 | 6,308 | 0 | 0.00 | - |
-| diff | 3 | 17.9 | 237 | 79.0 | 9,843 | 0 | 0.00 | - |
-| unicode | 20 | 683.5 | 1,095 | 54.8 | 3,967 | 0 | 0.00 | - |
-| latency | 22 | 548.4 | 5,741 | 261.0 | 12,360 | 0 | 0.00 | - |
-| resize | 63 | 278.5 | 1,242 | 19.7 | 1,904 | 0 | 0.00 | - |
-| memory | 2 | 26.2 | 730 | 365.0 | 29,868 | 0 | 0.00 | - |
-| files | 25 | 662.2 | 33,637 | 1,345.5 | 49,173 | 0 | 0.00 | - |
-| editor | 46 | 1,172.7 | 12,856 | 279.5 | 18,011 | 0 | 0.00 | - |
-| dashboard | 34 | 11.3 | 14,418 | 424.1 | 35,087 | 0 | 0.00 | - |
-| modal | 8 | 488.7 | 1,073 | 134.1 | 17,023 | 0 | 0.00 | - |
-| palette | 13 | 110.7 | 1,208 | 92.9 | 7,788 | 0 | 0.00 | - |
-| autoscroll | 11 | 35.1 | 2,246 | 204.2 | 16,586 | 0 | 0.00 | - |
+| flood | 219 | 73.0 | 220,095 | 1,005.0 | 54,425 | 4 | 1.06 | 0.0126 |
+| animation | 5 | 1.7 | 66 | 13.2 | 978 | 0 | 0.00 | - |
+| diff | 3 | 0.4 | 226 | 75.3 | 9,293 | 0 | 0.00 | - |
+| unicode | 20 | 17.2 | 1,074 | 53.7 | 3,914 | 0 | 0.00 | - |
+| latency | 22 | 12.6 | 5,676 | 258.0 | 12,247 | 0 | 0.00 | - |
+| resize | 65 | 8.4 | 1,291 | 19.9 | 1,592 | 0 | 0.00 | - |
+| memory | 2 | 0.6 | 725 | 362.5 | 28,460 | 0 | 0.00 | - |
+| files | 25 | 18.1 | 33,443 | 1,337.7 | 44,466 | 0 | 0.00 | - |
+| editor | 46 | 24.5 | 12,699 | 276.1 | 17,492 | 0 | 0.00 | - |
+| dashboard | 1 | 0.3 | 416 | 415.9 | 30,383 | 0 | 0.00 | - |
+| modal | 8 | 10.0 | 1,049 | 131.1 | 15,248 | 0 | 0.00 | - |
+| palette | 18 | 5.0 | 1,398 | 77.7 | 5,832 | 0 | 0.00 | - |
+| autoscroll | 12 | 1.0 | 2,338 | 194.8 | 11,631 | 0 | 0.00 | - |
 
 These values constitute a single-run reference for the machine described above and are not universal baselines. Repeat runs on the same machine and Go version are required for statistical comparison.

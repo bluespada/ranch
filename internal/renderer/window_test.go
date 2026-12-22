@@ -58,7 +58,7 @@ func TestWriteWindow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("WriteWindow() error = %v, want nil", err)
 		}
-		const want = "\x1b[1;1Hd\x1b[1B\re"
+		const want = "\x1b[1;1Hd\r\ne"
 		if out.String() != want {
 			t.Fatalf("output = %q, want %q", out.String(), want)
 		}
@@ -74,7 +74,7 @@ func TestWriteWindow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("WriteWindow() error = %v, want nil", err)
 		}
-		const want = "\x1b[1;1Ha\x1b[1B\rb\x1b[1B\rc\x1b[1B\rd\x1b[1B\re"
+		const want = "\x1b[1;1Ha\r\nb\r\nc\r\nd\r\ne"
 		if out.String() != want {
 			t.Fatalf("output = %q, want %q", out.String(), want)
 		}

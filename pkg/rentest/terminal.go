@@ -46,6 +46,8 @@ type fakeTerminal struct {
 	params   []byte
 	pending  string
 	tailUTF8 []byte
+	lastText string
+	lastWide int
 	syncing  bool
 	syncBuf  []byte
 }
@@ -338,6 +340,8 @@ func (t *fakeTerminal) putCluster(cluster string, width int) {
 		return
 	}
 	width = min(width, 2)
+	t.lastText = cluster
+	t.lastWide = width
 	if t.wrap {
 		t.col = 0
 		t.wrap = false
@@ -435,6 +439,13 @@ func (t *fakeTerminal) handleCSI(final byte) {
 		if !private {
 			t.col = min(max(arg(0, 1)-1, 0), t.width-1)
 			t.wrap = false
+		}
+	case 'b':
+		if private || t.lastText == "" {
+			return
+		}
+		for i := 0; i < arg(0, 1); i++ {
+			t.putCluster(t.lastText, t.lastWide)
 		}
 	case 'K':
 		if private {

@@ -811,6 +811,10 @@ func (e *Engine) start() error {
 	e.selectionText = ""
 	e.selectionMu.Unlock()
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
+	if e.output && mode == screen.Alt {
+		e.writer.SetPersistStyle(true)
+		e.writer.SetPersistCursor(true)
+	}
 	e.graphics = newImageSession(element.ResolveImageCapability(e.config.ImageProtocol, e.output))
 	e.printStart = mode == screen.Inline
 	e.retained = nil
@@ -867,6 +871,9 @@ func (e *Engine) stop() {
 		e.setPointer(pointerDefault)
 		_ = e.disableMouse()
 		e.term.Writer().WriteString(disableKeyEvents)
+		if e.writer != nil {
+			e.writer.ResetStyle()
+		}
 	}
 	if e.config.ClearOnExit {
 		if sequences := e.graphics.Release(); len(sequences) > 0 {
@@ -1136,6 +1143,11 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		if _, err := e.term.Writer().WriteString(strings.Join(sequences, "")); err != nil {
 			return err
 		}
+		// Some image protocols move the cursor, so the recorded position cannot
+		// be trusted for the frame that follows.
+		if e.writer != nil {
+			e.writer.InvalidateCursor()
+		}
 	}
 	if e.reflow {
 		if err := e.reflowInline(e.back); err != nil {
@@ -1281,7 +1293,12 @@ func rectsIntersectList(rects []element.Rect, rect element.Rect) bool {
 // screen. rows is the count of rows the new frame keeps, so the cursor moves to
 // the row just below them and clears the rest.
 func (e *Engine) clearAltBelow(rows int) error {
-	_, err := fmt.Fprintf(e.term.Writer(), "\x1b[%d;1H%s", max(rows, 0)+1, eraseBelow)
+	row := max(rows, 0)
+	e.resetOutputStyle()
+	_, err := fmt.Fprintf(e.term.Writer(), "\x1b[%d;1H%s", row+1, eraseBelow)
+	if err == nil && e.writer != nil {
+		e.writer.SetCursor(row, 0)
+	}
 	return err
 }
 
@@ -1356,6 +1373,7 @@ func (e *Engine) resizeTo(size element.Size) {
 			return
 		}
 		e.openSync()
+		e.resetOutputStyle()
 		_, _ = e.term.Writer().WriteString(eraseScreen + cursorHome)
 		e.reserved = 0
 		e.blockTop = 0
@@ -1363,7 +1381,20 @@ func (e *Engine) resizeTo(size element.Size) {
 	}
 	if e.output {
 		e.openSync()
+		e.resetOutputStyle()
 		_, _ = e.term.Writer().WriteString(eraseScreen)
+		if e.writer != nil {
+			e.writer.InvalidateCursor()
+		}
+	}
+}
+
+// resetOutputStyle clears a persistent SGR before a control write that erases
+// cells. Terminals fill erased cells with the active background, so a leftover
+// frame style would paint the cleared region.
+func (e *Engine) resetOutputStyle() {
+	if e.writer != nil {
+		e.writer.ResetStyle()
 	}
 }
 
