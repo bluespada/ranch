@@ -118,6 +118,18 @@ func (w *Writer) IsInline() bool {
 	return w.inline
 }
 
+// SetInline switches the writer between inline and absolute addressing. It
+// clears the tracked cursor, style, and link, so the next frame starts from an
+// unknown terminal state.
+func (w *Writer) SetInline(on bool) {
+	w.inline = on
+	w.style = style.Style{}
+	w.link = ""
+	w.rawFg, w.rawBg, w.rawAttrs, w.rawLink = 0, 0, 0, 0
+	w.row, w.col = -1, -1
+	w.wrapped = false
+}
+
 // NewWriter returns a writer that draws into out.
 //
 // In inline mode it assumes the cursor starts on the first row of the frame and

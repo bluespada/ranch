@@ -185,6 +185,26 @@ func TestResizeRepaint(t *testing.T) {
 		}
 	})
 
+	t.Run("should_keep_a_scrolled_back_alt_offset_across_a_height_resize", func(t *testing.T) {
+		var out strings.Builder
+		engine := sizeEngine(&out, screen.Alt, 20, 4)
+		if err := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d", "e", "f") }); err != nil {
+			t.Fatal(err)
+		}
+		engine.scrollOnLoop(-2)
+		if err := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d", "e", "f") }); err != nil {
+			t.Fatal(err)
+		}
+		before := engine.scrollOffset
+		engine.resizeTo(element.Size{Width: 20, Height: 3})
+		if err := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d", "e", "f") }); err != nil {
+			t.Fatal(err)
+		}
+		if engine.scrollOffset != before {
+			t.Fatalf("scrollOffset after resize = %d, want %d", engine.scrollOffset, before)
+		}
+	})
+
 	t.Run("should_write_every_painted_cell_on_the_frame_after_the_resize", func(t *testing.T) {
 		var out strings.Builder
 		engine := sizeEngine(&out, screen.Alt, 20, 3)

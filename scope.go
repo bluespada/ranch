@@ -251,11 +251,11 @@ func (s *Scope) captureEffects() {
 	s.effects = scopeEffects{}
 	s.effects.animate = containsAnimate(s.tree)
 	if s.deps != nil {
-		for _, d := range s.deps.deps {
+		s.deps.each(func(d dependency) {
 			if motion, ok := d.store.(*motionValue); ok {
 				s.effects.motions = append(s.effects.motions, motion)
 			}
-		}
+		})
 	}
 }
 
@@ -316,18 +316,24 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 
 	rootChanged := !root.built
 	previousRects := r.scopeRects(root, r.scopeGeneration)
-	if r.lastSize != frame.Viewport || r.navRevision != r.nav.revision() {
+	if r.lastSize != frame.Viewport || r.navRevision != r.nav.revision() || r.lastMode != frame.Mode {
 		sf.full = true
 		r.markScopesDirty(root)
 		rootChanged = true
 	}
 	r.lastSize = frame.Viewport
+	r.lastMode = frame.Mode
 	r.navRevision = r.nav.revision()
 	force := r.forceRoot.Swap(false)
 	if force {
 		root.dirty = true
 	}
-	if !r.usesScopes && root.built && (root.deps == nil || len(root.deps.deps) == 0) {
+	if r.revalidate.Swap(false) {
+		r.markScopesDirty(root)
+		sf.full = true
+		rootChanged = true
+	}
+	if !r.usesScopes && root.built && (root.deps == nil || root.deps.empty()) {
 		// Components without recorded dependencies always render.
 		root.dirty = true
 	}

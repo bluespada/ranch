@@ -128,6 +128,9 @@ The inference only gives a starting value. `go install ./cmd/app` from a checkou
 - `Flush() error` sends buffered output. `Render` flushes after every frame, so this is only needed for output written between frames.
 - `Quit()` stops the loop after the current frame. `ranch.Quit()` does the same for the active loop.
 - `Wake()` asks the loop to draw a frame regardless of recorded dependencies. Use it after changing a value the frame does not read through a hook, such as a polled value or a plain struct field.
+- `Revalidate()` asks the loop to rebuild every scope with fresh measures and draw a full frame. Use it when cached scope trees, measures, or cells depend on state no store read recorded.
+- `SetScreenMode(mode ScreenMode) error` switches the screen buffer while the loop runs. The mode is resolved against the output stream, so a non-terminal stream keeps drawing inline; it returns `ErrScreenMode` for unknown bits. Without a running loop it sets the mode `Render` starts with.
+- `ScreenMode() ScreenMode` reports the mode the loop draws with. Before a run starts it reports the configured request (possibly zero, meaning both), not the resolved buffer.
 - `ScrollBy(rows int)` moves the alternate-screen viewport. Positive rows reveal older content, upward. This is the opposite sign to a `ScrollView` offset, which grows toward later content. Inline drawing ignores `ScrollBy`.
 - `SelectedText() string` reports the text the current pointer selection covers, or an empty string when nothing is selected.
 - `Frames() uint64` reports how many frames the current or last run completed.
@@ -188,8 +191,10 @@ Give `For` a key function that returns a unique value per item. Two items with t
 - `InlineRenderer` draws below the prompt in the normal buffer. Rows that scroll above the viewport become terminal scrollback, and the last frame stays on screen after exit unless `ClearOnExit` is set.
 - `AltRenderer` draws in the alternate screen buffer. The frame owns the whole viewport and the terminal restores the normal buffer on exit. The engine owns scrolling on this screen.
 - The zero `ScreenMode` requests both. A terminal gets the alternate screen, and other outputs get inline drawing.
+- `Runtime.SetScreenMode` switches between them at runtime. The old buffer is closed (the inline block is erased with `ClearOnExit` or left above the cursor), the terminal enters or leaves the alternate buffer, and the next frame repaints everything in the new mode. Switching back to inline re-anchors the block at the cursor row like a first launch.
+- Inline frames trade `MaxHeight` unset at the root, so `Grow` children and fill-height layouts do not fill the viewport. Size content from `ranch.TerminalSize().Height` when it must fit inline; fill-height behavior belongs to the alternate screen.
 
-A terminal resize runs layout again at the new size. Every scope is marked dirty, so content reflows to the new viewport. An inline width change clears the screen and redraws at the new width. An inline height-only change clears the visible screen and redraws from its top row while leaving scrollback intact. The alternate screen clears and redraws on any size change.
+A terminal resize runs layout again at the new size. Every scope is marked dirty, so content reflows to the new viewport. An inline width change clears the screen and redraws at the new width. An inline height-only change clears the visible screen and redraws from its top row while leaving scrollback intact, and the resize frame reports the previous content height clamped to the new viewport. The alternate screen clears and redraws on any size change and keeps its scroll offset from the tail.
 
 ## Scrolling
 

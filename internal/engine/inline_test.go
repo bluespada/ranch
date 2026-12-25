@@ -452,8 +452,8 @@ func TestResizeTo(t *testing.T) {
 		if engine.reserved != 0 {
 			t.Fatalf("reserved = %d, want 0", engine.reserved)
 		}
-		if engine.contentHeight != 0 {
-			t.Fatalf("contentHeight = %d, want 0", engine.contentHeight)
+		if engine.contentHeight != 6 {
+			t.Fatalf("contentHeight = %d, want the previous content height 6", engine.contentHeight)
 		}
 		if engine.blockTop != 0 {
 			t.Fatalf("blockTop = %d, want 0", engine.blockTop)

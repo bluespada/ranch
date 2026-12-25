@@ -30,6 +30,16 @@ func (r *Runtime) Mode() screen.Mode {
 	return r.mode
 }
 
+// SetMode records the screen mode the engine draws with and reports whether it
+// changed. Only the loop goroutine calls it.
+func (r *Runtime) SetMode(mode screen.Mode) bool {
+	if mode == r.mode {
+		return false
+	}
+	r.mode = mode
+	return true
+}
+
 // Size reports the current viewport size.
 func (r *Runtime) Size() element.Size {
 	return r.size

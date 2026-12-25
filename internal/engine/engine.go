@@ -139,6 +139,8 @@ type Frame struct {
 	Delta time.Duration
 	// Drag is the active pointer drag for the frame, nil when none is active.
 	Drag *element.DragState
+	// Mode is the screen mode the frame is drawn with.
+	Mode screen.Mode
 }
 
 // Config configures one engine run.
@@ -249,6 +251,13 @@ type Engine struct {
 	// reflow reports that the whole frame must be printed again, because a width change
 	// made every row the terminal holds stale.
 	reflow bool
+	// resized reports that the terminal size changed since the last frame, so the
+	// alternate-screen scroll offset does not treat new content height as appended
+	// rows.
+	resized bool
+	// modeSwitched reports that the last frame drew the previous screen mode, so
+	// the next frame must repaint every cell.
+	modeSwitched bool
 	// scrollOffset counts the rows the alternate screen window sits above the tail, which is
 	// the scrollback the application owns because a terminal keeps none there.
 	scrollOffset int
@@ -392,6 +401,10 @@ type Engine struct {
 	regionsScratch []element.Rect
 	// pool is the fixed worker set for parallel pure buffer passes.
 	pool *sheep.Pool
+	// pendingMode holds a requested screen mode, or -1 when none is queued.
+	pendingMode atomic.Int32
+	// effective is the screen mode the loop currently draws with.
+	effective atomic.Int32
 }
 
 type retainedCells struct {
@@ -427,7 +440,32 @@ func New(config Config) (*Engine, error) {
 		clock:        element.NewAnimationClock(),
 	}
 	engine.cursorSource = engine.resolveDefaultInputCursor
+	engine.pendingMode.Store(-1)
 	return engine, nil
+}
+
+// SetMode asks the running loop to switch the screen buffer mode. The mode is
+// validated here and resolved against the output stream by the loop. Repeated
+// requests coalesce to the last one. It never blocks.
+func (e *Engine) SetMode(mode screen.Mode) error {
+	if err := mode.Validate(); err != nil {
+		return err
+	}
+	e.pendingMode.Store(int32(mode))
+	e.Wake()
+	return nil
+}
+
+// Mode reports the effective screen mode of the current or last run. Before a
+// run starts it reports the queued request or the configured mode.
+func (e *Engine) Mode() screen.Mode {
+	if mode := e.effective.Load(); mode != 0 {
+		return screen.Mode(mode)
+	}
+	if pending := e.pendingMode.Load(); pending >= 0 {
+		return screen.Mode(pending)
+	}
+	return e.config.Mode
 }
 
 // Wake asks the loop to draw before the next tick regardless of the frame's
@@ -594,6 +632,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 	dirty := true
 	immediate := false
 	for !e.state.Quitting() {
+		e.applyPendingMode()
 		e.applyPendingScroll()
 		if dirty {
 			wait := time.Until(lastFrame.Add(interval))
@@ -814,12 +853,20 @@ func (e *Engine) start() error {
 	e.term = renderer.OpenTerminal(e.config.In, e.config.Out)
 	e.output = e.term.IsTerminal()
 	size, _ := e.term.Size()
-	mode := screen.Resolve(e.config.Mode, e.output)
+	requested := e.config.Mode
+	if pending := e.pendingMode.Load(); pending >= 0 {
+		requested = screen.Mode(pending)
+	}
+	e.pendingMode.Store(-1)
+	mode := screen.Resolve(requested, e.output)
 	e.state = state.New(mode, size.Width, size.Height)
 	e.statePtr.Store(e.state)
+	e.effective.Store(int32(mode))
+	e.resized = false
 	e.drawn = false
 	e.viewRevision = 0
 	e.drawnViewRevision = 0
+	e.modeSwitched = false
 	e.forceDraw.Store(false)
 	e.focusKnown = false
 	e.focusActive = false
@@ -915,6 +962,91 @@ func (e *Engine) stop() {
 // return after Cancel. A stream that cannot be canceled keeps its goroutine
 // (documented on Run), and closing its reader underneath it would race.
 const readerStopTimeout = 250 * time.Millisecond
+
+// applyPendingMode drains a queued screen mode switch on the loop goroutine.
+func (e *Engine) applyPendingMode() {
+	requested := e.pendingMode.Swap(-1)
+	if requested < 0 || e.state == nil {
+		return
+	}
+	next := screen.Resolve(screen.Mode(requested), e.output)
+	current := e.state.Mode()
+	if next == current {
+		return
+	}
+	if err := e.switchMode(next); err != nil {
+		return
+	}
+}
+
+// switchMode moves the running engine between the inline and alternate screen
+// buffers on the loop goroutine. The terminal bytes for leaving one buffer and
+// entering the other are queued inside the synchronized output block so the
+// first frame of the new mode arrives with them.
+func (e *Engine) switchMode(next screen.Mode) error {
+	from := e.state.Mode()
+	if from == next {
+		return nil
+	}
+	e.openSync()
+	e.cancelSmoothScroll(true, nil)
+	e.selection = nil
+	e.cacheSelectedText()
+	e.pressing = false
+	e.pressSelectable = false
+	e.selectBounds = element.Rect{}
+	e.dragged = false
+	e.scrollDrag = nil
+	e.clearDrag()
+	e.front.Clear()
+	e.contentHeight = 0
+	e.treeHeight = 0
+	e.scrollOffset = 0
+	e.windowTop = 0
+	e.prevWindowTop = 0
+	if e.output {
+		if from == screen.Inline && e.reserved > 0 {
+			e.closeInlineBlock()
+		}
+		e.resetOutputStyle()
+		if next == screen.Alt {
+			if err := e.term.EnterAltScreen(); err != nil {
+				e.closeSync()
+				return err
+			}
+		} else {
+			if err := e.term.LeaveAltScreen(); err != nil {
+				e.closeSync()
+				return err
+			}
+		}
+	}
+	e.writer.SetInline(next == screen.Inline)
+	if e.output && next == screen.Alt {
+		e.writer.SetPersistStyle(true)
+		e.writer.SetPersistCursor(true)
+	} else {
+		e.writer.SetPersistStyle(false)
+		e.writer.SetPersistCursor(false)
+	}
+	e.reserved = 0
+	e.reflow = false
+	e.blockTop = -1
+	e.printStart = next == screen.Inline && e.output
+	e.state.SetMode(next)
+	e.effective.Store(int32(next))
+	e.modeSwitched = true
+	e.viewRevision++
+	if e.printStart {
+		// placeInline writes a cursor query and flushes, so the sync block must
+		// close first; the next frame reopens one around the first inline paint.
+		e.closeSync()
+		if err := e.placeInline(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // stopReader cancels the input reader, waits for its goroutine to exit, and then
 // closes the reader. Closing without cancelling and joining would race the
@@ -1084,13 +1216,14 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	windowRows := min(treeHeight, viewport.Height)
 	offset := treeHeight - windowRows
 	if e.state.Mode() == screen.Alt {
-		if treeHeight > e.treeHeight && e.scrollOffset > 0 {
+		if treeHeight > e.treeHeight && e.scrollOffset > 0 && !e.resized {
 			e.scrollOffset += treeHeight - e.treeHeight
 		}
 		limit := treeHeight - windowRows
 		e.scrollOffset = min(max(e.scrollOffset, 0), limit)
 		offset = limit - e.scrollOffset
 	}
+	e.resized = false
 	rect := frameRect(element.Size{Width: measured.Width, Height: treeHeight}, viewport, e.state.Mode())
 	repaintWindow := false
 	if e.state.Mode() == screen.Inline && !e.reflow && !e.printStart {
@@ -1137,7 +1270,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	e.hideAt = time.Time{}
 	tree.Paint(painter)
 	fullRepaint := plan.Full || e.reflow || e.printStart && e.state.Mode() == screen.Inline || repaintWindow ||
-		(e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop) || e.writer.IsInline()
+		(e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop) || e.writer.IsInline() || e.modeSwitched
 	if !fullRepaint {
 		hint := e.front.DamageHint()
 		for _, rect := range e.viewDamage {
@@ -1219,6 +1352,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		}
 	}
 	e.prevWindowTop = e.windowTop
+	e.modeSwitched = false
 	e.closeSync()
 	if err := e.term.Flush(); err != nil {
 		return err
@@ -1355,6 +1489,7 @@ func (e *Engine) pendingFrame(delta time.Duration) Frame {
 		Number:   e.state.Frames() + 1,
 		Delta:    delta,
 		Drag:     e.frameDragState(),
+		Mode:     e.state.Mode(),
 	}
 }
 
@@ -1371,7 +1506,7 @@ func (e *Engine) frameContext() Frame {
 	if e.state.Mode() == screen.Inline {
 		rect.Height = min(max(e.contentHeight, 1), viewport.Height)
 	}
-	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta, Drag: e.frameDragState()}
+	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta, Drag: e.frameDragState(), Mode: e.state.Mode()}
 }
 
 // resize reacts to a terminal size change reported by the operating system.
@@ -1394,8 +1529,9 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.front.Resize(size.Width, size.Height)
 	e.front.Clear()
 	e.back.Resize(size.Width, size.Height)
-	e.contentHeight = 0
+	e.contentHeight = min(e.contentHeight, size.Height)
 	e.treeHeight = 0
+	e.resized = true
 	e.selection = nil
 	e.cacheSelectedText()
 	e.pressing = false

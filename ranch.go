@@ -138,6 +138,11 @@ type Runtime struct {
 	// no recorded dependency changed, which is what Wake promises. Wake is
 	// called from other goroutines, so it is atomic.
 	forceRoot atomic.Bool
+	// revalidate asks the next scope check to rebuild every scope and draw a
+	// full frame, which is what Revalidate promises. It is atomic.
+	revalidate atomic.Bool
+	// lastMode tracks the screen mode the last frame was rendered with.
+	lastMode ScreenMode
 	// prevScopeRects reuses the rect snapshot between frames so scope damage
 	// checking does not allocate a map per frame.
 	prevScopeRects []scopeRect
@@ -196,6 +201,8 @@ func (r *Runtime) Render(application any) error {
 	r.scopeRoot = &Scope{owner: r, implicit: true, dirty: true, build: r.rootBuild()}
 	r.usesScopes = false
 	r.forceRoot.Store(false)
+	r.revalidate.Store(false)
+	r.lastMode = 0
 	r.preparedTree = nil
 	r.cachedTree = nil
 	r.navRevision = r.nav.revision()
@@ -340,6 +347,41 @@ func (r *Runtime) Wake() {
 	}
 	r.forceRoot.Store(true)
 	r.engine.Wake()
+}
+
+// Revalidate asks the loop to rebuild every scope with fresh measures and draw
+// a full frame. Use it after changing state that cached scope trees, measures,
+// or retained cells depend on when no store read recorded the change. It never
+// blocks and repeated calls coalesce into one rebuild.
+func (r *Runtime) Revalidate() {
+	if r == nil || r.engine == nil {
+		return
+	}
+	r.revalidate.Store(true)
+	r.engine.Wake()
+}
+
+// SetScreenMode switches the screen buffer frames are drawn into. The mode is
+// resolved against the output stream, so a stream that is not a terminal keeps
+// drawing inline. It returns ErrScreenMode for a value with unknown bits.
+// Without a running loop the mode becomes the mode Render starts with.
+func (r *Runtime) SetScreenMode(mode ScreenMode) error {
+	if err := mode.Validate(); err != nil {
+		return err
+	}
+	if r == nil || r.engine == nil {
+		return nil
+	}
+	return r.engine.SetMode(mode)
+}
+
+// ScreenMode reports the screen mode the loop draws with, or the mode Render
+// will start with before a run starts.
+func (r *Runtime) ScreenMode() ScreenMode {
+	if r == nil || r.engine == nil {
+		return 0
+	}
+	return r.engine.Mode()
 }
 
 // ScrollBy moves the viewport of the alternate screen by rows, positive towards older rows
