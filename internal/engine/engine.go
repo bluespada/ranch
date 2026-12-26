@@ -1487,7 +1487,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		if err := e.writer.WriteRows(e.back, e.windowTop, windowRows); err != nil {
 			return err
 		}
-	} else if fullRepaint || e.writer.IsInline() {
+	} else if fullRepaint || e.writer.IsInline() || e.windowTop != 0 {
 		if err := e.writer.WriteWindow(e.front, e.back, e.windowTop); err != nil {
 			return err
 		}
