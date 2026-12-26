@@ -382,6 +382,13 @@ type Engine struct {
 	replayPainter *element.Painter
 	// animations holds the Animate contexts recorded by the last painted frame.
 	animations []renderer.AnimationRecord
+	// nativeCursor is the caret cell recorded by the last painted frame for an
+	// Input with CursorNative set.
+	nativeCursor    element.Rect
+	nativeCursorSet bool
+	// nativeCursorShown reports that the terminal cursor is visible at
+	// nativeCursor instead of parked and hidden.
+	nativeCursorShown bool
 	// measuredSize caches the last tree measure so a stable frame skips it.
 	measuredSize     element.Size
 	measuredViewport element.Size
@@ -909,6 +916,9 @@ func (e *Engine) start() error {
 	e.defaultCursorPath = nil
 	e.defaultCursorValue = ""
 	e.defaultCursorActive = false
+	e.nativeCursor = element.Rect{}
+	e.nativeCursorSet = false
+	e.nativeCursorShown = false
 	// The row the inline block starts on is unknown until the terminal reports its
 	// cursor, which Run asks for before the first frame.
 	e.blockTop = -1
@@ -971,6 +981,7 @@ func (e *Engine) stop() {
 	if e.term == nil {
 		return
 	}
+	e.hideNativeCursor()
 	e.closeSync()
 	e.stopReader()
 	if e.state != nil && e.state.Mode() == screen.Inline && e.reserved > 0 {
@@ -1023,6 +1034,8 @@ func (e *Engine) switchMode(next screen.Mode) error {
 		return nil
 	}
 	e.openSync()
+	e.hideNativeCursor()
+	e.nativeCursorSet = false
 	e.cancelSmoothScroll(true, nil)
 	e.selection = nil
 	e.cacheSelectedText()
@@ -1187,6 +1200,55 @@ func (e *Engine) resolveDefaultInputCursor(path []int, value string) (element.In
 		return element.InputCursor{}, false
 	}
 	return e.defaultCursor, true
+}
+
+// applyNativeCursor shows the terminal cursor at the caret recorded by an Input
+// with CursorNative set, or hides it when no visible caret asked for it. The
+// caret cell is in frame coordinates; the writer's row is relative to the window
+// top, which is the block top inline and the screen top on the alternate screen.
+func (e *Engine) applyNativeCursor(viewport element.Size, windowRows int) error {
+	if e.writer == nil || !e.output {
+		return nil
+	}
+	rect := e.nativeCursor
+	visible := e.nativeCursorSet && rect.Width == 1 && rect.Height == 1 &&
+		rect.X >= 0 && rect.X < viewport.Width &&
+		rect.Y >= e.windowTop && rect.Y < e.windowTop+windowRows
+	if !visible {
+		if e.nativeCursorShown {
+			if err := e.writer.HideCursor(); err != nil {
+				return err
+			}
+			e.term.MarkCursorVisible(false)
+			e.nativeCursorShown = false
+		}
+		return nil
+	}
+	if err := e.writer.ShowCursorAt(rect.Y-e.windowTop, rect.X); err != nil {
+		return err
+	}
+	e.term.MarkCursorVisible(true)
+	e.nativeCursorShown = true
+	return nil
+}
+
+// hideNativeCursor hides the terminal cursor the engine showed at a caret,
+// before a resize or mode switch moves the frame under it.
+func (e *Engine) hideNativeCursor() {
+	if !e.nativeCursorShown {
+		return
+	}
+	e.nativeCursorShown = false
+	if e.writer != nil {
+		if e.state != nil && e.state.Mode() == screen.Inline {
+			_ = e.writer.ParkCursor()
+		} else {
+			_ = e.writer.HideCursor()
+		}
+	}
+	if e.term != nil {
+		e.term.MarkCursorVisible(false)
+	}
 }
 
 // draw paints one frame and sends the cells that changed since the last frame. The
@@ -1367,6 +1429,27 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	if e.selection != nil {
 		e.selection.Highlight(e.back)
 	}
+	if !replay {
+		if rect, ok := e.back.NativeCursor(); ok {
+			e.nativeCursor = rect
+			e.nativeCursorSet = true
+		} else {
+			e.nativeCursorSet = false
+		}
+	}
+	if e.nativeCursorShown {
+		// The terminal cursor is sitting at the caret. Park it before the frame
+		// writes move the cursor around, and show it again at the new caret.
+		if e.state.Mode() == screen.Inline {
+			if err := e.writer.ParkCursor(); err != nil {
+				return err
+			}
+		} else if err := e.writer.HideCursor(); err != nil {
+			return err
+		}
+		e.term.MarkCursorVisible(false)
+		e.nativeCursorShown = false
+	}
 	if e.config.Mouse && e.output && !e.mouse {
 		if err := e.enableMouse(); err != nil {
 			return err
@@ -1419,6 +1502,9 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		if err := e.clearAltBelow(windowRows); err != nil {
 			return err
 		}
+	}
+	if err := e.applyNativeCursor(viewport, windowRows); err != nil {
+		return err
 	}
 	e.prevWindowTop = e.windowTop
 	e.modeSwitched = false
@@ -1595,6 +1681,8 @@ func (e *Engine) resizeTo(size element.Size) {
 	if !e.state.Resize(size.Width, size.Height) {
 		return
 	}
+	e.hideNativeCursor()
+	e.nativeCursorSet = false
 	e.viewRevision++
 	e.front.Resize(size.Width, size.Height)
 	e.front.Clear()

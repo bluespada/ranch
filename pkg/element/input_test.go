@@ -514,6 +514,81 @@ func TestInputPaintMultiLineCursorClamp(t *testing.T) {
 	})
 }
 
+type nativeCursorRecorder struct {
+	*frameRecorder
+	cursor element.Rect
+	set    bool
+}
+
+func (f *nativeCursorRecorder) SetNativeCursor(rect element.Rect) {
+	f.cursor = rect
+	f.set = true
+}
+
+func TestInputCursorNative(t *testing.T) {
+	t.Run("should_report_the_caret_without_painting_a_reversed_cell", func(t *testing.T) {
+		frame := &nativeCursorRecorder{frameRecorder: newFrameRecorder(8, 3)}
+		painter := element.NewPainter(frame, element.Rect{X: 2, Y: 1, Width: 4, Height: 1})
+		input := element.Input{
+			Value:   "hi",
+			Focused: true,
+			Style:   element.InputStyle{CursorNative: true},
+		}
+
+		input.Paint(painter)
+
+		want := element.Rect{X: 4, Y: 1, Width: 1, Height: 1}
+		if !frame.set || frame.cursor != want {
+			t.Fatalf("native cursor = %v (set=%v), want %v", frame.cursor, frame.set, want)
+		}
+		got := frame.cells[point{4, 1}]
+		if got.style.Attrs&style.Reverse != 0 {
+			t.Fatalf("caret cell attrs = %v, want no reverse", got.style.Attrs)
+		}
+		if got.rune != ' ' {
+			t.Fatalf("caret cell rune = %q, want %q", got.rune, ' ')
+		}
+	})
+
+	t.Run("should_report_the_placeholder_caret", func(t *testing.T) {
+		frame := &nativeCursorRecorder{frameRecorder: newFrameRecorder(8, 2)}
+		painter := element.NewPainter(frame, element.Rect{X: 2, Y: 1, Width: 4, Height: 1})
+		input := element.Input{
+			Placeholder: "name",
+			Focused:     true,
+			Style:       element.InputStyle{CursorNative: true},
+		}
+
+		input.Paint(painter)
+
+		want := element.Rect{X: 2, Y: 1, Width: 1, Height: 1}
+		if !frame.set || frame.cursor != want {
+			t.Fatalf("native cursor = %v (set=%v), want %v", frame.cursor, frame.set, want)
+		}
+		got := frame.cells[point{2, 1}]
+		if got.style.Attrs&style.Reverse != 0 {
+			t.Fatalf("placeholder caret attrs = %v, want no reverse", got.style.Attrs)
+		}
+	})
+
+	t.Run("should_paint_the_cursor_when_the_frame_cannot_hold_a_native_cursor", func(t *testing.T) {
+		frame := newFrameRecorder(4, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 4, Height: 1})
+		input := element.Input{
+			Value:   "hi",
+			Focused: true,
+			Style:   element.InputStyle{CursorNative: true},
+		}
+
+		input.Paint(painter)
+
+		got := frame.cells[point{2, 0}]
+		if got.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor attrs = %v, want reverse fallback", got.style.Attrs)
+		}
+	})
+}
+
 func TestInputClick(t *testing.T) {
 	t.Run("should_run_the_handler_when_the_input_is_clicked", func(t *testing.T) {
 		var clicks int

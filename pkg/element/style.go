@@ -428,6 +428,11 @@ type InputStyle struct {
 	// h/j/k/l. Set Cursor to enable it. Nil uses the built-in arrows, Home and
 	// End.
 	CurPosHandler InputCursorHandler
+	// CursorNative shows the terminal's own cursor at the caret instead of
+	// painting a cursor cell. The terminal controls the shape and blink, so
+	// Cursor and the reverse default do not apply. The cursor is hidden again
+	// when the input loses focus or leaves the visible frame.
+	CursorNative bool
 }
 
 // TextOverflow selects how a line wider than its rect or past MaxLine is

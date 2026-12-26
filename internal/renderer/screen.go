@@ -97,6 +97,33 @@ func (w *Writer) InvalidateCursor() {
 	w.wrapped = false
 }
 
+// ShowCursorAt moves the terminal cursor to row, col and shows it. row is in
+// the writer's frame coordinates: an absolute screen row in absolute mode and
+// relative to the first row of the block in inline mode.
+func (w *Writer) ShowCursorAt(row, col int) error {
+	if err := w.move(row, col); err != nil {
+		return err
+	}
+	w.frame = append(w.frame, showCursor...)
+	return w.flush()
+}
+
+// HideCursor hides the terminal cursor without moving it.
+func (w *Writer) HideCursor() error {
+	w.frame = append(w.frame, hideCursor...)
+	return w.flush()
+}
+
+// ParkCursor moves the cursor back to the first row of the frame and hides it,
+// so the next frame's relative moves start from a known row.
+func (w *Writer) ParkCursor() error {
+	if err := w.move(0, 0); err != nil {
+		return err
+	}
+	w.frame = append(w.frame, hideCursor...)
+	return w.flush()
+}
+
 // ResetStyle closes any active link and resets the terminal style when a
 // persistent writer leaves one set.
 func (w *Writer) ResetStyle() {

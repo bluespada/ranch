@@ -129,6 +129,22 @@ type Buffer struct {
 	// suppressAnimations disables recording while the engine replays the
 	// previously recorded Animate elements, so replay allocates nothing.
 	suppressAnimations bool
+	// nativeCursor is the caret cell of a focused Input that asked for the
+	// terminal's own cursor this frame, in frame coordinates.
+	nativeCursor    element.Rect
+	nativeCursorSet bool
+}
+
+// SetNativeCursor records the caret cell of a focused Input that asked for the
+// terminal's own cursor instead of a painted cursor cell.
+func (b *Buffer) SetNativeCursor(rect element.Rect) {
+	b.nativeCursor = rect
+	b.nativeCursorSet = true
+}
+
+// NativeCursor reports the caret cell recorded for the current frame.
+func (b *Buffer) NativeCursor() (element.Rect, bool) {
+	return b.nativeCursor, b.nativeCursorSet
 }
 
 // SetAnimationRecording enables or disables recording Animate contexts. The
@@ -320,6 +336,8 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 	b.tracked = true
 	b.preparePrevious = previous
 	b.animations = b.animations[:0]
+	b.nativeCursor = element.Rect{}
+	b.nativeCursorSet = false
 	b.prevExtents = nil
 	if previous != nil && previous != b && sameSize {
 		b.prevExtents = previous.cacheExtents()

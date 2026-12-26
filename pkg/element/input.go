@@ -38,6 +38,27 @@ func WithInputCursor(env Env, source InputCursorSource) Env {
 	return env
 }
 
+// nativeCursorSink records the caret cell of a focused Input that asked for the
+// terminal's own cursor instead of a painted cursor cell.
+type nativeCursorSink interface {
+	SetNativeCursor(rect Rect)
+}
+
+// reportNativeCursor records the caret cell for the engine to place the
+// terminal cursor at. It reports false when the frame cannot hold a native
+// cursor, so the caller paints the cursor cell instead.
+func (i Input) reportNativeCursor(p *Painter, x, row int) bool {
+	sink, ok := p.Advanced().Frame().(nativeCursorSink)
+	if !ok {
+		return false
+	}
+	rect := Rect{X: p.Rect().X + x, Y: p.Rect().Y + row, Width: 1, Height: 1}
+	if rect.Intersect(p.ClipRect()) == rect {
+		sink.SetNativeCursor(rect)
+	}
+	return true
+}
+
 // Input draws text that the application can edit while the input is focused.
 //
 // Value is controlled. A key press inserts or deletes at the caret, then
@@ -146,6 +167,9 @@ func (i Input) paintPlaceholder(p *Painter, size Size) {
 	if !i.Focused {
 		return
 	}
+	if i.Style.CursorNative && i.reportNativeCursor(p, offset, 0) {
+		return
+	}
 	if r, marks, ok := runeAtCell(i.Placeholder, 0); ok {
 		p.Advanced().SetCluster(offset, 0, r, marks, i.cursorStyle(base))
 	}
@@ -226,6 +250,9 @@ func (i Input) paintMultiLine(p *Painter, size Size, lines, originals []string, 
 
 func (i Input) paintCursorAt(p *Painter, offset, row int, view inputLineView, base style.Style) {
 	x := offset + view.cursorCol
+	if i.Style.CursorNative && i.reportNativeCursor(p, x, row) {
+		return
+	}
 	if r, marks, ok := runeAtCell(view.text, view.cursorCol); ok {
 		p.Advanced().SetCluster(x, row, r, marks, i.cursorStyle(base))
 		return

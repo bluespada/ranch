@@ -167,6 +167,13 @@ func (t *Terminal) ShowCursor() error {
 	return nil
 }
 
+// MarkCursorVisible records the cursor visibility without writing a sequence.
+// It keeps the hidden state in step when the engine shows or hides the cursor
+// through its frame writer instead of writeControl.
+func (t *Terminal) MarkCursorVisible(visible bool) {
+	t.hidden = !visible
+}
+
 // Close restores everything the engine changed: the cursor, the screen buffer and
 // the input mode. It is safe to call more than once.
 func (t *Terminal) Close() error {
