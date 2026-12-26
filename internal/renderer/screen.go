@@ -689,9 +689,15 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 	}
 	frame = w.closeLink(frame)
 	frame = w.closeStyle(frame)
-	frame = appendPosition(frame, max(park, 0))
+	parked := max(park, 0)
+	frame = appendPosition(frame, parked)
 	w.frame = frame
-	w.row = max(park, 0)
+	// Inline moves address rows relative to the first row of the block, and the
+	// parked row is that first row. Only the absolute sequence needs the screen row.
+	w.row = parked
+	if w.inline {
+		w.row = 0
+	}
 	w.col = 0
 	w.wrapped = false
 	return w.flush()
@@ -749,7 +755,9 @@ func (w *Writer) WriteRowsAt(next *Buffer, from, rows, top int) error {
 			frame = appendCSI(frame, rows-1, 'A')
 		}
 		frame = append(frame, '\r')
-		w.row = top
+		// The terminal is parked on the block's first row, which inline moves
+		// count as row zero.
+		w.row = 0
 		w.col = 0
 	}
 	w.frame = frame
