@@ -4,12 +4,13 @@ import "sync"
 
 // dependency is one store selection a scope read.
 type dependency struct {
-	store    any
-	read     func() (any, bool)
-	changed  func(any) bool
-	version  uint64
-	selected any
-	volatile bool
+	store      any
+	read       func() (any, bool)
+	changed    func(any) bool
+	changedNow func() bool
+	version    uint64
+	selected   any
+	volatile   bool
 }
 
 // changedSelection reports whether the dependency differs from its recorded
@@ -18,6 +19,9 @@ type dependency struct {
 func (d dependency) changedSelection() bool {
 	if store, ok := d.store.(interface{ Version() uint64 }); ok && store.Version() == d.version {
 		return false
+	}
+	if d.changedNow != nil && d.read != nil {
+		return d.changedNow()
 	}
 	current, ok := d.read()
 	if !ok || d.volatile {

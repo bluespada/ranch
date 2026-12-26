@@ -202,8 +202,10 @@ func (b Box) Paint(p *Painter) {
 		}
 	}
 	cursor := start
-	placements := takePlacements(p.env.layout, len(b.Children))
+	reserve := min(count, max(mainAvailable+1, 1))
+	placements := takePlacements(p.env.layout, reserve)
 	defer putPlacements(p.env.layout, placements)
+	clip := p.ClipRect()
 	for i, child := range b.Children {
 		if i > 0 {
 			cursor += gap + gapExtra
@@ -218,7 +220,19 @@ func (b Box) Paint(p *Painter) {
 		} else {
 			cursor += childSize.Height
 		}
-		placements = append(placements, boxPlacement{child: child, rect: rect})
+		absolute := Rect{X: p.Rect().X + rect.X, Y: p.Rect().Y + rect.Y, Width: rect.Width, Height: rect.Height}
+		if !absolute.Intersect(clip).Empty() {
+			placements = append(placements, boxPlacement{child: child, rect: rect})
+		}
+		// Children advance along the main axis in order, so once a child starts
+		// past the clip end every later child is outside too.
+		if row {
+			if absolute.X >= clip.X+clip.Width {
+				break
+			}
+		} else if absolute.Y >= clip.Y+clip.Height {
+			break
+		}
 	}
 	if pool := p.parallelPaintPool(placements); pool != nil {
 		active := make([]boxPlacement, 0, len(placements))

@@ -2,6 +2,7 @@ package ranch
 
 import (
 	"sync"
+	"unsafe"
 
 	"github.com/bluespada/ranch/pkg/element"
 	pkginput "github.com/bluespada/ranch/pkg/input"
@@ -259,4 +260,16 @@ func (v listItems) ItemExtent(i int) int {
 		return 0
 	}
 	return max(v.list.RowHeight, 0)
+}
+
+// VirtualCacheKey identifies this list's row builder for the layout cache. A
+// ListView with a dynamic RowHeight has its extents measured for the whole
+// list; keying the cache by the row function value keeps those offsets across
+// frames while the cached tree holds the same builder, and a rebuilt list gets
+// a fresh closure and therefore a fresh key.
+func (v listItems) VirtualCacheKey() uintptr {
+	if v.list.Row == nil {
+		return 0
+	}
+	return *(*uintptr)(unsafe.Pointer(&v.list.Row))
 }

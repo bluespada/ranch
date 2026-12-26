@@ -977,10 +977,23 @@ func ownFocusedInput(node element.Node) (element.Input, bool) {
 }
 
 // focusedInputPath walks the tree in the same order as focusedInput and also
-// reports the child-index path to the focused input.
+// reports the child-index path to the focused input. It allocates a fresh path
+// per call; the engine uses focusedInputWalk with a reused scratch slice.
 func focusedInputPath(node element.Node, path []int) (element.Input, []int, bool) {
+	buf := path
+	field, found, ok := focusedInputWalk(node, &buf, len(path))
+	if !ok {
+		return element.Input{}, nil, false
+	}
+	return field, found, true
+}
+
+// focusedInputWalk appends child indices into *path at depth and returns the
+// focused input and its path. The caller owns the backing slice, so a tree
+// without a focused input allocates nothing once the scratch has capacity.
+func focusedInputWalk(node element.Node, path *[]int, depth int) (element.Input, []int, bool) {
 	if field, ok := ownFocusedInput(node); ok {
-		return field, path, true
+		return field, (*path)[:depth], true
 	}
 	blocker := -1
 	for i := len(node.Children) - 1; i >= 0; i-- {
@@ -989,20 +1002,21 @@ func focusedInputPath(node element.Node, path []int) (element.Input, []int, bool
 			break
 		}
 	}
-	if blocker < 0 {
-		for i, child := range node.Children {
-			if field, childPath, ok := focusedInputPath(child, append(path, i)); ok {
-				return field, childPath, true
-			}
-		}
-		return element.Input{}, nil, false
+	first := 0
+	if blocker >= 0 {
+		first = blocker + 1
 	}
-	for i := blocker + 1; i < len(node.Children); i++ {
-		if field, childPath, ok := focusedInputPath(node.Children[i], append(path, i)); ok {
-			return field, childPath, true
+	for i := first; i < len(node.Children); i++ {
+		*path = append((*path)[:depth], i)
+		if field, found, ok := focusedInputWalk(node.Children[i], path, depth+1); ok {
+			return field, found, true
 		}
 	}
-	return focusedInputPath(node.Children[blocker], append(path, blocker))
+	if blocker >= 0 {
+		*path = append((*path)[:depth], blocker)
+		return focusedInputWalk(node.Children[blocker], path, depth+1)
+	}
+	return element.Input{}, nil, false
 }
 
 // inputEdit is the outcome of applying one key to an input.

@@ -2,6 +2,7 @@ package element
 
 import (
 	"math"
+	"sort"
 	"time"
 
 	"github.com/bluespada/ranch/pkg/style"
@@ -177,6 +178,9 @@ func (s ScrollView) contentExtent(width int, env Env) int {
 		if cached, ok := s.Child.(interface{ Extent() int }); ok && s.Style.Axis != AxisHorizontal {
 			return cached.Extent()
 		}
+		if offsets := s.cachedVirtualOffsets(virtual, width, env); offsets != nil {
+			return offsets[virtual.ItemCount()]
+		}
 		return virtualExtent(virtual, width, env, s.Style.Axis)
 	}
 	if s.Style.Axis == AxisHorizontal {
@@ -270,10 +274,43 @@ func (s ScrollView) Paint(p *Painter) {
 	if s.Style.Width > 0 && s.Style.Width < constraintWidth {
 		constraintWidth = s.Style.Width
 	}
-	contentExtent := max(s.contentExtent(constraintWidth, p.Env()), 1)
+	virtual, isVirtual := s.Child.(Virtual)
+	var offsets []int
+	cache := p.Env().layout
+	var count int
+	pooledOffsets := false
+	if isVirtual && !virtualHasFastPath(virtual, s.Style.Axis) {
+		offsets = s.cachedVirtualOffsets(virtual, constraintWidth, p.Env())
+		if offsets != nil {
+			count = virtual.ItemCount()
+		} else if cache != nil {
+			count = virtual.ItemCount()
+			offsets = takeVirtualOffsets(cache, count+1)
+			if offsets != nil {
+				offsets = buildVirtualOffsets(virtual, constraintWidth, p.Env(), s.Style.Axis, offsets)
+				pooledOffsets = true
+			}
+		}
+	}
+	contentExtent := 0
+	if offsets != nil {
+		contentExtent = max(offsets[count], 1)
+	} else {
+		contentExtent = max(s.contentExtent(constraintWidth, p.Env()), 1)
+	}
 	width := size.Width - bar
 	if bar > 0 && contentExtent > viewport && width > 0 {
-		contentExtent = max(s.contentExtent(width, p.Env()), 1)
+		if offsets != nil {
+			if pooledOffsets {
+				offsets = buildVirtualOffsets(virtual, width, p.Env(), s.Style.Axis, offsets)
+			} else {
+				offsets = s.cachedVirtualOffsets(virtual, width, p.Env())
+				count = virtual.ItemCount()
+			}
+			contentExtent = max(offsets[count], 1)
+		} else {
+			contentExtent = max(s.contentExtent(width, p.Env()), 1)
+		}
 	} else {
 		bar = 0
 		width = constraintWidth
@@ -287,10 +324,17 @@ func (s ScrollView) Paint(p *Painter) {
 	if offset != ScrollOffsetAt(p) {
 		SetScrollOffset(p, offset)
 	}
-	if virtual, ok := s.Child.(Virtual); ok {
-		s.paintVirtual(p, virtual, width, offset, viewport)
+	if isVirtual {
+		if offsets != nil {
+			s.paintVirtualOffsets(p, virtual, offsets, width, offset, viewport)
+		} else {
+			s.paintVirtual(p, virtual, width, offset, viewport)
+		}
 	} else {
 		s.paintChild(p, width, contentExtent, offset, viewport)
+	}
+	if pooledOffsets {
+		putVirtualOffsets(cache, offsets)
 	}
 	if bar > 0 {
 		now := s.now(p)
@@ -328,6 +372,91 @@ func (s ScrollView) paintChild(p *Painter, width, extent, offset, viewport int) 
 // ScrollView seek to a deep offset instead of walking every earlier item.
 type virtualOffset interface {
 	ItemOffset(i int) int
+}
+
+// virtualHasFastPath reports whether a Virtual can skip the measured prefix
+// offset scratch: either it caches its total extent or it can seek by index.
+func virtualHasFastPath(virtual Virtual, axis ScrollAxis) bool {
+	if _, ok := virtual.(interface{ Extent() int }); ok && axis != AxisHorizontal {
+		return true
+	}
+	_, ok := virtual.(virtualOffset)
+	return ok
+}
+
+// virtualKeyed is implemented by a Virtual whose prefix offsets can be cached
+// across frames. The key must stay stable while its item extents do not change
+// and differ when its data changes, such as a new row builder closure.
+type virtualKeyed interface {
+	VirtualCacheKey() uintptr
+}
+
+// cachedVirtualOffsets reports the prefix offsets for a keyed Virtual, or nil
+// when the child has no stable key.
+func (s ScrollView) cachedVirtualOffsets(virtual Virtual, width int, env Env) []int {
+	cache := env.layout
+	if cache == nil {
+		return nil
+	}
+	keyed, ok := virtual.(virtualKeyed)
+	if !ok {
+		return nil
+	}
+	key := keyed.VirtualCacheKey()
+	if key == 0 {
+		return nil
+	}
+	count := virtual.ItemCount()
+	return cache.virtualOffsets(key, virtual, count, width, s.Style.Axis, func(offsets []int) []int {
+		return buildVirtualOffsets(virtual, width, env, s.Style.Axis, offsets)
+	})
+}
+
+// buildVirtualOffsets fills offsets with the prefix extent of every item,
+// measuring only items whose ItemExtent is unknown.
+func buildVirtualOffsets(virtual Virtual, width int, env Env, axis ScrollAxis, offsets []int) []int {
+	count := virtual.ItemCount()
+	offsets[0] = 0
+	for i := 0; i < count; i++ {
+		extent := virtual.ItemExtent(i)
+		if extent <= 0 {
+			if item := virtual.Item(i); item != nil {
+				size := item.Measure(Constraints{MaxWidth: width, Env: env})
+				if axis == AxisHorizontal {
+					extent = size.Width
+				} else {
+					extent = size.Height
+				}
+			}
+		}
+		if extent < 0 {
+			extent = 0
+		}
+		offsets[i+1] = offsets[i] + extent
+	}
+	return offsets
+}
+
+// paintVirtualOffsets paints the items intersecting the viewport using the
+// measured prefix offsets, so a dynamic list seeks without walking and
+// measuring every earlier item during paint.
+func (s ScrollView) paintVirtualOffsets(p *Painter, virtual Virtual, offsets []int, width, offset, viewport int) {
+	count := len(offsets) - 1
+	start := sort.Search(count, func(i int) bool {
+		return offsets[i+1] >= offset
+	})
+	for i := start; i < count; i++ {
+		cursor := offsets[i]
+		extent := offsets[i+1] - cursor
+		if cursor+extent >= offset && cursor < offset+viewport {
+			if item := virtual.Item(i); item != nil {
+				s.paintVirtualItem(p, item, cursor-offset, extent, width, viewport)
+			}
+		}
+		if offsets[i+1] >= offset+viewport {
+			break
+		}
+	}
 }
 
 // paintVirtual paints only items intersecting the viewport, plus one item of

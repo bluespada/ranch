@@ -156,9 +156,9 @@ func gapTotal(n, gap int) int {
 // child that reaches its min or max gives its unused share back, which is
 // redistributed among the remaining weighted children.
 func distributeFlex(children []Element, sizes []Size, row bool, delta int, growing bool) {
-	var buffers [2][64]int
-	weighted := buffers[0][:0]
-	if len(children) > len(buffers[0]) {
+	var stack [64]int
+	weighted := stack[:0]
+	if len(children) > len(stack) {
 		weighted = make([]int, 0, len(children))
 	}
 	for i, child := range children {
@@ -166,10 +166,10 @@ func distributeFlex(children []Element, sizes []Size, row bool, delta int, growi
 			weighted = append(weighted, i)
 		}
 	}
-	slot := 0
 	// Give each weighted child its floored share, then hand the leftover cells
 	// to the weighted children in order. A child at its bound cannot take its
 	// share, so redistribute that share among the remaining weighted children.
+	// Surviving children are compacted in place over the ones that already ran.
 	for delta > 0 && len(weighted) > 0 {
 		var weightSum int64
 		for _, i := range weighted {
@@ -179,11 +179,7 @@ func distributeFlex(children []Element, sizes []Size, row bool, delta int, growi
 		if weightSum <= 0 {
 			return
 		}
-		slot ^= 1
-		active := buffers[slot][:0]
-		if len(weighted) > len(buffers[slot]) {
-			active = make([]int, 0, len(weighted))
-		}
+		active := 0
 		allocated := 0
 		for _, i := range weighted {
 			weight, _ := flexWeight(children[i], growing)
@@ -193,17 +189,19 @@ func distributeFlex(children []Element, sizes []Size, row bool, delta int, growi
 			next := clampFlex(row, children[i], current+sign(growing)*share)
 			applied := next - current
 			if sign(growing)*applied > 0 {
-				active = append(active, i)
+				weighted[active] = i
+				active++
 				allocated += abs(applied)
 			}
 			sizes[i] = setMainSize(row, sizes[i], next)
 		}
-		for allocated < delta && len(active) > 0 {
+		for allocated < delta && active > 0 {
 			progress := false
-			for _, i := range active {
+			for k := 0; k < active; k++ {
 				if allocated == delta {
 					break
 				}
+				i := weighted[k]
 				current := mainSize(row, sizes[i])
 				next := clampFlex(row, children[i], current+sign(growing))
 				if applied := next - current; sign(growing)*applied > 0 {
@@ -220,7 +218,7 @@ func distributeFlex(children []Element, sizes []Size, row bool, delta int, growi
 			return
 		}
 		delta = max(delta-allocated, 0)
-		weighted = active
+		weighted = weighted[:active]
 	}
 }
 

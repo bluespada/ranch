@@ -16,6 +16,7 @@ type storeRead struct {
 	version     uint64
 	selected    any
 	read        func() (any, bool)
+	differs     func() bool
 	versionOnly bool
 	volatile    bool
 }
@@ -28,6 +29,9 @@ func (r storeRead) changed() bool {
 	}
 	if r.versionOnly || r.volatile {
 		return true
+	}
+	if r.differs != nil {
+		return r.differs()
 	}
 	current, ok := r.read()
 	if !ok {

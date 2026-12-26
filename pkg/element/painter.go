@@ -60,6 +60,10 @@ type Painter struct {
 	parent          *Painter
 	childIndex      int
 	cachedInputPath []int
+	// self is the element interface this painter was created for, when it was
+	// reached through Child or ChildClipped. Elements that register themselves
+	// for replay reuse it instead of boxing their value again.
+	self Element
 	// scrollStore is the application-owned offset store attached to this
 	// painter by SetScrollOffsetStore. Child painters start without it, so a
 	// nested view never inherits the outer store.
@@ -208,6 +212,12 @@ func ResetPainter(p *Painter, frame Frame, r Rect, env Env) *Painter {
 	p.updateFastSet()
 	p.pendingX = -1
 	return p
+}
+
+// animationOverlay reports the overlay a painter applies to its cells. Animate
+// records it so the engine can replay the element into a fresh painter later.
+func (p *Painter) animationOverlay() (style.Style, bool) {
+	return p.overlay, p.hasOverlay
 }
 
 // updateFastSet refreshes the cached state the Set fast path depends on.
@@ -412,6 +422,7 @@ func (p *Painter) paintDetached(child Element, rect Rect) detachedPaint {
 	size := p.frame.Size()
 	recorder := &paintRecorder{width: size.Width, height: size.Height}
 	sub := NewPainterIn(recorder, absolute, env)
+	sub.self = child
 	sub.clip = clip
 	sub.fullClip = clip == absolute
 	sub.damage = p.damage
@@ -505,6 +516,7 @@ func (p *Painter) Child(child Element, rect Rect) {
 		drag:         p.env.drag,
 	}
 	sub := p.newChild(absolute, clip, env)
+	sub.self = child
 	child.Paint(sub)
 	sub.flushPending()
 	p.children = append(p.children, Node{
@@ -590,6 +602,7 @@ func (p *Painter) ChildClipped(child Element, rect, clip Rect) {
 		drag:         p.env.drag,
 	}
 	sub := p.newChild(absolute, clipAbsolute, env)
+	sub.self = child
 	child.Paint(sub)
 	sub.flushPending()
 	p.children = append(p.children, Node{

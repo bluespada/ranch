@@ -47,6 +47,15 @@ func (s *storeSelection[S]) changed(current any) bool {
 	if !ok {
 		return true
 	}
+	return s.changedValue(value)
+}
+
+// changedValue is changed for a typed current value, so a selector check does
+// not box the value into an interface just to compare it.
+func (s *storeSelection[S]) changedValue(value S) bool {
+	if s.volatile {
+		return true
+	}
 	if s.equal != nil {
 		return !s.equal(s.value, value)
 	}

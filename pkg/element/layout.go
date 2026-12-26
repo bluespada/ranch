@@ -9,18 +9,45 @@ import (
 // to one runtime. Its maps are locked so independent pure subtrees can be
 // measured on the engine's worker pool.
 type LayoutCache struct {
-	mu         sync.Mutex
-	wraps      map[wrapKey]wrappedText
-	spans      map[spanLayoutKey]spanLayout
-	pool       WorkerPool
-	sizes      [][]Size
-	placements [][]boxPlacement
+	mu           sync.Mutex
+	wraps        map[wrapKey]wrappedText
+	spans        map[spanLayoutKey]spanLayout
+	pool         WorkerPool
+	sizes        [][]Size
+	placements   [][]boxPlacement
+	offsets      [][]int
+	virtual      map[virtualCacheKey]virtualCacheEntry
+	virtualBytes int
 }
 
+type virtualCacheKey struct {
+	id    uintptr
+	count int
+}
+
+type virtualCacheEntry struct {
+	hold    any
+	width   int
+	axis    ScrollAxis
+	offsets []int
+}
+
+// Pooled scratch is bounded by bytes rather than child count, so a large box
+// reuses its measure and placement buffers while total retained scratch stays
+// within a frame-sized budget.
+const (
+	maxPooledSizeBytes        = 2 << 20
+	maxPooledSizes            = maxPooledSizeBytes / 16
+	maxPooledPlacementBytes   = 2 << 20
+	maxPooledPlacements       = maxPooledPlacementBytes / 48
+	maxPooledSizesDefaultCap  = 64
+	maxPooledPlacementsDefCap = 64
+)
+
 // takeSizes borrows a reusable measure buffer from the cache so a box measure
-// does not allocate on every frame.
+// does not allocate on every frame, growing the buffer to the child count.
 func takeSizes(cache *LayoutCache, n int) []Size {
-	if cache == nil || n > 64 {
+	if cache == nil || n > maxPooledSizes {
 		return make([]Size, n)
 	}
 	cache.mu.Lock()
@@ -29,14 +56,20 @@ func takeSizes(cache *LayoutCache, n int) []Size {
 		buf := cache.sizes[last]
 		cache.sizes = cache.sizes[:last]
 		cache.mu.Unlock()
-		return buf[:n]
+		if cap(buf) >= n {
+			return buf[:n]
+		}
+		cache.mu.Lock()
+		cache.sizes = append(cache.sizes, buf[:0])
+		cache.mu.Unlock()
+		return make([]Size, max(n, maxPooledSizesDefaultCap))[:n]
 	}
 	cache.mu.Unlock()
-	return make([]Size, 64)[:n]
+	return make([]Size, max(n, maxPooledSizesDefaultCap))[:n]
 }
 
 func putSizes(cache *LayoutCache, buf []Size) {
-	if cache == nil || cap(buf) == 0 || cap(buf) > 64 {
+	if cache == nil || cap(buf) == 0 || cap(buf) > maxPooledSizes {
 		return
 	}
 	cache.mu.Lock()
@@ -45,7 +78,7 @@ func putSizes(cache *LayoutCache, buf []Size) {
 }
 
 func takePlacements(cache *LayoutCache, n int) []boxPlacement {
-	if cache == nil || n > 64 {
+	if cache == nil || n > maxPooledPlacements {
 		return make([]boxPlacement, 0, n)
 	}
 	cache.mu.Lock()
@@ -54,19 +87,98 @@ func takePlacements(cache *LayoutCache, n int) []boxPlacement {
 		buf := cache.placements[last]
 		cache.placements = cache.placements[:last]
 		cache.mu.Unlock()
-		return buf[:0]
+		if cap(buf) >= n {
+			return buf[:0]
+		}
+		cache.mu.Lock()
+		cache.placements = append(cache.placements, buf[:0])
+		cache.mu.Unlock()
+		return make([]boxPlacement, 0, max(n, maxPooledPlacementsDefCap))
 	}
 	cache.mu.Unlock()
-	return make([]boxPlacement, 0, 64)
+	return make([]boxPlacement, 0, max(n, maxPooledPlacementsDefCap))
 }
 
 func putPlacements(cache *LayoutCache, buf []boxPlacement) {
-	if cache == nil || cap(buf) == 0 || cap(buf) > 64 {
+	if cache == nil || cap(buf) == 0 || cap(buf) > maxPooledPlacements {
 		return
 	}
 	cache.mu.Lock()
 	cache.placements = append(cache.placements, buf[:0])
 	cache.mu.Unlock()
+}
+
+const maxPooledOffsets = maxPooledSizeBytes / 8
+
+// takeVirtualOffsets borrows a prefix-offset buffer for n+1 entries.
+func takeVirtualOffsets(cache *LayoutCache, n int) []int {
+	if cache == nil || n > maxPooledOffsets {
+		return nil
+	}
+	cache.mu.Lock()
+	if len(cache.offsets) > 0 {
+		last := len(cache.offsets) - 1
+		buf := cache.offsets[last]
+		cache.offsets = cache.offsets[:last]
+		cache.mu.Unlock()
+		if cap(buf) >= n {
+			return buf[:n]
+		}
+		cache.mu.Lock()
+		cache.offsets = append(cache.offsets, buf[:0])
+		cache.mu.Unlock()
+		return make([]int, max(n, maxPooledSizesDefaultCap))[:n]
+	}
+	cache.mu.Unlock()
+	return make([]int, max(n, maxPooledSizesDefaultCap))[:n]
+}
+
+func putVirtualOffsets(cache *LayoutCache, buf []int) {
+	if cache == nil || cap(buf) == 0 || cap(buf) > maxPooledOffsets {
+		return
+	}
+	cache.mu.Lock()
+	cache.offsets = append(cache.offsets, buf[:0])
+	cache.mu.Unlock()
+}
+
+// virtualOffsets returns cached prefix offsets for a keyed Virtual, rebuilding
+// them with build when the width, axis, count, or cache generation changed.
+const (
+	maxVirtualCacheEntries = 32
+	maxVirtualCacheBytes   = 4 << 20
+)
+
+func (c *LayoutCache) virtualOffsets(key uintptr, hold any, count, width int, axis ScrollAxis, build func([]int) []int) []int {
+	if c == nil || key == 0 || count < 0 {
+		return nil
+	}
+	ckey := virtualCacheKey{id: key, count: count}
+	c.mu.Lock()
+	entry, ok := c.virtual[ckey]
+	c.mu.Unlock()
+	if ok && entry.width == width && entry.axis == axis && len(entry.offsets) == count+1 {
+		return entry.offsets
+	}
+	offsets := entry.offsets
+	if !ok || cap(offsets) < count+1 {
+		offsets = make([]int, count+1)
+	} else {
+		offsets = offsets[:count+1]
+	}
+	offsets = build(offsets)
+	c.mu.Lock()
+	if ok {
+		c.virtualBytes -= cap(entry.offsets) * 8
+	}
+	if len(c.virtual) >= maxVirtualCacheEntries || c.virtualBytes+cap(offsets)*8 > maxVirtualCacheBytes {
+		c.virtual = make(map[virtualCacheKey]virtualCacheEntry)
+		c.virtualBytes = 0
+	}
+	c.virtual[ckey] = virtualCacheEntry{hold: hold, width: width, axis: axis, offsets: offsets}
+	c.virtualBytes += cap(offsets) * 8
+	c.mu.Unlock()
+	return offsets
 }
 
 // WorkerPool runs independent layout tasks on the engine's fixed workers.
@@ -125,8 +237,9 @@ type spanLayout struct {
 // NewLayoutCache returns an empty layout cache.
 func NewLayoutCache() *LayoutCache {
 	return &LayoutCache{
-		wraps: make(map[wrapKey]wrappedText),
-		spans: make(map[spanLayoutKey]spanLayout),
+		wraps:   make(map[wrapKey]wrappedText),
+		spans:   make(map[spanLayoutKey]spanLayout),
+		virtual: make(map[virtualCacheKey]virtualCacheEntry),
 	}
 }
 

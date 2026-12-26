@@ -36,6 +36,18 @@ type Cell struct {
 // blank is the content of an empty cell.
 var blank = Cell{Rune: ' '}
 
+// AnimationRecord is the painter context of one Animate element painted into a
+// buffer, recorded so the engine can replay only the animated element into the
+// next frame without walking or measuring the rest of the tree.
+type AnimationRecord struct {
+	Element    element.Element
+	Rect       element.Rect
+	Clip       element.Rect
+	Env        element.Env
+	Overlay    style.Style
+	HasOverlay bool
+}
+
 // Buffer is a grid of cells: the frame the engine paints into. It implements
 // element.Frame.
 type Buffer struct {
@@ -111,6 +123,52 @@ type Buffer struct {
 	// changedExact reports that no cell was written more than once this frame,
 	// so the changed bitset already gives the exact changed bounds.
 	changedExact bool
+	// animations records the Animate elements painted this frame so the engine
+	// can replay only them on later animation frames.
+	animations []AnimationRecord
+	// suppressAnimations disables recording while the engine replays the
+	// previously recorded Animate elements, so replay allocates nothing.
+	suppressAnimations bool
+}
+
+// SetAnimationRecording enables or disables recording Animate contexts. The
+// engine disables it during replay and enables it for a full paint.
+func (b *Buffer) SetAnimationRecording(on bool) {
+	b.suppressAnimations = !on
+}
+
+// RecordingAnimations reports whether Animate contexts are recorded.
+func (b *Buffer) RecordingAnimations() bool {
+	return !b.suppressAnimations
+}
+
+// AddAnimation records one painted Animate element.
+func (b *Buffer) AddAnimation(el element.Element, rect, clip element.Rect, env element.Env, overlay style.Style, hasOverlay bool) {
+	b.animations = append(b.animations, AnimationRecord{
+		Element: el, Rect: rect, Clip: clip, Env: env, Overlay: overlay, HasOverlay: hasOverlay,
+	})
+}
+
+// ResetAnimations drops the Animate records collected for the current frame.
+func (b *Buffer) ResetAnimations() {
+	b.animations = b.animations[:0]
+}
+
+// Animations reports the Animate elements recorded for the current frame.
+func (b *Buffer) Animations() []AnimationRecord {
+	return b.animations
+}
+
+// KeepPaintedFrom marks the cells painted in previous as painted in b too, so
+// FinishFrame keeps them instead of clearing cells a partial replay skipped.
+func (b *Buffer) KeepPaintedFrom(previous *Buffer) {
+	if previous == nil {
+		return
+	}
+	words := min(len(b.painted), len(previous.painted))
+	for i := 0; i < words; i++ {
+		b.painted[i] |= previous.painted[i]
+	}
 }
 
 // NewBuffer returns a width by height buffer of blank cells.
@@ -261,6 +319,7 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 	}
 	b.tracked = true
 	b.preparePrevious = previous
+	b.animations = b.animations[:0]
 	b.prevExtents = nil
 	if previous != nil && previous != b && sameSize {
 		b.prevExtents = previous.cacheExtents()

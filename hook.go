@@ -79,6 +79,12 @@ type storeReader struct {
 	read      any
 	current   func() (any, bool)
 	changed   func(any) bool
+	// differs compares the current store selection with the recorded one
+	// without boxing it through any.
+	differs func() bool
+	// scratch is a *S the differs closure reuses, so reading the current
+	// selection does not escape a local value to the heap.
+	scratch any
 }
 
 // frameSession is the session of the frame being rendered. The render goroutine
@@ -130,6 +136,8 @@ func (s *session) noteStore[T, S any](store *Store[T], version uint64, value S, 
 		slot.read = nil
 		slot.current = nil
 		slot.changed = selection.changed
+		slot.differs = nil
+		slot.scratch = nil
 	}
 	selection.set(value, equal, versionOnly)
 	if slot.current == nil {
@@ -159,11 +167,26 @@ func (s *session) noteStore[T, S any](store *Store[T], version uint64, value S, 
 		version:     version,
 		selected:    selection,
 		read:        current,
+		differs:     slot.differs,
 		versionOnly: versionOnly,
 		volatile:    versionOnly,
 	})
+	if versionOnly || selector == nil {
+		slot.differs = nil
+	} else if slot.differs == nil {
+		typedRead := slot.read.(func(*S))
+		latest, _ := slot.scratch.(*S)
+		if latest == nil {
+			latest = new(S)
+			slot.scratch = latest
+		}
+		slot.differs = func() bool {
+			typedRead(latest)
+			return selection.changedValue(*latest)
+		}
+	}
 	if s.deps != nil {
-		d := dependency{store: store, version: version, selected: selection, read: current, changed: slot.changed}
+		d := dependency{store: store, version: version, selected: selection, read: current, changed: slot.changed, changedNow: slot.differs}
 		s.deps.add(d)
 	}
 	s.mu.Unlock()
@@ -199,6 +222,27 @@ func beginFrame(env Env) *session {
 	session := &session{env: env}
 	frameSession.Store(session)
 	return session
+}
+
+// beginFrameReuse opens a frame session reusing next when the runtime keeps one
+// across frames, so a steady frame prepares without allocating a session.
+func beginFrameReuse(env Env, next *session) *session {
+	if next == nil {
+		next = &session{}
+	}
+	next.mu.Lock()
+	next.env = env
+	next.stores = next.stores[:0]
+	next.motions = nil
+	next.wake = nil
+	next.deps = nil
+	next.scopeTree = nil
+	next.scope = nil
+	next.payload = nil
+	next.parent = nil
+	next.mu.Unlock()
+	frameSession.Store(next)
+	return next
 }
 
 // beginScopeSession opens the hook session for one scope build. It inherits the

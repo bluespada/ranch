@@ -75,6 +75,22 @@ func (v unknownExtentList) ItemCount() int                           { return v.
 func (v unknownExtentList) Item(i int) element.Element               { return tallVirtualItem{index: i} }
 func (v unknownExtentList) ItemExtent(i int) int                     { return 0 }
 
+type keyedUnknownExtentList struct {
+	count int
+	key   uintptr
+	calls *int
+}
+
+func (v keyedUnknownExtentList) Measure(element.Constraints) element.Size { return element.Size{} }
+func (v keyedUnknownExtentList) Paint(*element.Painter)                   {}
+func (v keyedUnknownExtentList) ItemCount() int                           { return v.count }
+func (v keyedUnknownExtentList) ItemExtent(i int) int                     { return 0 }
+func (v keyedUnknownExtentList) VirtualCacheKey() uintptr                 { return v.key }
+func (v keyedUnknownExtentList) Item(i int) element.Element {
+	*v.calls++
+	return tallVirtualItem{index: i}
+}
+
 func TestVirtualScrollPaint(t *testing.T) {
 	t.Run("should_auto_virtualize_a_virtual_child", func(t *testing.T) {
 		var built []int
@@ -130,6 +146,46 @@ func TestVirtualScrollPaint(t *testing.T) {
 		}
 		if got := frame.row(2); got != "t01" {
 			t.Fatalf("row 2 = %q, want t01 at its measured offset", got)
+		}
+	})
+
+	t.Run("should_paint_unknown_extents_with_a_layout_cache", func(t *testing.T) {
+		store := &intStore{value: 4}
+		view := scrollViewAt(store, element.ScrollStyle{Height: 4}, unknownExtentList{count: 5})
+		frame := newFrameRecorder(3, 4)
+		env := element.WithLayoutCache(paintEnv(nil, 3, 4), element.NewLayoutCache())
+		painter := element.NewPainterIn(frame, element.Rect{Width: 3, Height: 4}, env)
+		view.Paint(painter)
+		if got := frame.row(0); got != "t02" {
+			t.Fatalf("row 0 = %q, want t02 at offset 4", got)
+		}
+		if got := frame.row(2); got != "t03" {
+			t.Fatalf("row 2 = %q, want t03 at its measured offset", got)
+		}
+	})
+
+	t.Run("should_cache_unknown_extents_across_frames_for_a_keyed_virtual", func(t *testing.T) {
+		calls := 0
+		virtual := keyedUnknownExtentList{count: 5, key: 42, calls: &calls}
+		view := element.ScrollView{Style: element.ScrollStyle{Height: 4}, Child: virtual}
+		cache := element.NewLayoutCache()
+		env := element.WithLayoutCache(paintEnv(nil, 3, 4), cache)
+
+		first := newFrameRecorder(3, 4)
+		view.Paint(element.NewPainterIn(first, element.Rect{Width: 3, Height: 4}, env))
+		firstCalls := calls
+		if firstCalls <= 5 {
+			t.Fatalf("first paint item calls = %d, want all items measured", firstCalls)
+		}
+
+		calls = 0
+		second := newFrameRecorder(3, 4)
+		view.Paint(element.NewPainterIn(second, element.Rect{Width: 3, Height: 4}, env))
+		if calls > 3 {
+			t.Fatalf("second paint item calls = %d, want only visible items", calls)
+		}
+		if got := second.row(0); got != "t00" {
+			t.Fatalf("second row 0 = %q, want t00", got)
 		}
 	})
 

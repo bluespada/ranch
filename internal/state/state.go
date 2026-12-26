@@ -9,6 +9,51 @@ import (
 	"github.com/bluespada/ranch/pkg/screen"
 )
 
+// Terminal and frame bounds. The kernel winsize fields are uint16, but a
+// reported 65535x65535 would ask for gigabytes before any paint. These limits
+// keep a bogus or unusually large terminal from turning into an allocation
+// storm while staying above real displays and emulator caps such as libvterm's
+// 1000 columns.
+const (
+	// MaxColumns is the widest viewport ranch accepts.
+	MaxColumns = 4096
+	// MaxRows is the tallest viewport ranch accepts.
+	MaxRows = 4096
+	// MaxCells bounds one frame buffer; two buffers and their tracking stay in
+	// the tens of megabytes.
+	MaxCells = 1_000_000
+	// MaxInlineRows bounds the content rows rendered inline so terminal
+	// scrollback keeps the visible window bounded.
+	MaxInlineRows = 2000
+)
+
+// ClampSize bounds a viewport to the terminal limits and the frame cell budget.
+func ClampSize(width, height int) (int, int) {
+	if width > MaxColumns {
+		width = MaxColumns
+	}
+	if height > MaxRows {
+		height = MaxRows
+	}
+	if width > 0 && height > 0 && width*height > MaxCells {
+		height = max(MaxCells/width, 1)
+	}
+	return width, height
+}
+
+// ClampInlineHeight bounds the rendered height of an inline frame by the inline
+// row cap and the frame cell budget at width.
+func ClampInlineHeight(width, height int) int {
+	limit := MaxInlineRows
+	if width > 0 {
+		limit = min(limit, max(MaxCells/width, 1))
+	}
+	if height > limit {
+		return limit
+	}
+	return height
+}
+
 // Runtime is the mutable state of one engine run.
 //
 // The engine owns it from the goroutine that runs the frame loop. RequestQuit and
@@ -22,6 +67,7 @@ type Runtime struct {
 
 // New returns a runtime that draws with mode into a width by height viewport.
 func New(mode screen.Mode, width, height int) *Runtime {
+	width, height = ClampSize(width, height)
 	return &Runtime{mode: mode, size: element.Size{Width: width, Height: height}}
 }
 
@@ -47,6 +93,7 @@ func (r *Runtime) Size() element.Size {
 
 // Resize records a new viewport size and reports whether it changed.
 func (r *Runtime) Resize(width, height int) bool {
+	width, height = ClampSize(width, height)
 	next := element.Size{Width: width, Height: height}
 	if next == r.size {
 		return false

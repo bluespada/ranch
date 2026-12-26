@@ -146,6 +146,15 @@ type Runtime struct {
 	// prevScopeRects reuses the rect snapshot between frames so scope damage
 	// checking does not allocate a map per frame.
 	prevScopeRects []scopeRect
+	// frameSession is the reusable hook session of the frame being prepared.
+	frameSession *session
+	// frameState is the reusable scope check state of one frame.
+	frameState scopeFrame
+	// rectsScratch backs PrepareResult.Rects until the engine copies it.
+	rectsScratch []element.Rect
+	// wake is the engine's state-wake callback bound once, so preparing a frame
+	// does not allocate a method value.
+	wake func()
 }
 
 // New prepares a runtime for opts.
@@ -172,6 +181,7 @@ func New(opts Options) (*Runtime, error) {
 		return nil, err
 	}
 	runtime := &Runtime{engine: prepared}
+	runtime.wake = prepared.WakeState
 	runtime.motions = newMotionSet(prepared.Wake)
 	runtime.nav = newNavigator(runtime)
 	return runtime, nil
@@ -414,7 +424,7 @@ func (r *Runtime) frameOf(component Component) func(engine.Frame) element.Elemen
 			return r.preparedTree
 		}
 		session := beginFrame(element.WithDrag(Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, frame.Drag))
-		session.setWake(r.engine.WakeState)
+		session.setWake(r.wake)
 		session.motions = r.motions
 		defer endFrame()
 		if r.motions != nil {

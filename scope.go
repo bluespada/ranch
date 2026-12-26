@@ -57,7 +57,6 @@ type Scope struct {
 
 type scopeEffects struct {
 	images  []imageUse
-	animate bool
 	motions []*motionValue
 }
 
@@ -249,7 +248,6 @@ func (s *Scope) captureCells(frame element.Frame) {
 
 func (s *Scope) captureEffects() {
 	s.effects = scopeEffects{}
-	s.effects.animate = containsAnimate(s.tree)
 	if s.deps != nil {
 		s.deps.each(func(d dependency) {
 			if motion, ok := d.store.(*motionValue); ok {
@@ -257,22 +255,6 @@ func (s *Scope) captureEffects() {
 			}
 		})
 	}
-}
-
-func containsAnimate(tree Element) bool {
-	switch value := tree.(type) {
-	case Animate:
-		return len(value.Children) > 0 && value.DurationMs > 0 && value.Transition != TransitionInstant
-	case *Animate:
-		return value != nil && len(value.Children) > 0 && value.DurationMs > 0 && value.Transition != TransitionInstant
-	case Box:
-		for _, child := range value.Children {
-			if containsAnimate(child) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // scopeFrame is the mutable state of one incremental frame.
@@ -303,11 +285,18 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 	}
 	r.scopeGeneration++
 	env := element.WithDrag(element.Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, frame.Drag)
-	sf := &scopeFrame{owner: r, env: env, viewport: frame.Viewport,
-		rect: element.Rect{Width: frame.Rect.Width, Height: frame.Rect.Height}}
+	sf := &r.frameState
+	sf.owner = r
+	sf.env = env
+	sf.viewport = frame.Viewport
+	sf.rect = element.Rect{Width: frame.Rect.Width, Height: frame.Rect.Height}
+	sf.rebuilds = sf.rebuilds[:0]
+	sf.damage = sf.damage[:0]
+	sf.full = false
 	previous := currentSession()
-	session := beginFrame(env)
-	session.setWake(r.engine.WakeState)
+	session := beginFrameReuse(env, r.frameSession)
+	r.frameSession = session
+	session.setWake(r.wake)
 	session.motions = r.motions
 	defer func() { endFrame(); frameSession.Store(previous) }()
 	if r.motions != nil {
@@ -333,8 +322,10 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 		sf.full = true
 		rootChanged = true
 	}
-	if !r.usesScopes && root.built && (root.deps == nil || root.deps.empty()) {
-		// Components without recorded dependencies always render.
+	if !frame.AnimationOnly && !r.usesScopes && root.built && (root.deps == nil || root.deps.empty()) {
+		// Components without recorded dependencies always render, except on a
+		// frame that only advances an Animate; the cached tree keeps the Animate
+		// child and its parents from revalidating.
 		root.dirty = true
 	}
 	if rootChanged {
@@ -352,14 +343,16 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 	r.preparedTree = root.tree
 	frames := len(sf.rebuilds) > 0 || sf.full || rootChanged
 	if !sf.full {
-		sf.damage = append(sf.damage, movedScopeRects(previousRects, root, r.scopeGeneration)...)
+		sf.damage = movedScopeRects(previousRects, root, r.scopeGeneration, sf.damage)
 	}
 	full := sf.full || rootChanged
+	r.rectsScratch = append(r.rectsScratch[:0], sf.damage...)
 	result := engine.PrepareResult{
 		Frames: frames,
 		Full:   full,
+		Stable: len(sf.rebuilds) == 0 && !full,
 		Tree:   root.tree,
-		Rects:  slices.Clone(sf.damage),
+		Rects:  r.rectsScratch,
 	}
 	if !full && len(sf.rebuilds) > 0 {
 		result.Retained = r.retainedScopes(root, sf)
@@ -422,10 +415,9 @@ func (r *Runtime) scopeRects(root *Scope, generation uint64) []scopeRect {
 	return out
 }
 
-// movedScopeRects reports old and new rects for scopes whose geometry changed.
+// movedScopeRects appends old and new rects for scopes whose geometry changed.
 // It runs after the rebuild pass, so the current rect is already up to date.
-func movedScopeRects(previous []scopeRect, root *Scope, generation uint64) []element.Rect {
-	var damage []element.Rect
+func movedScopeRects(previous []scopeRect, root *Scope, generation uint64, damage []element.Rect) []element.Rect {
 	var walk func(*Scope)
 	walk = func(s *Scope) {
 		if s == nil || s.removed {

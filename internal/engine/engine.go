@@ -22,6 +22,7 @@ import (
 	pkginput "github.com/bluespada/ranch/pkg/input"
 	prettyerrors "github.com/bluespada/ranch/pkg/pretty-errors"
 	"github.com/bluespada/ranch/pkg/screen"
+	"github.com/bluespada/ranch/pkg/style"
 )
 
 // DefaultMaxFPS is the frame rate the engine draws at when the application does
@@ -78,6 +79,9 @@ type Plan struct {
 	Tree    element.Element
 	Regions []element.Rect
 	Full    bool
+	// Stable reports that the prepared tree is the cached previous tree with no
+	// scope rebuild, so its measure is unchanged when the viewport is the same.
+	Stable bool
 }
 
 // RetainedCells records the painted cells of a scope that was skipped in the
@@ -103,6 +107,8 @@ type PrepareResult struct {
 	Retained []RetainedCells
 	Full     bool
 	Frames   bool
+	// Stable reports that no scope rebuilt and the cached tree is unchanged.
+	Stable bool
 }
 
 // RequestQuit asks the loop to stop after the current frame, the same way a
@@ -141,6 +147,9 @@ type Frame struct {
 	Drag *element.DragState
 	// Mode is the screen mode the frame is drawn with.
 	Mode screen.Mode
+	// AnimationOnly reports that a timer-only animation frame asked for this
+	// draw; no input, wake, resize, or state invalidation changed the tree.
+	AnimationOnly bool
 }
 
 // Config configures one engine run.
@@ -231,6 +240,9 @@ type Engine struct {
 	focusActive bool
 	// focusPath is the child-index path to the focused input on the last frame.
 	focusPath []int
+	// focusScratch backs the focused-input walk so a tree with or without a
+	// focused input allocates no path slice per node.
+	focusScratch []int
 	// defaultCursor is the caret the engine owns for a focused Input whose
 	// Cursor is nil.
 	defaultCursor element.InputCursor
@@ -365,6 +377,16 @@ type Engine struct {
 	// painter is the root painter reused across frames, keeping its arena and
 	// node slice capacity so a steady frame does not allocate them.
 	painter *element.Painter
+	// replayPainter paints only animated elements on a stable frame, with its
+	// own arena so the full-frame node tree stays intact for hit testing.
+	replayPainter *element.Painter
+	// animations holds the Animate contexts recorded by the last painted frame.
+	animations []renderer.AnimationRecord
+	// measuredSize caches the last tree measure so a stable frame skips it.
+	measuredSize     element.Size
+	measuredViewport element.Size
+	measuredMode     screen.Mode
+	measuredValid    bool
 	// cursorSource is the input cursor source bound once for the frame env.
 	cursorSource element.InputCursorSource
 	// readerDone closes when the input reader goroutine exits, so stop can wait
@@ -631,6 +653,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 	var lastFrame time.Time
 	dirty := true
 	immediate := false
+	animationOnly := false
 	for !e.state.Quitting() {
 		e.applyPendingMode()
 		e.applyPendingScroll()
@@ -652,6 +675,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 				e.viewDamage = e.consumeViewDamage()
 				if hooks.Prepare != nil {
 					frame := e.pendingFrame(delta)
+					frame.AnimationOnly = animationOnly && !forced && !e.mustDraw()
 					animating := e.animating(hooks)
 					result := hooks.Prepare(frame)
 					build = result.Tree == nil
@@ -667,7 +691,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 						regions := append(e.regionsScratch[:0], result.Rects...)
 						regions = append(regions, e.viewDamage...)
 						e.regionsScratch = regions
-						plan = Plan{Tree: result.Tree, Regions: regions, Full: result.Full}
+						plan = Plan{Tree: result.Tree, Regions: regions, Full: result.Full, Stable: result.Stable}
 						for _, block := range result.Retained {
 							e.retained = append(e.retained, retainedCells{
 								rect: block.Rect, width: block.Width, raw: block.Raw, cells: block.Cells, marks: block.Marks,
@@ -687,7 +711,9 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 					return err
 				}
 				_ = e.applyFocusedInput()
-				dirty = e.animating(hooks) || e.smoothScrollActive()
+				animating := e.animating(hooks)
+				dirty = animating || e.smoothScrollActive()
+				animationOnly = animating && !e.smoothScrollActive()
 				immediate = false
 				stopTimer()
 				continue
@@ -734,6 +760,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 			e.forceDraw.Store(true)
 			dirty = true
 			immediate = true
+			animationOnly = false
 		case <-e.events.wake:
 			pending := e.events.drain()
 			if len(pending) == 0 {
@@ -747,6 +774,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 			}
 			dirty = true
 			immediate = true
+			animationOnly = false
 		case <-resizes:
 			// Coalesce a window-drag burst into one forced repaint.
 			drainResize(resizes)
@@ -754,20 +782,25 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 			e.resize()
 			dirty = true
 			immediate = true
+			animationOnly = false
 		case <-e.manualResize:
 			e.resize()
 			dirty = true
 			immediate = true
+			animationOnly = false
 		case <-e.wake:
 			dirty = true
 			immediate = true
+			animationOnly = false
 		case <-e.stateWake:
 			dirty = true
 			immediate = true
+			animationOnly = false
 		case report := <-e.colors:
 			if e.applySelectionColor(report) && e.selection != nil {
 				e.viewRevision++
 				dirty = true
+				animationOnly = false
 			}
 		}
 	}
@@ -859,6 +892,7 @@ func (e *Engine) start() error {
 	}
 	e.pendingMode.Store(-1)
 	mode := screen.Resolve(requested, e.output)
+	size.Width, size.Height = state.ClampSize(size.Width, size.Height)
 	e.state = state.New(mode, size.Width, size.Height)
 	e.statePtr.Store(e.state)
 	e.effective.Store(int32(mode))
@@ -1081,7 +1115,7 @@ func (e *Engine) animating(hooks Hooks) bool {
 // caret damage when the focused path changes, so a cached tree repaints both
 // caret positions. It returns whether the focus changed.
 func (e *Engine) applyFocusedInput(hooks ...Hooks) bool {
-	field, path, ok := focusedInputPath(e.root, nil)
+	field, path, ok := focusedInputWalk(e.root, &e.focusScratch, 0)
 	if !ok {
 		path = nil
 	}
@@ -1093,7 +1127,7 @@ func (e *Engine) applyFocusedInput(hooks ...Hooks) bool {
 	e.addViewDamage(oldCaret, newCaret)
 	e.focusKnown = true
 	e.focusActive = ok
-	e.focusPath = path
+	e.focusPath = slices.Clone(path)
 	if ok {
 		e.defaultCursor = inputEndCursor(field.Value)
 		e.defaultCursorPath = slices.Clone(path)
@@ -1198,21 +1232,33 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	if e.state.Mode() == screen.Alt {
 		constraints.MaxHeight = viewport.Height
 	}
-	measured := tree.Measure(constraints)
-	if e.state.Mode() == screen.Alt && measured.Height >= viewport.Height {
-		// A bounded measure fills a Grow tree to the viewport, so a result at
-		// viewport height may be either a filled short tree or a tall tree that
-		// was clamped. Measure unbounded to learn the true content height for
-		// scrolling and keep the taller result.
-		full := tree.Measure(element.Constraints{
-			MaxWidth: viewport.Width,
-			Env:      frameEnv,
-		})
-		if full.Height > measured.Height {
-			measured = full
+	var measured element.Size
+	if plan.Stable && e.measuredValid && e.measuredMode == e.state.Mode() && e.measuredViewport == viewport {
+		measured = e.measuredSize
+	} else {
+		measured = tree.Measure(constraints)
+		if e.state.Mode() == screen.Alt && measured.Height >= viewport.Height {
+			// A bounded measure fills a Grow tree to the viewport, so a result at
+			// viewport height may be either a filled short tree or a tall tree that
+			// was clamped. Measure unbounded to learn the true content height for
+			// scrolling and keep the taller result.
+			full := tree.Measure(element.Constraints{
+				MaxWidth: viewport.Width,
+				Env:      frameEnv,
+			})
+			if full.Height > measured.Height {
+				measured = full
+			}
 		}
+		e.measuredSize = measured
+		e.measuredViewport = viewport
+		e.measuredMode = e.state.Mode()
+		e.measuredValid = true
 	}
 	treeHeight := max(measured.Height, 1)
+	if e.state.Mode() == screen.Inline {
+		treeHeight = state.ClampInlineHeight(viewport.Width, treeHeight)
+	}
 	windowRows := min(treeHeight, viewport.Height)
 	offset := treeHeight - windowRows
 	if e.state.Mode() == screen.Alt {
@@ -1263,41 +1309,64 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 			e.front.Truncate(treeHeight)
 		}
 	}
+	replay := plan.Stable && e.state.Mode() == screen.Alt && len(plan.Regions) == 0 &&
+		len(e.animations) > 0 && !e.reflow && !e.printStart && !e.modeSwitched &&
+		e.windowTop == e.prevWindowTop && e.viewRevision == e.drawnViewRevision
 	e.back.Prepare(e.front, viewport.Width, treeHeight)
-	e.restoreRetained(&plan)
-	e.painter = element.ResetPainter(e.painter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
-	painter := e.painter
 	e.hideAt = time.Time{}
-	tree.Paint(painter)
-	fullRepaint := plan.Full || e.reflow || e.printStart && e.state.Mode() == screen.Inline || repaintWindow ||
-		(e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop) || e.writer.IsInline() || e.modeSwitched
-	if !fullRepaint {
-		hint := e.front.DamageHint()
-		for _, rect := range e.viewDamage {
-			hint = hint.Union(rect)
+	fullRepaint := false
+	if replay {
+		replayPainter := element.ResetPainter(e.replayPainter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+		e.replayPainter = replayPainter
+		e.back.SetAnimationRecording(false)
+		for _, record := range e.animations {
+			if record.HasOverlay {
+				replayPainter.Advanced().SetOverlay(record.Overlay)
+			} else {
+				replayPainter.Advanced().SetOverlay(style.Style{})
+			}
+			replayPainter.ChildClipped(record.Element, record.Rect, record.Clip)
 		}
-		painter.Advanced().SetDamage(hint)
-	}
-	if !fullRepaint && len(plan.Regions) > 0 {
-		painter.Advanced().SetDamage(regionBounds(plan.Regions, e.back.Size()))
-	}
-	e.back.FinishFrame(e.front)
-	if painter.Advanced().DamageMiss() {
-		fullRepaint = true
-		e.back.Prepare(e.front, viewport.Width, treeHeight)
+		e.back.SetAnimationRecording(true)
+		replayPainter.Advanced().SetOverlay(style.Style{})
+		e.back.KeepPaintedFrom(e.front)
+		e.back.FinishFrame(e.front)
+	} else {
 		e.restoreRetained(&plan)
 		e.painter = element.ResetPainter(e.painter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
-		painter = e.painter
-		e.hideAt = time.Time{}
+		painter := e.painter
 		tree.Paint(painter)
+		fullRepaint = plan.Full || e.reflow || e.printStart && e.state.Mode() == screen.Inline || repaintWindow ||
+			(e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop) || e.writer.IsInline() || e.modeSwitched
+		if !fullRepaint {
+			hint := e.front.DamageHint()
+			for _, rect := range e.viewDamage {
+				hint = hint.Union(rect)
+			}
+			painter.Advanced().SetDamage(hint)
+		}
+		if !fullRepaint && len(plan.Regions) > 0 {
+			painter.Advanced().SetDamage(regionBounds(plan.Regions, e.back.Size()))
+		}
 		e.back.FinishFrame(e.front)
+		if painter.Advanced().DamageMiss() {
+			fullRepaint = true
+			e.back.Prepare(e.front, viewport.Width, treeHeight)
+			e.restoreRetained(&plan)
+			e.painter = element.ResetPainter(e.painter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+			painter = e.painter
+			e.hideAt = time.Time{}
+			tree.Paint(painter)
+			e.back.FinishFrame(e.front)
+		}
+		e.animations = append(e.animations[:0], e.back.Animations()...)
+		e.frame = element.Rect{Width: viewport.Width, Height: treeHeight}
+		e.nodes = painter.Advanced().Nodes()
+		e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
 	}
 	if e.selection != nil {
 		e.selection.Highlight(e.back)
 	}
-	e.frame = element.Rect{Width: viewport.Width, Height: treeHeight}
-	e.nodes = painter.Advanced().Nodes()
-	e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
 	if e.config.Mouse && e.output && !e.mouse {
 		if err := e.enableMouse(); err != nil {
 			return err
@@ -1521,6 +1590,7 @@ func (e *Engine) resize() {
 // change also rewraps every row, so the scrollback is cleared with it. The
 // alternate screen is cleared for the same reason.
 func (e *Engine) resizeTo(size element.Size) {
+	size.Width, size.Height = state.ClampSize(size.Width, size.Height)
 	previous := e.state.Size()
 	if !e.state.Resize(size.Width, size.Height) {
 		return

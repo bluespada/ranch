@@ -5,7 +5,15 @@ import (
 	"time"
 
 	"github.com/bluespada/ranch/internal/motion"
+	"github.com/bluespada/ranch/pkg/style"
 )
+
+// animationSink records one Animate painter context so the engine can replay
+// only the animated element on later frames without measuring or painting the
+// rest of the tree. Buffers implement it; other frames simply skip the record.
+type animationSink interface {
+	AddAnimation(element Element, rect, clip Rect, env Env, overlay style.Style, hasOverlay bool)
+}
 
 // AnimationClock carries the frame clock into elements that animate. The engine
 // owns one per runtime, advances it by the frame delta, and keeps drawing while
@@ -108,16 +116,29 @@ func (a Animate) Paint(p *Painter) {
 	if len(a.Children) == 0 {
 		return
 	}
+	if sink, ok := p.Advanced().Frame().(animationSink); ok {
+		recording := true
+		if gate, ok := sink.(interface{ RecordingAnimations() bool }); ok {
+			recording = gate.RecordingAnimations()
+		}
+		if recording {
+			overlay, hasOverlay := p.animationOverlay()
+			element := p.self
+			if element == nil {
+				element = a
+			}
+			sink.AddAnimation(element, p.Rect(), p.ClipRect(), p.Env(), overlay, hasOverlay)
+		}
+	}
 	clock := p.Env().clock
 	index := 0
 	if len(a.Children) > 1 && a.DurationMs > 0 && a.Transition != motion.Instant {
-		if clock == nil {
-			clock = NewAnimationClock()
+		if clock != nil {
+			clock.MarkActive()
+			progress := animationProgress(clock.Elapsed(), time.Duration(a.DurationMs)*time.Millisecond, a.Ease)
+			index = int(progress * float64(len(a.Children)))
+			index = min(max(index, 0), len(a.Children)-1)
 		}
-		clock.MarkActive()
-		progress := animationProgress(clock.Elapsed(), time.Duration(a.DurationMs)*time.Millisecond, a.Ease)
-		index = int(progress * float64(len(a.Children)))
-		index = min(max(index, 0), len(a.Children)-1)
 	}
 	child := a.Children[index]
 	if child == nil {
