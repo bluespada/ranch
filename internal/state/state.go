@@ -22,9 +22,9 @@ const (
 	// MaxCells bounds one frame buffer; two buffers and their tracking stay in
 	// the tens of megabytes.
 	MaxCells = 1_000_000
-	// MaxInlineRows bounds the content rows rendered inline so terminal
-	// scrollback keeps the visible window bounded.
-	MaxInlineRows = 2000
+	// MaxInlineRows bounds the content height of an inline frame, matching the
+	// common terminal scrollback budget (65536 rows).
+	MaxInlineRows = 65536
 )
 
 // ClampSize bounds a viewport to the terminal limits and the frame cell budget.
@@ -41,15 +41,11 @@ func ClampSize(width, height int) (int, int) {
 	return width, height
 }
 
-// ClampInlineHeight bounds the rendered height of an inline frame by the inline
-// row cap and the frame cell budget at width.
-func ClampInlineHeight(width, height int) int {
-	limit := MaxInlineRows
-	if width > 0 {
-		limit = min(limit, max(MaxCells/width, 1))
-	}
-	if height > limit {
-		return limit
+// ClampInlineHeight bounds the rendered height of an inline frame by the
+// inline scrollback row cap. Width does not narrow the cap.
+func ClampInlineHeight(_ int, height int) int {
+	if height > MaxInlineRows {
+		return MaxInlineRows
 	}
 	return height
 }

@@ -70,12 +70,12 @@ func TestRuntimeClampsOversizedViewports(t *testing.T) {
 		}
 	})
 
-	t.Run("should_clamp_inline_height_by_rows_and_cell_budget", func(t *testing.T) {
+	t.Run("should_clamp_inline_height_by_scrollback_rows_only", func(t *testing.T) {
 		if got := state.ClampInlineHeight(120, 100_000); got != state.MaxInlineRows {
 			t.Fatalf("ClampInlineHeight(120, 100000) = %d, want %d", got, state.MaxInlineRows)
 		}
-		if got := state.ClampInlineHeight(4096, 100_000); got*4096 > state.MaxCells {
-			t.Fatalf("ClampInlineHeight(4096, 100000) = %d, exceeds MaxCells", got)
+		if got := state.ClampInlineHeight(4096, 100_000); got != state.MaxInlineRows {
+			t.Fatalf("ClampInlineHeight(4096, 100000) = %d, want %d for every width", got, state.MaxInlineRows)
 		}
 		if got := state.ClampInlineHeight(120, 10); got != 10 {
 			t.Fatalf("ClampInlineHeight(120, 10) = %d, want 10 unchanged", got)

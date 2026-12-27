@@ -30,10 +30,11 @@ func listViewKeyHeight(cursor *Store[int]) int {
 	return listViewKeyHeights.m[cursor]
 }
 
-// defaultListLimit is how many trailing rows an OrderDesc list keeps when the
-// caller leaves Limit zero. It bounds the rows an unbounded log or transcript
-// measures and paints each frame.
-const defaultListLimit = 64
+// DefaultListMaxHeight is the number of rows a ListView keeps by default. A
+// longer record drops rows the way Order selects: OrderDesc keeps the newest
+// rows (FIFO, the oldest row leaves first), OrderAsc keeps the first rows
+// (LIFO, the new row is dropped). It matches a 64K-line terminal scrollback.
+const DefaultListMaxHeight = 65536
 
 // Order selects which rows a bounded ListView keeps when Count exceeds the
 // limit.
@@ -57,10 +58,12 @@ type ListView struct {
 	Row func(i int) Element
 	// RowHeight is a fixed row extent in cells. Zero measures rows lazily.
 	RowHeight int
-	// Limit bounds the rows built, measured, and painted. Zero keeps every
-	// row.
+	// Limit bounds the rows built, measured, and painted. Zero uses MaxHeight.
 	Limit int
-	// Order selects which rows Limit keeps when Count exceeds it.
+	// MaxHeight bounds the number of rows kept when Limit is zero. Zero uses
+	// DefaultListMaxHeight.
+	MaxHeight int
+	// Order selects which rows the bound keeps when Count exceeds it.
 	Order Order
 	// Offset is the optional scroll store. A nil store leaves it engine-owned.
 	Offset *Store[int]
@@ -75,18 +78,19 @@ type ListView struct {
 }
 
 // listWindow reports the rows this list keeps: the first row index and the
-// number of rows. A list longer than Limit drops rows from the end Order
-// selects, so measuring and painting never touch them.
+// number of rows. A list longer than Limit (or MaxHeight when Limit is zero)
+// drops rows from the end Order selects, so measuring and painting never touch
+// them.
 func (l ListView) listWindow() (base, count int) {
 	if l.Count <= 0 {
 		return 0, 0
 	}
 	limit := l.Limit
 	if limit <= 0 {
-		if l.Order != OrderDesc {
-			return 0, l.Count
-		}
-		limit = defaultListLimit
+		limit = l.MaxHeight
+	}
+	if limit <= 0 {
+		limit = DefaultListMaxHeight
 	}
 	if l.Count <= limit {
 		return 0, l.Count

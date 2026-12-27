@@ -132,11 +132,11 @@ func TestListViewRoot(t *testing.T) {
 		}
 	})
 
-	t.Run("OrderDesc clips to its default tail window without a limit", func(t *testing.T) {
+	t.Run("OrderDesc keeps the tail rows under MaxHeight", func(t *testing.T) {
 		var built []int
-		offset := NewStore(defaultListLimit - 4)
+		offset := NewStore(0)
 		view := ListView{
-			Count: 500, Order: OrderDesc, RowHeight: 1, Offset: offset,
+			Count: 500, MaxHeight: 4, Order: OrderDesc, RowHeight: 1, Offset: offset,
 			Style: ScrollStyle{Height: 4},
 			Row: func(i int) Element {
 				built = append(built, i)
@@ -144,16 +144,38 @@ func TestListViewRoot(t *testing.T) {
 			},
 		}
 		lines := paintLines(t, view, 10, 4)
-		if len(built) == 0 || len(built) > defaultListLimit+8 {
-			t.Fatalf("built %d rows, want only the default tail window", len(built))
+		if len(built) == 0 || len(built) > 12 {
+			t.Fatalf("built %d rows, want only the bounded tail window", len(built))
 		}
 		for _, i := range built {
-			if i < 500-defaultListLimit {
-				t.Fatalf("built row %d, want only the tail window", i)
+			if i < 496 {
+				t.Fatalf("built row %d, want only rows 496..499", i)
 			}
 		}
 		if !strings.Contains(strings.Join(lines, "\n"), "row499") {
 			t.Fatalf("lines = %v, want the newest row", lines)
+		}
+	})
+
+	t.Run("OrderAsc keeps the head rows under MaxHeight", func(t *testing.T) {
+		var built []int
+		offset := NewStore(0)
+		view := ListView{
+			Count: 500, MaxHeight: 4, RowHeight: 1, Offset: offset,
+			Style: ScrollStyle{Height: 4},
+			Row: func(i int) Element {
+				built = append(built, i)
+				return Text{Child: fmt.Sprintf("row%03d", i)}
+			},
+		}
+		lines := paintLines(t, view, 10, 4)
+		for _, i := range built {
+			if i > 3 {
+				t.Fatalf("built row %d, want only rows 0..3", i)
+			}
+		}
+		if !strings.Contains(strings.Join(lines, "\n"), "row000") {
+			t.Fatalf("lines = %v, want the first row", lines)
 		}
 	})
 
