@@ -608,3 +608,50 @@ func TestInputClick(t *testing.T) {
 		}
 	})
 }
+
+func TestInputHighlight(t *testing.T) {
+	highlight := func(line string) []element.Span {
+		return []element.Span{
+			{Text: "$teach-me", Style: element.TextStyle{Color: style.Red, Bold: true}},
+			{Text: line[len("$teach-me"):]},
+		}
+	}
+	t.Run("should_paint_highlighted_runs_with_merged_style", func(t *testing.T) {
+		frame := newFrameRecorder(12, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 12, Height: 1})
+		input := element.Input{
+			Value: "$teach-me ok",
+			Style: element.InputStyle{Color: style.White, Highlight: highlight},
+		}
+
+		input.Paint(painter)
+
+		if got := frame.row(0); got != "$teach-me ok" {
+			t.Fatalf("row 0 = %q, want %q", got, "$teach-me ok")
+		}
+		if cell := frame.cells[point{0, 0}]; cell.style.Fg != style.Red || cell.style.Attrs&style.Bold == 0 {
+			t.Fatalf("token cell style = %+v, want red bold", cell.style)
+		}
+		if cell := frame.cells[point{10, 0}]; cell.style.Fg != style.White || cell.style.Attrs&style.Bold != 0 {
+			t.Fatalf("plain cell style = %+v, want white without bold", cell.style)
+		}
+	})
+	t.Run("should_keep_the_highlight_on_the_painted_cursor_cell", func(t *testing.T) {
+		frame := newFrameRecorder(10, 1)
+		painter := element.NewPainter(frame, element.Rect{X: 0, Y: 0, Width: 10, Height: 1})
+		cursor := element.InputCursor{}
+		input := element.Input{
+			Value:   "$teach-me",
+			Cursor:  &cursor,
+			Focused: true,
+			Style:   element.InputStyle{Color: style.White, Highlight: highlight},
+		}
+
+		input.Paint(painter)
+
+		cell := frame.cells[point{0, 0}]
+		if cell.style.Fg != style.Red || cell.style.Attrs&style.Bold == 0 || cell.style.Attrs&style.Reverse == 0 {
+			t.Fatalf("cursor cell style = %+v, want red bold reversed", cell.style)
+		}
+	})
+}

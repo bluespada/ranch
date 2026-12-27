@@ -198,12 +198,12 @@ func (i Input) paintSingleLine(p *Painter, size Size, lines, originals []string,
 	}
 	view := inputLineWindow(line, cursorRune, avail, i.Focused)
 	if view.text != "" {
-		p.Text(offset, 0, view.text, textStyle)
+		i.paintValueText(p, offset, 0, view.text, textStyle)
 	}
 	if !i.Focused {
 		return
 	}
-	i.paintCursorAt(p, offset, 0, view, textStyle)
+	i.paintCursorAt(p, offset, 0, view, i.cursorBase(view.text, view.cursorCol, textStyle))
 }
 
 func (i Input) paintMultiLine(p *Painter, size Size, lines, originals []string, cursor InputCursor, textStyle style.Style) {
@@ -240,12 +240,49 @@ func (i Input) paintMultiLine(p *Painter, size Size, lines, originals []string, 
 			view = inputLineView{text: clipInputLine(line, avail), cursorCol: -1}
 		}
 		if view.text != "" {
-			p.Text(offset, row, view.text, textStyle)
+			i.paintValueText(p, offset, row, view.text, textStyle)
 		}
 		if onCursorLine && i.Focused {
-			i.paintCursorAt(p, offset, row, view, textStyle)
+			i.paintCursorAt(p, offset, row, view, i.cursorBase(view.text, view.cursorCol, textStyle))
 		}
 	}
+}
+
+// paintValueText draws one displayed line with the highlight runs merged over
+// the value style. A nil Highlight paints the line with base.
+func (i Input) paintValueText(p *Painter, x, row int, line string, base style.Style) {
+	if i.Style.Highlight == nil {
+		p.Text(x, row, line, base)
+		return
+	}
+	for _, span := range i.Style.Highlight(line) {
+		if span.Text == "" {
+			continue
+		}
+		merged := base
+		mergeStyle(&merged, span.Style.appearance())
+		p.Text(x, row, span.Text, merged)
+		x += StringWidth(span.Text)
+	}
+}
+
+// cursorBase returns base merged with the highlight run covering cell col on
+// line, so a painted cursor cell keeps the token's colors and attributes.
+func (i Input) cursorBase(line string, col int, base style.Style) style.Style {
+	if i.Style.Highlight == nil {
+		return base
+	}
+	x := 0
+	for _, span := range i.Style.Highlight(line) {
+		width := StringWidth(span.Text)
+		if col >= x && col < x+width {
+			merged := base
+			mergeStyle(&merged, span.Style.appearance())
+			return merged
+		}
+		x += width
+	}
+	return base
 }
 
 func (i Input) paintCursorAt(p *Painter, offset, row int, view inputLineView, base style.Style) {

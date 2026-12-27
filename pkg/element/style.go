@@ -433,6 +433,12 @@ type InputStyle struct {
 	// Cursor and the reverse default do not apply. The cursor is hidden again
 	// when the input loses focus or leaves the visible frame.
 	CursorNative bool
+	// Highlight splits one displayed line of the value into styled runs. It
+	// runs on the line as painted, after windowing and any "..." overflow
+	// markers. Nil paints the whole line with Color and Attrs. A run's
+	// non-default colors replace the value colors and its attributes add to
+	// them; the runs should cover the line in order.
+	Highlight func(line string) []Span
 }
 
 // TextOverflow selects how a line wider than its rect or past MaxLine is
