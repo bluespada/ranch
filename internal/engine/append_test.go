@@ -198,3 +198,34 @@ func TestInlineAppend(t *testing.T) {
 		}
 	})
 }
+
+// TestInlineBigGrowth pins what a frame that jumps by a whole screen or more
+// costs: the previous screen scrolls away whole, so the rows in between must
+// be printed in order instead of diffed into a window that skipped them.
+func TestInlineBigGrowth(t *testing.T) {
+	t.Run("should_print_every_row_in_order_when_the_block_grows_past_a_screen", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 10, 3)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+
+		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
+		engine.term.Flush()
+		before := out.String()
+		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d", "e", "f") })
+		engine.term.Flush()
+
+		if firstErr != nil || secondErr != nil {
+			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
+		}
+		delta := out.String()[len(before):]
+		const want = "\x1b[1;1H\x1b[J" +
+			"a\x1b[K\r\nb\x1b[K\r\nc\x1b[K\r\nd\x1b[K\r\ne\x1b[K\r\nf\x1b[K" +
+			"\x1b[1;1H"
+		if delta != want {
+			t.Fatalf("frame delta = %q, want %q", delta, want)
+		}
+		if engine.windowTop != 3 {
+			t.Fatalf("windowTop = %d, want 3", engine.windowTop)
+		}
+	})
+}

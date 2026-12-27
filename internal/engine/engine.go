@@ -263,6 +263,12 @@ type Engine struct {
 	// reflow reports that the whole frame must be printed again, because a width change
 	// made every row the terminal holds stale.
 	reflow bool
+	// scrollPrint reports that the inline block grew by at least a viewport in
+	// one frame, so the frame is printed from scrollPrintFrom instead of diffed
+	// into a screen that scrolled past the rows in between.
+	scrollPrint bool
+	// scrollPrintFrom is the buffer row scrollPrint starts printing at.
+	scrollPrintFrom int
 	// resized reports that the terminal size changed since the last frame, so the
 	// alternate-screen scroll offset does not treat new content height as appended
 	// rows.
@@ -508,6 +514,21 @@ func (e *Engine) Wake() {
 	select {
 	case e.wake <- struct{}{}:
 	default:
+	}
+}
+
+// RequestReflow asks the next inline frame to clear the screen and scrollback
+// and print its whole content again, the same way a width change does. An
+// inline frame shows a window of the tree on the screen, so a change to the
+// rows above the window cannot be written without printing the rows again.
+// Alternate-screen frames repaint their window already. It is called on the
+// loop goroutine, from the Prepare hook.
+func (e *Engine) RequestReflow() {
+	if e == nil || e.state == nil {
+		return
+	}
+	if e.state.Mode() == screen.Inline {
+		e.reflow = true
 	}
 }
 
@@ -1334,6 +1355,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	e.resized = false
 	rect := frameRect(element.Size{Width: measured.Width, Height: treeHeight}, viewport, e.state.Mode())
 	repaintWindow := false
+	e.scrollPrint = false
 	if e.state.Mode() == screen.Inline && !e.reflow && !e.printStart {
 		fitsNow := treeHeight <= viewport.Height
 		fitsBefore := e.treeHeight <= viewport.Height
@@ -1352,7 +1374,14 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 			}
 			e.front.Clear()
 		case treeHeight > e.treeHeight && e.treeHeight >= viewport.Height:
-			if err := e.scrollInline(treeHeight-e.treeHeight, viewport.Height); err != nil {
+			if delta := treeHeight - e.treeHeight; delta >= viewport.Height {
+				// A jump of a whole screen or more scrolls the previous screen
+				// away whole, so a diff would skip the rows in between and
+				// leave the old chrome in scrollback. Print the new frame from
+				// the old window top so every row lands in scrollback in order.
+				e.scrollPrint = true
+				e.scrollPrintFrom = e.windowTop
+			} else if err := e.scrollInline(delta, viewport.Height); err != nil {
 				return err
 			}
 		case treeHeight != e.treeHeight:
@@ -1475,6 +1504,15 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		if err := e.printStartInline(e.back, viewport, windowRows); err != nil {
 			return err
 		}
+	} else if e.scrollPrint && e.state.Mode() == screen.Inline {
+		top := max(e.blockTop, 0)
+		if err := e.writer.WriteScrolling(e.back, e.scrollPrintFrom, top); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(e.term.Writer(), "\x1b[%d;1H", top+1); err != nil {
+			return err
+		}
+		e.syncInlineCursor()
 	} else if repaintWindow {
 		top := 0
 		if e.state.Mode() == screen.Inline {

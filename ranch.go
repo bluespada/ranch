@@ -271,6 +271,16 @@ func Quit() {
 	}
 }
 
+// Revalidate asks the running loop to rebuild every scope with fresh measures
+// and draw a full frame, the same way Runtime.Revalidate does. Call it after a
+// key handler changes something cached trees or measures depend on. It does
+// nothing when no loop is running.
+func Revalidate() {
+	if r := activeRuntime.Load(); r != nil {
+		r.Revalidate()
+	}
+}
+
 // Quit asks this runtime's loop to stop after the current frame.
 func (r *Runtime) Quit() {
 	if r == nil || r.engine == nil {

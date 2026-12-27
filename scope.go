@@ -321,6 +321,12 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 		r.markScopesDirty(root)
 		sf.full = true
 		rootChanged = true
+		// An inline frame has no scroll offset to repaint: the rows above the
+		// screen window are already in the terminal's scrollback and never
+		// written again. A rebuild can change those rows (an expanded tool row
+		// rewraps the whole transcript), so print the frame again the way a
+		// width change does.
+		r.engine.RequestReflow()
 	}
 	if !frame.AnimationOnly && !r.usesScopes && root.built && (root.deps == nil || root.deps.empty()) {
 		// Components without recorded dependencies always render, except on a

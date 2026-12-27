@@ -13,6 +13,7 @@ import (
 const (
 	resetStyle = "\x1b[0m"
 	eraseLine  = "\x1b[K"
+	eraseBelow = "\x1b[J"
 )
 
 // Writer encodes the difference between two buffers as terminal escape
@@ -761,6 +762,56 @@ func (w *Writer) WriteRowsAt(next *Buffer, from, rows, top int) error {
 		w.col = 0
 	}
 	w.frame = frame
+	w.wrapped = false
+	return w.endFrame()
+}
+
+// WriteScrolling prints rows of next from buffer row from through the end of
+// the buffer as consecutive screen lines starting at screen row top. It erases
+// from top down first, so rows the previous frame drew there are not scrolled
+// into the scrollback, and rows past the screen bottom scroll into it in order.
+// The cursor is left on the last printed line; the caller returns it to the
+// block top.
+func (w *Writer) WriteScrolling(next *Buffer, from, top int) error {
+	next.flushPending()
+	w.startFrame()
+	hasMarks := next.markCount != 0
+	frame := w.frame
+	width := next.width
+	frame = appendPosition(frame, top)
+	frame = append(frame, eraseBelow...)
+	height := next.Size().Height
+	from = max(from, 0)
+	for y := from; y < height; y++ {
+		if y > from {
+			frame = append(frame, '\r', '\n')
+		}
+		start := y * width
+		extent := next.RowExtent(y)
+		row := next.cells[start : start+width]
+		for x := 0; x < extent; x++ {
+			cell := row[x]
+			if cell.Wide {
+				continue
+			}
+			marks := ""
+			if hasMarks {
+				marks = next.MarksAt(x, y)
+			}
+			if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
+				cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
+				frame = append(frame, byte(cell.Rune))
+				continue
+			}
+			frame = w.appendRawCell(frame, cell, marks)
+		}
+		frame = w.closeLink(frame)
+		frame = w.closeStyle(frame)
+		frame = append(frame, eraseLine...)
+	}
+	w.frame = frame
+	w.row = -1
+	w.col = -1
 	w.wrapped = false
 	return w.endFrame()
 }
