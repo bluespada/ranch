@@ -106,6 +106,79 @@ func TestListViewRoot(t *testing.T) {
 		}
 	})
 
+	t.Run("Limit keeps only the tail rows with OrderDesc", func(t *testing.T) {
+		var built []int
+		offset := NewStore(0)
+		view := ListView{
+			Count: 100, Limit: 3, Order: OrderDesc, RowHeight: 1, Offset: offset,
+			Style: ScrollStyle{Height: 3},
+			Row: func(i int) Element {
+				built = append(built, i)
+				return Text{Child: fmt.Sprintf("row%03d", i)}
+			},
+		}
+		lines := paintLines(t, view, 10, 3)
+		if len(built) == 0 {
+			t.Fatal("built no rows")
+		}
+		for _, i := range built {
+			if i < 97 {
+				t.Fatalf("built row %d, want only the last three rows", i)
+			}
+		}
+		joined := strings.Join(lines, "\n")
+		if !strings.Contains(joined, "row097") || !strings.Contains(joined, "row099") {
+			t.Fatalf("lines = %v, want the tail rows", lines)
+		}
+	})
+
+	t.Run("OrderDesc clips to its default tail window without a limit", func(t *testing.T) {
+		var built []int
+		offset := NewStore(defaultListLimit - 4)
+		view := ListView{
+			Count: 500, Order: OrderDesc, RowHeight: 1, Offset: offset,
+			Style: ScrollStyle{Height: 4},
+			Row: func(i int) Element {
+				built = append(built, i)
+				return Text{Child: fmt.Sprintf("row%03d", i)}
+			},
+		}
+		lines := paintLines(t, view, 10, 4)
+		if len(built) == 0 || len(built) > defaultListLimit+8 {
+			t.Fatalf("built %d rows, want only the default tail window", len(built))
+		}
+		for _, i := range built {
+			if i < 500-defaultListLimit {
+				t.Fatalf("built row %d, want only the tail window", i)
+			}
+		}
+		if !strings.Contains(strings.Join(lines, "\n"), "row499") {
+			t.Fatalf("lines = %v, want the newest row", lines)
+		}
+	})
+
+	t.Run("Limit keeps the first rows with OrderAsc", func(t *testing.T) {
+		var built []int
+		offset := NewStore(0)
+		view := ListView{
+			Count: 100, Limit: 2, RowHeight: 1, Offset: offset,
+			Style: ScrollStyle{Height: 2},
+			Row: func(i int) Element {
+				built = append(built, i)
+				return Text{Child: fmt.Sprintf("row%03d", i)}
+			},
+		}
+		lines := paintLines(t, view, 10, 2)
+		for _, i := range built {
+			if i > 1 {
+				t.Fatalf("built row %d, want only the first two rows", i)
+			}
+		}
+		if !strings.Contains(strings.Join(lines, "\n"), "row000") {
+			t.Fatalf("lines = %v, want the head rows", lines)
+		}
+	})
+
 	t.Run("center-cursor paint recenters the offset", func(t *testing.T) {
 		offset := NewStore(0)
 		cursor := NewStore(50)

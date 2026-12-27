@@ -30,6 +30,23 @@ func listViewKeyHeight(cursor *Store[int]) int {
 	return listViewKeyHeights.m[cursor]
 }
 
+// defaultListLimit is how many trailing rows an OrderDesc list keeps when the
+// caller leaves Limit zero. It bounds the rows an unbounded log or transcript
+// measures and paints each frame.
+const defaultListLimit = 64
+
+// Order selects which rows a bounded ListView keeps when Count exceeds the
+// limit.
+type Order uint8
+
+const (
+	// OrderAsc keeps the first rows of the list.
+	OrderAsc Order = iota
+	// OrderDesc keeps the last rows, so a log or a transcript stays at its
+	// newest rows without building the ones that fell out of the window.
+	OrderDesc
+)
+
 // ListView shows a lazily built list of rows in a scrollable viewport.
 type ListView struct {
 	// Style is the layout and scrolling behavior of the view.
@@ -40,6 +57,11 @@ type ListView struct {
 	Row func(i int) Element
 	// RowHeight is a fixed row extent in cells. Zero measures rows lazily.
 	RowHeight int
+	// Limit bounds the rows built, measured, and painted. Zero keeps every
+	// row.
+	Limit int
+	// Order selects which rows Limit keeps when Count exceeds it.
+	Order Order
 	// Offset is the optional scroll store. A nil store leaves it engine-owned.
 	Offset *Store[int]
 	// Cursor is the optional selected row index.
@@ -50,6 +72,29 @@ type ListView struct {
 	CenterCursor bool
 	// OnSelect runs when Enter confirms the cursor row.
 	OnSelect func(i int)
+}
+
+// listWindow reports the rows this list keeps: the first row index and the
+// number of rows. A list longer than Limit drops rows from the end Order
+// selects, so measuring and painting never touch them.
+func (l ListView) listWindow() (base, count int) {
+	if l.Count <= 0 {
+		return 0, 0
+	}
+	limit := l.Limit
+	if limit <= 0 {
+		if l.Order != OrderDesc {
+			return 0, l.Count
+		}
+		limit = defaultListLimit
+	}
+	if l.Count <= limit {
+		return 0, l.Count
+	}
+	if l.Order == OrderDesc {
+		return l.Count - limit, limit
+	}
+	return 0, limit
 }
 
 // viewportHeight reports the viewport of a list, falling back to the painter's
@@ -128,7 +173,8 @@ func (l ListView) OnKeyRect(key pkginput.Key, rect element.Rect) bool {
 }
 
 func (l ListView) onKey(key pkginput.Key, paintedHeight int) bool {
-	if l.Cursor == nil || l.Count <= 0 {
+	base, count := l.listWindow()
+	if l.Cursor == nil || count <= 0 {
 		return false
 	}
 	if l.Focus != nil && !l.Focus.Get() {
@@ -156,22 +202,22 @@ func (l ListView) onKey(key pkginput.Key, paintedHeight int) bool {
 	case pkginput.KeyHome:
 		next = 0
 	case pkginput.KeyEnd:
-		next = l.Count - 1
+		next = count - 1
 	case pkginput.KeyEnter:
 		if l.OnSelect != nil {
-			l.OnSelect(next)
+			l.OnSelect(base + next)
 		}
 		return true
 	default:
 		return false
 	}
-	l.Cursor.Set(min(max(next, 0), l.Count-1))
+	l.Cursor.Set(min(max(next, 0), count-1))
 	return true
 }
 
 // clamp bounds the cursor and the optional offset to the current row count.
 func (l ListView) clamp() {
-	if l.Count <= 0 {
+	if _, count := l.listWindow(); count <= 0 {
 		if l.Cursor != nil && l.Cursor.Get() != 0 {
 			l.Cursor.Set(0)
 		}
@@ -191,12 +237,14 @@ func (l ListView) clamp() {
 
 // cursorValue reports the clamped cursor index.
 func (l ListView) cursorValue() int {
-	return min(max(l.Cursor.Get(), 0), max(l.Count-1, 0))
+	_, count := l.listWindow()
+	return min(max(l.Cursor.Get(), 0), max(count-1, 0))
 }
 
 // centeredOffset reports the offset that centers the cursor row in viewport.
 func (l ListView) centeredOffset(viewport int) int {
-	extent := l.Count * max(l.RowHeight, 1)
+	_, count := l.listWindow()
+	extent := count * max(l.RowHeight, 1)
 	offset := l.cursorValue()*max(l.RowHeight, 1) - viewport/2
 	return min(max(offset, 0), max(extent-viewport, 0))
 }
@@ -218,10 +266,16 @@ type fixedItems struct {
 
 func (v fixedItems) Measure(Constraints) Size { return Size{} }
 func (v fixedItems) Paint(*Painter)           {}
-func (v fixedItems) ItemCount() int           { return max(v.list.Count, 0) }
-func (v fixedItems) Item(i int) Element       { return listItems{list: v.list}.Item(i) }
-func (v fixedItems) ItemExtent(i int) int     { return v.list.RowHeight }
-func (v fixedItems) Extent() int              { return max(v.list.Count, 0) * v.list.RowHeight }
+func (v fixedItems) ItemCount() int {
+	_, count := v.list.listWindow()
+	return count
+}
+func (v fixedItems) Item(i int) Element   { return listItems{list: v.list}.Item(i) }
+func (v fixedItems) ItemExtent(i int) int { return v.list.RowHeight }
+func (v fixedItems) Extent() int {
+	_, count := v.list.listWindow()
+	return count * v.list.RowHeight
+}
 
 // ItemOffset implements the element seek hook for fixed-height rows, so a deep
 // scroll offset paints the visible window without walking earlier rows.
@@ -244,19 +298,25 @@ func (v listItems) Measure(Constraints) Size { return Size{} }
 func (v listItems) Paint(*Painter) {}
 
 // ItemCount implements element.Virtual.
-func (v listItems) ItemCount() int { return max(v.list.Count, 0) }
+func (v listItems) ItemCount() int {
+	_, count := v.list.listWindow()
+	return count
+}
 
-// Item implements element.Virtual.
+// Item implements element.Virtual. It reports the real row index to Row, so a
+// bounded list keeps addressing the full slice it was built from.
 func (v listItems) Item(i int) Element {
-	if i < 0 || i >= v.list.Count || v.list.Row == nil {
+	base, count := v.list.listWindow()
+	if i < 0 || i >= count || v.list.Row == nil {
 		return nil
 	}
-	return v.list.Row(i)
+	return v.list.Row(base + i)
 }
 
 // ItemExtent implements element.Virtual.
 func (v listItems) ItemExtent(i int) int {
-	if i < 0 || i >= v.list.Count {
+	_, count := v.list.listWindow()
+	if i < 0 || i >= count {
 		return 0
 	}
 	return max(v.list.RowHeight, 0)
@@ -271,5 +331,7 @@ func (v listItems) VirtualCacheKey() uintptr {
 	if v.list.Row == nil {
 		return 0
 	}
-	return *(*uintptr)(unsafe.Pointer(&v.list.Row))
+	base, count := v.list.listWindow()
+	key := *(*uintptr)(unsafe.Pointer(&v.list.Row))
+	return key ^ uintptr(base)*0x9e3779b97f4a7c15 ^ uintptr(count)
 }
