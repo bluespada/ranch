@@ -45,10 +45,7 @@ func TestNvimKeybind(t *testing.T) {
 			t.Fatalf("Value = %q, want the inserted rune", app.Store.Get().Value)
 		}
 		h.Key(ranch.KeyEsc)
-		if !h.WaitFor(func() bool { return app.mode == modeNormal }) {
-			t.Fatalf("mode after Esc = %q, want normal mode", app.mode)
-		}
-		if !strings.Contains(h.Text(), "NORMAL") {
+		if !h.WaitText("NORMAL") {
 			t.Fatalf("Text() after Esc = %q, want normal mode", h.Text())
 		}
 	})
@@ -62,6 +59,18 @@ func TestNvimKeybind(t *testing.T) {
 		h.Type("jklh0$")
 		if got := app.Store.Get().Value; got != before {
 			t.Fatalf("Value = %q, want normal mode keys to leave the text unchanged", got)
+		}
+	})
+
+	t.Run("should_keep_esc_as_a_mode_switch_in_normal_mode", func(t *testing.T) {
+		app := NewApp()
+		h := rentest.Render(t, app, rentest.Size{Width: 70, Height: 18})
+		defer h.Close()
+
+		h.Key(ranch.KeyEsc)
+		h.Type("l")
+		if !h.WaitText("col 2") {
+			t.Fatalf("Text() = %q, want the editor still running after Esc in normal mode", h.Text())
 		}
 	})
 }

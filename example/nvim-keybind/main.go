@@ -1,6 +1,6 @@
 // Command nvim-keybind is a small text editor with line numbers, a modal
 // cursor, and h/j/k/l movement. Normal mode moves with h/j/k/l, i or a enters
-// insert mode, Esc returns to normal mode, and Esc in normal mode quits.
+// insert mode, Esc returns to normal mode, and q quits.
 // Ctrl+Space toggles between the painted cursor cell and the terminal's native
 // cursor.
 package main
@@ -63,10 +63,6 @@ func (app *App) OnKey(key ranch.Key) bool {
 		app.Store.Update(func(s *State) { s.Native = !s.Native })
 		return true
 	}
-	if key.Code == ranch.KeyEsc {
-		ranch.Quit()
-		return true
-	}
 	return false
 }
 
@@ -106,7 +102,7 @@ func (app *App) cursorKey(key ranch.Key, x, y int) (int, int, error) {
 		ranch.Quit()
 		return x, y, nil
 	case ranch.KeyEsc:
-		return 0, 0, errors.New("leave Esc to the application")
+		return x, y, nil
 	}
 	return x, y, nil
 }
@@ -185,7 +181,7 @@ func (app *App) Render() ranch.Element {
 			},
 			ranch.Separator{},
 			ranch.Text{Child: status},
-			ranch.Text{Style: ranch.TextStyle{Dim: true}, Child: "h/j/k/l move  i insert  Esc normal/quit  Ctrl+Space cursor"},
+			ranch.Text{Style: ranch.TextStyle{Dim: true}, Child: "h/j/k/l move  i insert  Esc normal  q quit  Ctrl+Space cursor"},
 		},
 	}
 }
