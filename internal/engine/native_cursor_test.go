@@ -43,6 +43,36 @@ func TestNativeCursor(t *testing.T) {
 		}
 	})
 
+	t.Run("should_park_the_inline_cursor_from_the_block_top_after_the_block_grows", func(t *testing.T) {
+		var out strings.Builder
+		engine := &Engine{
+			term:   renderer.OpenTerminal(nil, &out),
+			state:  state.New(screen.Inline, 10, 5),
+			output: true,
+		}
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+		engine.blockTop = 2
+		engine.reserved = 1
+		engine.treeHeight = 1
+		engine.writer.SetCursor(1, 3)
+
+		if err := engine.extendInline(2, 5); err != nil {
+			t.Fatalf("extendInline() error = %v", err)
+		}
+		out.Reset()
+		if err := engine.writer.ParkCursor(); err != nil {
+			t.Fatalf("ParkCursor() error = %v", err)
+		}
+		engine.term.Flush()
+
+		if strings.Contains(out.String(), "\x1b[1A") {
+			t.Fatalf("output = %q, want the parked cursor to stay on the block top", out.String())
+		}
+		if !strings.Contains(out.String(), "\x1b[?25l") {
+			t.Fatalf("output = %q, want the terminal cursor hidden", out.String())
+		}
+	})
+
 	t.Run("should_follow_a_controlled_cursor_with_keybinds", func(t *testing.T) {
 		var out strings.Builder
 		engine := &Engine{

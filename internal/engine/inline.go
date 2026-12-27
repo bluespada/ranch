@@ -52,7 +52,17 @@ func (e *Engine) reanchorInline(rows, viewport int) error {
 	}
 	e.reserved = max(rows, 1)
 	e.blockTop = start
+	e.syncInlineCursor()
 	return nil
+}
+
+// syncInlineCursor records that the last write left the terminal cursor on the
+// first row of the inline block, so a parked native cursor moves relative to
+// that row instead of the caret of the previous frame.
+func (e *Engine) syncInlineCursor() {
+	if e.writer != nil {
+		e.writer.SetCursor(0, 0)
+	}
 }
 
 // extendInline reserves rows for an inline block that grew while it still fits the
@@ -84,6 +94,7 @@ func (e *Engine) extendInline(rows, viewport int) error {
 		return err
 	}
 	e.reserved = max(rows, 1)
+	e.syncInlineCursor()
 	return nil
 }
 
@@ -102,6 +113,7 @@ func (e *Engine) shrinkInline(rows, viewport int) error {
 		return err
 	}
 	e.reserved = max(rows, 1)
+	e.syncInlineCursor()
 	return nil
 }
 
@@ -162,6 +174,9 @@ func (e *Engine) scrollInline(rows, viewport int) error {
 		}
 	}
 	_, err := fmt.Fprintf(out, "\x1b[%d;1H", max(e.blockTop, 0)+1)
+	if err == nil {
+		e.syncInlineCursor()
+	}
 	return err
 }
 
