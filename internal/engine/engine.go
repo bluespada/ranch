@@ -1454,6 +1454,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		len(e.animations) > 0 && !e.reflow && !e.printStart && !e.modeSwitched &&
 		e.windowTop == e.prevWindowTop && e.viewRevision == e.drawnViewRevision
 	var cacheFrame *windowFrame
+	var window *windowFrame
 	if inline {
 		if inlineFull {
 			cacheFrame = e.paintInlineCache(tree, viewport.Width, treeHeight, env)
@@ -1463,7 +1464,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 			e.fillInlineWindow(offset, windowRows, viewport.Width)
 		} else {
 			e.prepareInlineWindow(previousTop, offset, windowRows, viewport.Width)
-			window := newWindowFrame(e.back, offset, treeHeight)
+			window = newWindowFrame(e.back, offset, treeHeight)
 			e.restoreRetained(&plan)
 			e.painter = element.ResetPainter(e.painter, window, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
 			painter := e.painter
@@ -1541,10 +1542,14 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	} else if e.selection != nil {
 		e.selection.Highlight(e.back)
 	}
-	if inline && inlineFull {
+	switch {
+	case inline && inlineFull:
 		e.nativeCursor = cacheFrame.native
 		e.nativeCursorSet = cacheFrame.has
-	} else if !replay {
+	case inline && window != nil:
+		e.nativeCursor = window.native
+		e.nativeCursorSet = window.has
+	case !inline && !replay:
 		if rect, ok := e.back.NativeCursor(); ok {
 			e.nativeCursor = rect
 			e.nativeCursorSet = true

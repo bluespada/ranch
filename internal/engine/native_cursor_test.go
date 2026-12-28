@@ -43,6 +43,30 @@ func TestNativeCursor(t *testing.T) {
 		}
 	})
 
+	t.Run("should_keep_the_inline_cursor_visible_on_an_incremental_frame", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 12, 3)
+		engine.output = true
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+		field := element.Input{
+			Value:   "a",
+			Focused: true,
+			Style:   element.InputStyle{CursorNative: true},
+		}
+		root := func(Frame) element.Element { return field }
+		if err := engine.draw(root); err != nil {
+			t.Fatalf("first draw() error = %v", err)
+		}
+		field.Value = "ab"
+		if err := engine.draw(root); err != nil {
+			t.Fatalf("second draw() error = %v", err)
+		}
+		want := element.Rect{X: 2, Y: 0, Width: 1, Height: 1}
+		if !engine.nativeCursorShown || engine.nativeCursor != want {
+			t.Fatalf("native cursor = %v shown=%v, want %v shown", engine.nativeCursor, engine.nativeCursorShown, want)
+		}
+	})
+
 	t.Run("should_park_the_inline_cursor_from_the_block_top_after_the_block_grows", func(t *testing.T) {
 		var out strings.Builder
 		engine := &Engine{
