@@ -56,7 +56,7 @@ type session struct {
 	env     Env
 	stores  []storeRead
 	motions *motionSet
-	wake    func()
+	wake    *wakeBox
 	// deps is the dependency index of the scope whose callback is running. It is
 	// nil for a frame session opened by tests or outside a scope.
 	deps *depIndex
@@ -94,24 +94,29 @@ var frameSession atomic.Pointer[session]
 // currentSession reports the session of the frame being rendered, or nil.
 func currentSession() *session { return frameSession.Load() }
 
-// currentWake reports the frame loop's wake for the running render session.
-// The wake field is written once when the session opens and read from any
-// goroutine a stray hook call lands on, so the read goes through the session
-// lock the same way noteStore does.
-func currentWake() func() {
-	return currentWakeFor(currentSession())
+// wakeBox carries one frame loop's wake callback. Its pointer identifies the
+// loop, so a store compares it to skip rebinding its wake on every read.
+type wakeBox struct {
+	fn func()
+}
+
+// wake calls the loop wake. A nil box or callback is a no-op.
+func (b *wakeBox) wake() {
+	if b != nil && b.fn != nil {
+		b.fn()
+	}
 }
 
 // setWake installs the frame loop's wake under the session lock, matching
 // the locked read in currentWakeFor.
-func (s *session) setWake(wake func()) {
+func (s *session) setWake(wake *wakeBox) {
 	s.mu.Lock()
 	s.wake = wake
 	s.mu.Unlock()
 }
 
 // currentWakeFor reports session's wake under its lock, or nil for a nil session.
-func currentWakeFor(session *session) func() {
+func currentWakeFor(session *session) *wakeBox {
 	if session == nil {
 		return nil
 	}
@@ -147,9 +152,8 @@ func (s *session) noteStore[T, S any](store *Store[T], version uint64, value S, 
 			read, ok := slot.read.(func(*S))
 			if !ok || read == nil {
 				read = func(out *S) {
-					store.mu.Lock()
-					*out = selector(&store.value)
-					store.mu.Unlock()
+					selected, _ := owned(store, selector)
+					*out = selected
 				}
 				slot.read = read
 			}

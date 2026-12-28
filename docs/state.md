@@ -26,11 +26,19 @@ store := ranch.NewStore(AppState{})
 
 - `Get() T` returns the current value. It is safe from any goroutine and records no dependency.
 - `Set(value T)` replaces the value, bumps the version, and notifies listeners.
-- `Update(fn func(*T))` runs `fn` with a pointer to the value under the store lock, bumps the version, and notifies listeners. A nil closure is ignored.
+- `Update(fn func(*T))` runs `fn` on a copy of the value under the store's owner token, bumps the version, and notifies listeners. A nil closure is ignored.
 - `Subscribe(fn func()) func()` runs `fn` after every change. The returned function removes the listener and is safe to call more than once. `fn` runs after the store lock is released, so it can call `Get` or `Update`.
 - `Version() uint64` reports how many changes the store has seen.
 
-Every method is safe on a nil store. `Get` returns the zero value, `Version` returns zero, and the writers do nothing.
+Every method is safe on a nil store. `Get` returns the zero value, `Version` returns zero, and the writers do nothing. Create a store with `NewStore`: its zero value has no mailbox.
+
+## Mailbox state machine
+
+A store is a state machine, not a value behind a mutex. `Set` and `Update` post a transition to a FIFO mailbox. The goroutine that finds work becomes the owner and applies every queued transition in mailbox order under an owner token, so a transition runs exactly once and never retries. Reads take the same token, so a version and a value always come from one applied state.
+
+- `Update` runs `fn` on a shallow copy of the value and commits the copy only when `fn` returns. Replace a slice or map inside `fn` instead of editing it in place.
+- `fn` and selectors run under the owner token, so they must not call back into the same store. A subscriber runs after the token is released and may read or update the store.
+- A transition may be applied by another goroutine that drained the mailbox. A panic in `fn` leaves the value and version unchanged, calls no listener, and is re-raised on the goroutine that called `Update`.
 
 Callbacks and worker goroutines change state through `Set` or `Update`:
 
@@ -44,7 +52,7 @@ func (a *App) watch() {
 }
 ```
 
-An `Update` closure that panics releases the store lock and leaves the version unchanged. Listeners are not called for that change.
+An `Update` closure that panics leaves the value and version unchanged. Listeners are not called for that change, and the panic is re-raised on the goroutine that called `Update`.
 
 ## Reading state in Render
 
@@ -121,6 +129,6 @@ cancel := store.Subscribe(func() {
 defer cancel()
 ```
 
-Subscribers run synchronously on the goroutine that called `Set` or `Update`, after the store lock is released. Keep them short, or hand work to another goroutine. A subscriber that calls back into the same store is safe.
+Subscribers run synchronously on the goroutine that called `Set` or `Update`, after the owner token is released. Keep them short, or hand work to another goroutine. A subscriber that calls back into the same store is safe.
 
 A subscriber runs on every change, whether or not a frame reads the changed value. Use `ranch.Use` for values that affect rendering, and `Subscribe` for side effects.

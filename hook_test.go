@@ -56,7 +56,7 @@ func TestElementAndParentSizeHooks(t *testing.T) {
 func TestScopeSessionInheritsFrame(t *testing.T) {
 	t.Run("child scope inherits wake and payload", func(t *testing.T) {
 		frame := beginFrame(Env{Terminal: Size{Width: 10, Height: 5}})
-		frame.wake = func() {}
+		frame.wake = &wakeBox{fn: func() {}}
 		frame.setPayload("root-payload")
 		scope := &Scope{}
 		child := beginScopeSession(scope, Env{})

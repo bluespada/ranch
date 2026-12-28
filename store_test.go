@@ -280,7 +280,7 @@ func TestStoreWakeBinding(t *testing.T) {
 		store := NewStore(0)
 		var wakes atomic.Int32
 		session := beginFrame(Env{})
-		session.wake = func() { wakes.Add(1) }
+		session.wake = &wakeBox{fn: func() { wakes.Add(1) }}
 		_ = store.Use()
 		endFrame()
 
@@ -298,7 +298,7 @@ func TestStoreWakeBinding(t *testing.T) {
 		store := NewStore(0)
 		var wakes atomic.Int32
 		session := beginFrame(Env{})
-		session.wake = func() { wakes.Add(1) }
+		session.wake = &wakeBox{fn: func() { wakes.Add(1) }}
 		_ = Use(store, func(v *int) int { return *v })
 		endFrame()
 
@@ -312,7 +312,7 @@ func TestStoreWakeBinding(t *testing.T) {
 		store := NewStore(0)
 		var wakes atomic.Int32
 		session := beginFrame(Env{})
-		session.wake = func() { wakes.Add(1) }
+		session.wake = &wakeBox{fn: func() { wakes.Add(1) }}
 		_ = store.Get()
 		endFrame()
 
