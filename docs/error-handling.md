@@ -132,7 +132,7 @@ This is different from `ranch.Go` recovering a panic. A network timeout is an ex
 Workers may read and write stores from any goroutine. `Store.Get`, `Set`, and `Update` are safe there.
 
 - Do not call `ranch.Use`, `ranch.Mount`, or other hooks from a worker. Hooks belong to the render goroutine; send results through a store instead.
-- Never call `Get`, `Set`, `Update`, or `Subscribe` on the same store inside its own `Update` closure. The closure already holds the store lock and receives a pointer to the value. Read and write that pointer.
+- Never call `Get`, `Set`, `Update`, or `Subscribe` on the same store inside its own `Update` closure. The closure holds the store's owner token and receives a pointer to the draft copy. Read and write that pointer.
 - Start the worker with `ranch.Go`, so an unhandled panic stops the loop and returns from `Render` instead of crashing the process.
 - Give the worker a lifetime. `ranch.Go` starts a goroutine and returns; it does not wait for it and does not cancel it. Create a context in `OnMount`, store its cancel function, and call it in `OnUnmount`. Have the worker check the context between steps and before writing state that no longer has a screen.
 
