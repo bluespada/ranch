@@ -78,6 +78,8 @@ The engine computes the full extent from `ItemExtent`. An item whose `ItemExtent
 
 For a huge fixed-height list, set `ListView.RowHeight`. A `Virtual` with fixed extents can also implement `ItemOffset(i int) int`, the item's start position along the scroll axis. The view then binary-searches to the visible window instead of walking earlier items to reach a deep offset. `ListView` with a positive `RowHeight` provides it automatically.
 
+An inline `ListView` with mouse reporting off lays every row out in order instead of keeping a virtual window, because the terminal owns the scrollback and keeps the rows above the screen current there. Mouse reporting is off with `Options.DisableMouse`. An inline list with mouse reporting on keeps the virtual window for the wheel, and the alternate screen always keeps it.
+
 ## ListView
 
 `ranch.ListView` builds rows on demand and scrolls them in a viewport.

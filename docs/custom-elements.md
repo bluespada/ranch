@@ -118,7 +118,7 @@ type Virtual interface {
 }
 ```
 
-`ItemExtent` returns the item's size along the scroll axis in cells. Zero asks the engine to build and measure the item to find its extent. `ScrollView` paints only the items near the visible window, and `ListView` and `Table` implement `Virtual` for their rows.
+`ItemExtent` returns the item's size along the scroll axis in cells. Zero asks the engine to build and measure the item to find its extent. `ScrollView` paints only the items near the visible window, and `ListView` and `Table` implement `Virtual` for their rows. An inline `ListView` with mouse reporting off is the exception. See [ScrollView and ListView](components/scroll.md#virtual-content).
 
 `ranch.ScrollView`, `ListView`, and `Table` also report their content extent to the engine so scrollbar drags and wheel events map to the same offsets the elements paint. `element.ScrollOffsetAt(p *ranch.Painter) int` reads the engine-owned offset for the painted path, and `element.SetScrollOffset(p *ranch.Painter, offset int)` writes it. Both come from `pkg/element`.
 
