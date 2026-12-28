@@ -84,9 +84,12 @@ func TestTailWindow(t *testing.T) {
 		if engine.reserved != 3 {
 			t.Fatalf("reserved = %d, want the block to hold the viewport height 3", engine.reserved)
 		}
-		const tail = "\rc\x1b[1B\rd\x1b[1B\re"
+		const tail = "\x1b[1;1Hc\x1b[K\x1b[2;1Hd\x1b[K\x1b[3;1He\x1b[K"
 		if !strings.Contains(out.String(), tail) {
 			t.Fatalf("output = %q, want the last three rows %q", out.String(), tail)
+		}
+		if size := engine.front.Size(); size.Height != 3 {
+			t.Fatalf("window buffer height = %d, want the viewport rows 3", size.Height)
 		}
 	})
 

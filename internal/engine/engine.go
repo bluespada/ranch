@@ -257,9 +257,23 @@ type Engine struct {
 	mouse               bool
 	// syncing reports whether a synchronized output block is open.
 	syncing bool
-	// windowTop is the buffer row the first row of the screen holds. Everything above it
-	// has scrolled into the terminal's scrollback and is never written again.
+	// windowTop is the frame row the first row of the screen holds. Everything above
+	// it has scrolled into the terminal's scrollback and is never written again.
 	windowTop int
+	// inlineWindowValid reports that front holds the inline window rows at
+	// prevWindowTop, so the next inline frame can diff against them.
+	inlineWindowValid bool
+	// frameCache holds the whole inline frame in logical frame rows. It is the
+	// source a reprint (first frame, reflow, a whole-screen scroll) prints from
+	// and it is never diffed.
+	frameCache *renderer.Buffer
+	// paintingFull reports that the current paint covers the whole frame, so
+	// an element asking for the inline window paints every row.
+	paintingFull bool
+	// copyCells and copyMarks back the row copies between the inline window
+	// buffers and the frame cache.
+	copyCells []renderer.RetainedCell
+	copyMarks []string
 	// reflow reports that the whole frame must be printed again, because a width change
 	// made every row the terminal holds stale.
 	reflow bool
@@ -501,6 +515,20 @@ func (e *Engine) Mode() screen.Mode {
 		return screen.Mode(pending)
 	}
 	return e.config.Mode
+}
+
+// InlineWindow reports the frame rows the inline screen currently shows: the
+// frame row at the top of the screen and the rows it holds. ok is false when
+// the whole frame is painted, for the first frame, a reflow, a width change,
+// or a frame that scrolls the block in whole.
+func (e *Engine) InlineWindow() (top, height int, ok bool) {
+	if e == nil || e.state == nil || e.state.Mode() != screen.Inline {
+		return 0, 0, false
+	}
+	if e.paintingFull || e.printStart || e.reflow || e.scrollPrint || e.modeSwitched || e.windowTop <= 0 || e.treeHeight <= 0 {
+		return 0, 0, false
+	}
+	return e.windowTop, min(e.treeHeight, e.state.Size().Height), true
 }
 
 // MouseEnabled reports whether the loop asks the terminal for pointer events.
@@ -938,6 +966,10 @@ func (e *Engine) start() error {
 	e.drawnViewRevision = 0
 	e.modeSwitched = false
 	e.forceDraw.Store(false)
+	e.windowTop = 0
+	e.prevWindowTop = 0
+	e.inlineWindowValid = false
+	e.frameCache = nil
 	e.focusKnown = false
 	e.focusActive = false
 	e.focusPath = nil
@@ -1080,6 +1112,7 @@ func (e *Engine) switchMode(next screen.Mode) error {
 	e.scrollOffset = 0
 	e.windowTop = 0
 	e.prevWindowTop = 0
+	e.inlineWindowValid = false
 	if e.output {
 		if from == screen.Inline && e.reserved > 0 {
 			e.closeInlineBlock()
@@ -1361,10 +1394,16 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		offset = limit - e.scrollOffset
 	}
 	e.resized = false
+	inline := e.state.Mode() == screen.Inline
 	rect := frameRect(element.Size{Width: measured.Width, Height: treeHeight}, viewport, e.state.Mode())
 	repaintWindow := false
 	e.scrollPrint = false
-	if e.state.Mode() == screen.Inline && !e.reflow && !e.printStart {
+	if inline && e.drawn && e.front.Size().Width != viewport.Width {
+		// Every row the terminal holds is wrapped for the old width, so the
+		// whole frame has to be printed again.
+		e.reflow = true
+	}
+	if inline && !e.reflow && !e.printStart {
 		fitsNow := treeHeight <= viewport.Height
 		fitsBefore := e.treeHeight <= viewport.Height
 		switch {
@@ -1380,7 +1419,9 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 			if err := e.reanchorInline(windowRows, viewport.Height); err != nil {
 				return err
 			}
-			e.front.Clear()
+			// The block was erased and reserved again, so the window buffers
+			// no longer hold what the screen shows.
+			e.inlineWindowValid = false
 		case treeHeight > e.treeHeight && e.treeHeight >= viewport.Height:
 			if delta := treeHeight - e.treeHeight; delta >= viewport.Height {
 				// A jump of a whole screen or more scrolls the previous screen
@@ -1396,25 +1437,52 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 			repaintWindow = true
 		}
 	}
+	previousTop := e.prevWindowTop
 	e.treeHeight = treeHeight
 	e.windowTop = offset
 	e.contentHeight = rect.Height
 	frameEnv.Element = rect.Size()
 	env := frameEnv
-	if e.front.Size().Width == viewport.Width {
-		if treeHeight > e.front.Size().Height {
-			e.front.Grow(treeHeight)
-		} else if e.state.Mode() == screen.Inline && treeHeight < e.front.Size().Height {
-			e.front.Truncate(treeHeight)
-		}
+	inlineFull := inline && (e.reflow || e.printStart || e.scrollPrint || e.modeSwitched ||
+		!e.inlineWindowValid || e.front.Size().Width != viewport.Width)
+	if inline {
+		e.inlineWindowValid = false
 	}
-	replay := plan.Stable && e.state.Mode() == screen.Alt && len(plan.Regions) == 0 &&
-		len(e.animations) > 0 && !e.reflow && !e.printStart && !e.modeSwitched &&
-		e.windowTop == e.prevWindowTop && e.viewRevision == e.drawnViewRevision
-	e.back.Prepare(e.front, viewport.Width, treeHeight)
 	e.hideAt = time.Time{}
 	fullRepaint := false
-	if replay {
+	replay := !inline && plan.Stable && len(plan.Regions) == 0 &&
+		len(e.animations) > 0 && !e.reflow && !e.printStart && !e.modeSwitched &&
+		e.windowTop == e.prevWindowTop && e.viewRevision == e.drawnViewRevision
+	var cacheFrame *windowFrame
+	if inline {
+		if inlineFull {
+			cacheFrame = e.paintInlineCache(tree, viewport.Width, treeHeight, env)
+			if e.selection != nil {
+				e.selection.Highlight(e.frameCache)
+			}
+			e.fillInlineWindow(offset, windowRows, viewport.Width)
+		} else {
+			e.prepareInlineWindow(previousTop, offset, windowRows, viewport.Width)
+			window := newWindowFrame(e.back, offset, treeHeight)
+			e.restoreRetained(&plan)
+			e.painter = element.ResetPainter(e.painter, window, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
+			painter := e.painter
+			tree.Paint(painter)
+			e.back.FinishFrame(e.front)
+			e.animations = append(e.animations[:0], e.back.Animations()...)
+			e.frame = element.Rect{Width: viewport.Width, Height: treeHeight}
+			e.nodes = painter.Advanced().Nodes()
+			e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
+		}
+	} else {
+		if e.front.Size().Width == viewport.Width {
+			if treeHeight > e.front.Size().Height {
+				e.front.Grow(treeHeight)
+			}
+		}
+		e.back.Prepare(e.front, viewport.Width, treeHeight)
+	}
+	if !inline && replay {
 		replayPainter := element.ResetPainter(e.replayPainter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
 		e.replayPainter = replayPainter
 		e.back.SetAnimationRecording(false)
@@ -1430,13 +1498,13 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		replayPainter.Advanced().SetOverlay(style.Style{})
 		e.back.KeepPaintedFrom(e.front)
 		e.back.FinishFrame(e.front)
-	} else {
+	} else if !inline {
 		e.restoreRetained(&plan)
 		e.painter = element.ResetPainter(e.painter, e.back, element.Rect{Width: viewport.Width, Height: treeHeight}, env)
 		painter := e.painter
 		tree.Paint(painter)
-		fullRepaint = plan.Full || e.reflow || e.printStart && e.state.Mode() == screen.Inline || repaintWindow ||
-			(e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop) || e.writer.IsInline() || e.modeSwitched
+		fullRepaint = plan.Full || e.reflow || e.printStart || repaintWindow ||
+			e.windowTop != e.prevWindowTop || e.modeSwitched
 		if !fullRepaint {
 			hint := e.front.DamageHint()
 			for _, rect := range e.viewDamage {
@@ -1463,10 +1531,20 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		e.nodes = painter.Advanced().Nodes()
 		e.root = element.Node{Element: tree, Rect: e.frame, Ink: painter.Ink(), Env: env, Children: e.nodes}
 	}
-	if e.selection != nil {
+	if inline {
+		if !inlineFull {
+			if e.selection != nil {
+				windowSelection(e.selection, offset).Highlight(e.back)
+			}
+			e.syncInlineCache(offset, windowRows, viewport.Width, treeHeight)
+		}
+	} else if e.selection != nil {
 		e.selection.Highlight(e.back)
 	}
-	if !replay {
+	if inline && inlineFull {
+		e.nativeCursor = cacheFrame.native
+		e.nativeCursorSet = cacheFrame.has
+	} else if !replay {
 		if rect, ok := e.back.NativeCursor(); ok {
 			e.nativeCursor = rect
 			e.nativeCursorSet = true
@@ -1503,37 +1581,42 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 			e.writer.InvalidateCursor()
 		}
 	}
-	if e.reflow {
-		if err := e.reflowInline(e.back); err != nil {
+	if inline && inlineFull && e.reflow {
+		if err := e.reflowInline(e.frameCache); err != nil {
 			return err
 		}
 		e.reflow = false
-	} else if e.printStart && e.state.Mode() == screen.Inline {
-		if err := e.printStartInline(e.back, viewport, windowRows); err != nil {
+	} else if inline && inlineFull && e.printStart {
+		if err := e.printStartInline(e.frameCache, viewport, windowRows); err != nil {
 			return err
 		}
-	} else if e.scrollPrint && e.state.Mode() == screen.Inline {
+	} else if inline && inlineFull && e.scrollPrint {
 		top := max(e.blockTop, 0)
-		if err := e.writer.WriteScrolling(e.back, e.scrollPrintFrom, top); err != nil {
+		if err := e.writer.WriteScrolling(e.frameCache, e.scrollPrintFrom, top); err != nil {
 			return err
 		}
 		if _, err := fmt.Fprintf(e.term.Writer(), "\x1b[%d;1H", top+1); err != nil {
 			return err
 		}
 		e.syncInlineCursor()
-	} else if repaintWindow {
-		top := 0
-		if e.state.Mode() == screen.Inline {
-			top = max(e.blockTop, 0)
-		}
-		if err := e.writer.WriteRowsAt(e.back, e.windowTop, windowRows, top); err != nil {
+	} else if inline && (inlineFull || repaintWindow) {
+		top := max(e.blockTop, 0)
+		if err := e.writer.WriteRowsAt(e.back, 0, windowRows, top); err != nil {
 			return err
 		}
-	} else if e.state.Mode() == screen.Alt && e.windowTop != e.prevWindowTop {
+	} else if inline {
+		if delta, ok := e.back.FrameDelta(e.front); ok {
+			if err := e.writer.WriteDelta(e.front, e.back, delta); err != nil {
+				return err
+			}
+		} else if err := e.writer.WriteWindow(e.front, e.back, 0); err != nil {
+			return err
+		}
+	} else if e.windowTop != e.prevWindowTop {
 		if err := e.writer.WriteRows(e.back, e.windowTop, windowRows); err != nil {
 			return err
 		}
-	} else if fullRepaint || e.writer.IsInline() || e.windowTop != 0 {
+	} else if fullRepaint || e.windowTop != 0 {
 		if err := e.writer.WriteWindow(e.front, e.back, e.windowTop); err != nil {
 			return err
 		}
@@ -1551,6 +1634,9 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	}
 	if err := e.applyNativeCursor(viewport, windowRows); err != nil {
 		return err
+	}
+	if inline {
+		e.inlineWindowValid = true
 	}
 	e.prevWindowTop = e.windowTop
 	e.modeSwitched = false
@@ -1576,11 +1662,17 @@ func (e *Engine) restoreRetained(plan *Plan) {
 		return
 	}
 	for _, block := range e.retained {
-		rect := block.rect.Intersect(element.Rect{Width: e.back.Size().Width, Height: e.back.Size().Height})
+		logical := block.rect
+		if e.state != nil && e.state.Mode() == screen.Inline {
+			// The inline buffer holds the window rows: a retained scope's
+			// logical rect lands at row minus the window top.
+			logical.Y -= e.windowTop
+		}
+		rect := logical.Intersect(element.Rect{Width: e.back.Size().Width, Height: e.back.Size().Height})
 		if rect.Empty() || rect.Width != block.rect.Width || rect.Height != block.rect.Height {
 			continue
 		}
-		if !plan.Full && !rectsIntersectList(plan.Regions, rect) {
+		if !plan.Full && !rectsIntersectList(plan.Regions, block.rect) {
 			continue
 		}
 		if len(block.raw) > 0 {
@@ -1733,6 +1825,7 @@ func (e *Engine) resizeTo(size element.Size) {
 	e.front.Resize(size.Width, size.Height)
 	e.front.Clear()
 	e.back.Resize(size.Width, size.Height)
+	e.inlineWindowValid = false
 	e.contentHeight = min(e.contentHeight, size.Height)
 	e.treeHeight = 0
 	e.resized = true

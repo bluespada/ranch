@@ -1304,7 +1304,11 @@ func (e *Engine) SelectedText() string {
 func (e *Engine) cacheSelectedText() {
 	text := ""
 	if e.selection != nil && e.front != nil {
-		text = e.selection.Text(e.front)
+		selection := e.selection
+		if e.state != nil && e.state.Mode() == screen.Inline {
+			selection = windowSelection(selection, e.windowTop)
+		}
+		text = selection.Text(e.front)
 	}
 	e.selectionMu.Lock()
 	e.selectionText = text

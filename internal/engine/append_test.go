@@ -65,8 +65,11 @@ func TestInlineAppend(t *testing.T) {
 			t.Fatalf("windowTop = %d, want the window to start at the second row", engine.windowTop)
 		}
 		got := trimmedLines(engine.front)
-		if len(got) != 4 || got[0] != "a" || got[3] != "d" {
-			t.Fatalf("buffer = %v, want the whole frame [a b c d]", got)
+		if len(got) != 3 || got[0] != "b" || got[2] != "d" {
+			t.Fatalf("window buffer = %v, want the window rows [b c d]", got)
+		}
+		if size := engine.front.Size(); size.Height != 3 {
+			t.Fatalf("window buffer height = %d, want the viewport rows 3", size.Height)
 		}
 	})
 

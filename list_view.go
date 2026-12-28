@@ -1,6 +1,7 @@
 package ranch
 
 import (
+	"sort"
 	"sync"
 	"unsafe"
 
@@ -288,45 +289,93 @@ type inlineItems struct {
 	list ListView
 }
 
-// Measure implements Element.
+// Measure implements Element. Rows above the inline window are already in the
+// terminal's scrollback and their cached extents are reused, so only the rows
+// near the window and the rows appended since the last frame are measured.
 func (v inlineItems) Measure(c Constraints) Size {
 	base, count := v.list.listWindow()
-	height := 0
-	for i := 0; i < count; i++ {
-		item := v.list.Row(base + i)
-		if item == nil {
-			continue
-		}
-		extent := v.list.RowHeight
-		if extent <= 0 {
-			extent = item.Measure(Constraints{MaxWidth: c.MaxWidth, Env: c.Env}).Height
-		}
-		height += max(extent, 0)
+	if count <= 0 {
+		return Size{Width: c.MaxWidth}
 	}
-	return Size{Width: c.MaxWidth, Height: height}
+	if v.list.RowHeight > 0 {
+		return Size{Width: c.MaxWidth, Height: count * v.list.RowHeight}
+	}
+	flush := count
+	if _, _, ok := inlineWindow(); ok {
+		flush = max(c.Env.Terminal.Height, 1)
+	}
+	return Size{Width: c.MaxWidth, Height: v.rowExtents(c.MaxWidth, c.Env, base, count, flush).total()}
 }
 
-// Paint implements Element.
+// Paint implements Element. A windowed frame paints only the rows that land in
+// the visible block; the rows above it already scrolled into scrollback.
 func (v inlineItems) Paint(p *Painter) {
 	base, count := v.list.listWindow()
+	if count <= 0 {
+		return
+	}
 	width := p.Size().Width
-	y := 0
-	for i := 0; i < count; i++ {
+	originY := p.Rect().Y
+	top, rows, windowed := inlineWindow()
+	from, to := 0, -1
+	if windowed {
+		from = max(top-originY, 0)
+		to = top + rows - originY
+		if to <= 0 {
+			return
+		}
+	}
+	clip := Rect{Width: width, Height: p.Size().Height}
+	if v.list.RowHeight > 0 {
+		height := v.list.RowHeight
+		lo, hi := 0, count
+		if windowed {
+			lo = min(max(from/height, 0), count)
+			hi = min(max((to+height-1)/height, 0), count)
+		}
+		for i := lo; i < hi; i++ {
+			item := v.list.Row(base + i)
+			if item == nil {
+				continue
+			}
+			p.ChildClipped(item, Rect{X: 0, Y: i * height, Width: width, Height: height}, clip)
+		}
+		return
+	}
+	flush := count
+	if windowed {
+		flush = max(rows, 1)
+	}
+	extents := v.rowExtents(width, p.Env(), base, count, flush)
+	lo, hi := 0, count
+	if windowed {
+		lo = sort.Search(count, func(i int) bool { return extents.offset(base+i+1) > from })
+		for hi > lo && extents.offset(base+hi-1) >= to {
+			hi--
+		}
+	}
+	for i := lo; i < hi; i++ {
+		extent := extents.extent(base + i)
+		if extent <= 0 {
+			continue
+		}
 		item := v.list.Row(base + i)
 		if item == nil {
 			continue
 		}
-		extent := v.list.RowHeight
-		if extent <= 0 {
-			extent = item.Measure(Constraints{MaxWidth: width, Env: p.Env()}).Height
-		}
-		extent = max(extent, 0)
-		if extent <= 0 {
-			continue
-		}
-		p.ChildClipped(item, Rect{X: 0, Y: y, Width: width, Height: extent}, Rect{Width: width, Height: p.Size().Height})
-		y += extent
+		p.ChildClipped(item, Rect{X: 0, Y: extents.offset(base + i), Width: width, Height: extent}, clip)
 	}
+}
+
+// inlineWindow reports the frame rows the inline screen currently shows. Rows
+// above the window already scrolled into the terminal's scrollback and are
+// never painted again, so the list skips building them.
+func inlineWindow() (top, height int, ok bool) {
+	r := activeRuntime.Load()
+	if r == nil || r.engine == nil || r.ScreenMode() != InlineRenderer || r.engine.MouseEnabled() {
+		return 0, 0, false
+	}
+	return r.engine.InlineWindow()
 }
 
 // fixedItems reports a fixed row extent directly so a ListView with RowHeight
