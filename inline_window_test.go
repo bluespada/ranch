@@ -57,7 +57,9 @@ func TestInlineTranscriptWindow(t *testing.T) {
 		plain := plainOutput(term.String())
 		if !strings.Contains(plain, "row 03999") {
 			rt.Quit()
-			<-done
+			if err := <-done; err != nil {
+				t.Fatalf("Render() error = %v", err)
+			}
 			t.Fatalf("output does not show the newest row; got tail %q", tail(plain, 200))
 		}
 		before := rt.Frames()
@@ -286,7 +288,9 @@ func TestInlineTranscriptBuildsOnlyWindowRows(t *testing.T) {
 	waitFrames(t, rt, before)
 	if got := calls.Load(); got > count/10 {
 		rt.Quit()
-		<-done
+		if err := <-done; err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
 		t.Fatalf("Row calls = %d after the first frame, want a window-sized count, not the %d rows", got, count)
 	}
 	rt.Quit()

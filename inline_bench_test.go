@@ -54,7 +54,9 @@ func BenchmarkInlineTranscriptAppend(b *testing.B) {
 	}
 	b.StopTimer()
 	rt.Quit()
-	<-done
+	if err := <-done; err != nil {
+		b.Fatal(err)
+	}
 }
 
 func BenchmarkInlineTranscriptChange(b *testing.B) {
@@ -88,5 +90,7 @@ func BenchmarkInlineTranscriptChange(b *testing.B) {
 	}
 	b.StopTimer()
 	rt.Quit()
-	<-done
+	if err := <-done; err != nil {
+		b.Fatal(err)
+	}
 }
