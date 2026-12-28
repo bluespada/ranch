@@ -1,40 +1,49 @@
 package sheep
 
 import (
-	"runtime"
-	"sync"
 	"sync/atomic"
 )
 
 // Pool is a fixed set of worker goroutines owned by one engine. Parallel runs
 // a batch over the workers without spawning goroutines or allocating per call.
 // A batch is serialized against other batches on the same pool.
+//
+// The caller takes part in the batch and waits on a channel fence, so a waiting
+// Parallel burns no CPU. No mutex is used: the run token serializes batches,
+// the wake and done channels hand off work, and the batch fields are protected
+// by that channel handoff.
 type Pool struct {
 	workers int
+	// helpers is the number of worker goroutines: the caller is the last
+	// worker of every batch.
+	helpers int
 
-	runMu sync.Mutex
+	run    chan struct{} // capacity 1, serializes batches
+	wake   chan struct{} // one token per helper per batch
+	done   chan struct{} // one ack per helper per batch
+	stop   chan struct{} // closed by Close
+	closed atomic.Bool
 
-	mu         sync.Mutex
-	start      *sync.Cond
-	generation uint64
-	total      int
-	next       atomic.Int64
-	fn         func(int)
-	finished   atomic.Int64
-	closed     bool
-
-	wg sync.WaitGroup
+	fn    func(int)
+	total int
+	next  atomic.Int64
 }
 
-// NewPool starts workers goroutines. A non-positive worker count becomes 1.
+// NewPool starts helper goroutines. A non-positive worker count becomes 1.
 func NewPool(workers int) *Pool {
 	if workers < 1 {
 		workers = 1
 	}
-	p := &Pool{workers: workers}
-	p.start = sync.NewCond(&p.mu)
-	p.wg.Add(workers)
-	for i := 0; i < workers; i++ {
+	helpers := workers - 1
+	p := &Pool{
+		workers: workers,
+		helpers: helpers,
+		run:     make(chan struct{}, 1),
+		wake:    make(chan struct{}, helpers),
+		done:    make(chan struct{}, helpers),
+		stop:    make(chan struct{}),
+	}
+	for i := 0; i < helpers; i++ {
 		go p.work()
 	}
 	return p
@@ -53,69 +62,68 @@ func (p *Pool) Parallel(n int, fn func(int)) {
 		}
 		return
 	}
-	p.runMu.Lock()
-	defer p.runMu.Unlock()
+	p.run <- struct{}{}
+	defer func() { <-p.run }()
 
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
+	if p.closed.Load() {
 		for i := 0; i < n; i++ {
 			fn(i)
 		}
 		return
 	}
-	p.total = n
 	p.fn = fn
+	p.total = n
 	p.next.Store(0)
-	p.finished.Store(0)
-	p.generation++
-	p.start.Broadcast()
-	p.mu.Unlock()
-	for p.finished.Load() < int64(p.workers) {
-		runtime.Gosched()
+	for i := 0; i < p.helpers; i++ {
+		p.wake <- struct{}{}
+	}
+	p.claim(fn, n)
+	for i := 0; i < p.helpers; i++ {
+		<-p.done
 	}
 }
 
-// Workers reports the number of worker goroutines in the pool.
+// claim runs fn for every index the caller claims from the shared counter, so
+// the caller is one of the batch's workers.
+func (p *Pool) claim(fn func(int), total int) {
+	for {
+		index := int(p.next.Add(1) - 1)
+		if index >= total {
+			return
+		}
+		fn(index)
+	}
+}
+
+// Workers reports the number of worker slots, including the caller.
 func (p *Pool) Workers() int { return p.workers }
 
-// Close stops the workers and waits for them to exit.
+// Close stops the helper goroutines and waits for them to exit.
 func (p *Pool) Close() {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
+	p.run <- struct{}{}
+	defer func() { <-p.run }()
+	if p.closed.Swap(true) {
 		return
 	}
-	p.closed = true
-	p.start.Broadcast()
-	p.mu.Unlock()
-	p.wg.Wait()
+	close(p.stop)
+	for i := 0; i < p.helpers; i++ {
+		<-p.done
+	}
 }
 
 func (p *Pool) work() {
-	defer p.wg.Done()
-	var seen uint64
 	for {
-		p.mu.Lock()
-		for !p.closed && p.generation == seen {
-			p.start.Wait()
-		}
-		if p.closed {
-			p.mu.Unlock()
+		select {
+		case <-p.stop:
+			p.done <- struct{}{}
 			return
-		}
-		seen = p.generation
-		fn := p.fn
-		total := p.total
-		p.mu.Unlock()
-
-		for {
-			index := int(p.next.Add(1) - 1)
-			if index >= total {
-				break
+		case <-p.wake:
+			if p.closed.Load() {
+				p.done <- struct{}{}
+				return
 			}
-			fn(index)
+			p.claim(p.fn, p.total)
+			p.done <- struct{}{}
 		}
-		p.finished.Add(1)
 	}
 }
