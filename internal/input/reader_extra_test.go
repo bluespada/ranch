@@ -29,7 +29,7 @@ func TestReaderNilAndPendingError(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewReader() error = %v", err)
 		}
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 
 		batch, err := reader.ReadBatch()
 		if err != nil {
@@ -63,13 +63,13 @@ func TestReaderExpiresAPartialSequenceOnTheFD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Pipe() error = %v", err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 	reader, err := NewReader(r)
 	if err != nil {
 		t.Fatalf("NewReader() error = %v", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	if _, err := w.Write([]byte("\x1b")); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
@@ -91,8 +91,8 @@ func TestReaderExpiresAPartialSequenceOnTheFD(t *testing.T) {
 func TestGenericSourceReadTimeouts(t *testing.T) {
 	t.Run("should_report_timed_out_with_a_zero_timeout_and_no_data", func(t *testing.T) {
 		pipeR, pipeW := io.Pipe()
-		defer pipeR.Close()
-		defer pipeW.Close()
+		defer func() { _ = pipeR.Close() }()
+		defer func() { _ = pipeW.Close() }()
 		source := newGenericSource(pipeR)
 
 		data, timedOut, err := source.read(0)
@@ -124,8 +124,8 @@ func TestGenericSourceReadTimeouts(t *testing.T) {
 
 	t.Run("should_time_out_when_the_timer_expires", func(t *testing.T) {
 		pipeR, pipeW := io.Pipe()
-		defer pipeR.Close()
-		defer pipeW.Close()
+		defer func() { _ = pipeR.Close() }()
+		defer func() { _ = pipeW.Close() }()
 		source := newGenericSource(pipeR)
 		defer source.cancel()
 
@@ -154,13 +154,13 @@ func TestFDSourceTimeoutsAndClose(t *testing.T) {
 		if err != nil {
 			t.Fatalf("os.Pipe() error = %v", err)
 		}
-		defer r.Close()
-		defer w.Close()
+		defer func() { _ = r.Close() }()
+		defer func() { _ = w.Close() }()
 		source, err := newFDSource(r)
 		if err != nil {
 			t.Fatalf("newFDSource() error = %v", err)
 		}
-		defer source.close()
+		defer func() { _ = source.close() }()
 
 		if _, timedOut, err := source.read(0); !timedOut || err != nil {
 			t.Fatalf("read(0) = timedOut %v, err %v, want a timeout", timedOut, err)
@@ -175,13 +175,13 @@ func TestFDSourceTimeoutsAndClose(t *testing.T) {
 		if err != nil {
 			t.Fatalf("os.Pipe() error = %v", err)
 		}
-		defer r.Close()
-		defer w.Close()
+		defer func() { _ = r.Close() }()
+		defer func() { _ = w.Close() }()
 		source, err := newFDSource(r)
 		if err != nil {
 			t.Fatalf("newFDSource() error = %v", err)
 		}
-		defer source.close()
+		defer func() { _ = source.close() }()
 		if _, err := w.Write([]byte("ok")); err != nil {
 			t.Fatalf("Write() error = %v", err)
 		}
@@ -198,7 +198,7 @@ func TestFDSourceTimeoutsAndClose(t *testing.T) {
 		if err != nil {
 			t.Fatalf("os.Pipe() error = %v", err)
 		}
-		defer r.Close()
+		defer func() { _ = r.Close() }()
 		if err := w.Close(); err != nil {
 			t.Fatalf("Close() error = %v", err)
 		}
@@ -206,7 +206,7 @@ func TestFDSourceTimeoutsAndClose(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newFDSource() error = %v", err)
 		}
-		defer source.close()
+		defer func() { _ = source.close() }()
 
 		_, timedOut, err := source.read(100 * time.Millisecond)
 
@@ -220,8 +220,8 @@ func TestFDSourceTimeoutsAndClose(t *testing.T) {
 		if err != nil {
 			t.Fatalf("os.Pipe() error = %v", err)
 		}
-		defer r.Close()
-		defer w.Close()
+		defer func() { _ = r.Close() }()
+		defer func() { _ = w.Close() }()
 		source, err := newFDSource(r)
 		if err != nil {
 			t.Fatalf("newFDSource() error = %v", err)

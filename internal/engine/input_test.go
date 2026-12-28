@@ -116,7 +116,7 @@ func TestMouseProtocol(t *testing.T) {
 
 		firstErr := engine.draw(root)
 		secondErr := engine.draw(root)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -145,7 +145,7 @@ func TestMouseProtocol(t *testing.T) {
 		}
 
 		err := engine.draw(root)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -164,7 +164,7 @@ func TestMouseProtocol(t *testing.T) {
 
 		first := engine.enableMouse()
 		second := engine.enableMouse()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if first != nil || second != nil {
 			t.Fatalf("enableMouse errors = %v, %v, want nil", first, second)
@@ -180,7 +180,7 @@ func TestMouseProtocol(t *testing.T) {
 		engine := &Engine{term: renderer.OpenTerminal(nil, &out)}
 
 		err := engine.disableMouse()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("disableMouse() error = %v, want nil", err)
@@ -195,7 +195,7 @@ func TestMouseProtocol(t *testing.T) {
 		engine := &Engine{term: renderer.OpenTerminal(nil, &out), mouse: true}
 
 		err := engine.disableMouse()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("disableMouse() error = %v, want nil", err)
@@ -326,7 +326,7 @@ func TestPlaceInline(t *testing.T) {
 		engine := &Engine{term: renderer.OpenTerminal(nil, &out), reports: reports}
 
 		err := engine.placeInline()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("placeInline() error = %v, want nil", err)
@@ -349,7 +349,7 @@ func TestAskCursorRow(t *testing.T) {
 		engine := &Engine{term: renderer.OpenTerminal(nil, &out), reports: reports}
 
 		row, err := engine.askCursorRow(time.Millisecond)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("askCursorRow() error = %v, want nil", err)
@@ -397,7 +397,7 @@ func TestReadEvents(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewReader() error = %v, want nil", err)
 		}
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 		reader.ExpectCursorReport(true)
 		events := newEventQueue()
 		reports := make(chan int, 1)
@@ -420,7 +420,7 @@ func TestReadEvents(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewReader() error = %v, want nil", err)
 		}
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 		reader.ExpectCursorReport(true)
 		events := newEventQueue()
 		reports := make(chan int)
@@ -479,7 +479,7 @@ func TestSelectionColorReports(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewReader() error = %v, want nil", err)
 		}
-		defer reader.Close()
+		defer func() { _ = reader.Close() }()
 		events := newEventQueue()
 		reports := make(chan int)
 		colors := make(chan selectionColorReport, 4)

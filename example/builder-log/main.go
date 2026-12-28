@@ -152,7 +152,11 @@ func (app *App) Render() ranch.Element {
 			ScrollBarColor:      ranch.ColorBrightCyan,
 			ScrollBarTrackColor: ranch.ColorBrightBlack,
 		},
-		Count:     totalLines,
+		Count: totalLines,
+		// The whole log is addressable: the default MaxHeight bounds rows a
+		// list must build, while this view paints only the rows on screen from
+		// its fixed RowHeight.
+		Limit:     totalLines,
 		RowHeight: 1,
 		Row:       app.row,
 		Offset:    app.offset,
@@ -301,7 +305,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "builder-log:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 	if err := render.Render(NewApp()); err != nil {
 		fmt.Fprintln(os.Stderr, "builder-log:", err)
 		os.Exit(1)

@@ -60,7 +60,7 @@ func Render(tb testing.TB, app any, size Size) *Handle {
 	}
 	rt, err := ranch.New(ranch.Options{In: in, Out: term})
 	if err != nil {
-		input.Close()
+		_ = input.Close()
 		tb.Fatalf("rentest: New: %v", err)
 	}
 	h.runtime = rt

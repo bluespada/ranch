@@ -22,7 +22,7 @@ func TestPrintStartInline(t *testing.T) {
 		err := engine.draw(func(Frame) element.Element {
 			return column("a", "b", "c", "d", "e")
 		})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -50,7 +50,7 @@ func TestPrintStartInline(t *testing.T) {
 		engine.blockTop = 2
 
 		err := engine.draw(func(Frame) element.Element { return column("a", "b") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -77,7 +77,7 @@ func TestPrintStartInline(t *testing.T) {
 		err := engine.draw(func(Frame) element.Element {
 			return column("a", "b", "c")
 		})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -102,10 +102,10 @@ func TestPrintStartInline(t *testing.T) {
 		tree := func(Frame) element.Element { return column("a", "b", "c", "d", "e") }
 
 		firstErr := engine.draw(tree)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(tree)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)

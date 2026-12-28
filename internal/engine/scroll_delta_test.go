@@ -17,7 +17,7 @@ func TestAltScrollDeltaRow(t *testing.T) {
 	if err := engine.drawPlan(first, Plan{}, true); err != nil {
 		t.Fatalf("first draw error = %v", err)
 	}
-	engine.term.Flush()
+	_ = engine.term.Flush()
 	if engine.windowTop != 2 {
 		t.Fatalf("windowTop = %d, want 2", engine.windowTop)
 	}
@@ -27,7 +27,7 @@ func TestAltScrollDeltaRow(t *testing.T) {
 	if err := engine.drawPlan(second, Plan{}, true); err != nil {
 		t.Fatalf("second draw error = %v", err)
 	}
-	engine.term.Flush()
+	_ = engine.term.Flush()
 
 	if got, want := out.String(), "\x1b[2AX"; got != want {
 		t.Fatalf("output = %q, want %q; the changed row must be written at screen row 1", got, want)

@@ -390,12 +390,12 @@ func scanOSC(buf []byte) (int, scanStatus) {
 	}
 	for i := 2; i < len(buf); i++ {
 		c := buf[i]
-		switch {
-		case c == 0x07:
+		switch c {
+		case 0x07:
 			return i + 1, scanComplete
-		case c == 0x18 || c == 0x1a:
+		case 0x18, 0x1a:
 			return i + 1, scanCancel
-		case c == 0x1b:
+		case 0x1b:
 			if i+1 >= len(buf) {
 				return len(buf), scanIncomplete
 			}
@@ -436,10 +436,10 @@ func scanST(buf []byte) (int, scanStatus) {
 	}
 	for i := 2; i < len(buf); i++ {
 		c := buf[i]
-		switch {
-		case c == 0x18 || c == 0x1a:
+		switch c {
+		case 0x18, 0x1a:
 			return i + 1, scanCancel
-		case c == 0x1b:
+		case 0x1b:
 			if i+1 >= len(buf) {
 				return len(buf), scanIncomplete
 			}

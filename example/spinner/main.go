@@ -160,7 +160,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "spinner:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	if err := render.Render(App{}); err != nil {
 		fmt.Fprintln(os.Stderr, "spinner:", err)

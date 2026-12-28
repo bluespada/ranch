@@ -154,7 +154,7 @@ type Runtime struct {
 	rectsScratch []element.Rect
 	// wake is the engine's state-wake callback bound once, so preparing a frame
 	// does not allocate a method value.
-	wake func()
+	wake *wakeBox
 }
 
 // New prepares a runtime for opts.
@@ -181,7 +181,7 @@ func New(opts Options) (*Runtime, error) {
 		return nil, err
 	}
 	runtime := &Runtime{engine: prepared}
-	runtime.wake = prepared.WakeState
+	runtime.wake = &wakeBox{fn: prepared.WakeState}
 	runtime.motions = newMotionSet(prepared.Wake)
 	runtime.nav = newNavigator(runtime)
 	return runtime, nil
@@ -308,10 +308,6 @@ func (r *Runtime) prepareFrame() func(engine.Frame) engine.PrepareResult {
 		return result
 	}
 }
-
-// needsFrame reports whether a prepare result asks for a frame. It keeps the
-// original root-frame skipping contract available to applications and tests.
-func needsFrame(result engine.PrepareResult) bool { return result.Frames }
 
 // Flush sends buffered frame bytes to the terminal. Render flushes after every
 // frame, so this is only needed for output written between frames.

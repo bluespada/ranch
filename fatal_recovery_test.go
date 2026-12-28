@@ -161,7 +161,7 @@ func runFatalScenario(scenario string) {
 		}()
 	}
 	if err := runtime.Render(component); err != nil {
-		os.Stderr.WriteString("Render error: " + err.Error() + "\n")
+		_, _ = os.Stderr.WriteString("Render error: " + err.Error() + "\n")
 	}
 }
 

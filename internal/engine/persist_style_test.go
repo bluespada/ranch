@@ -46,12 +46,12 @@ func TestEraseResetsPersistentStyle(t *testing.T) {
 		if err := engine.draw(styledColumn("a", "b", "c", "d")); err != nil {
 			t.Fatalf("draw(tall) error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		if err := engine.draw(styledColumn("a", "b")); err != nil {
 			t.Fatalf("draw(short) error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		assertResetBeforeErase(t, out.String()[len(before):])
 	})
@@ -70,12 +70,12 @@ func TestEraseResetsPersistentStyle(t *testing.T) {
 		if err := engine.writer.WriteWindow(previous, frame, 0); err != nil {
 			t.Fatalf("WriteWindow() error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		if err := engine.shrinkInline(1, 5); err != nil {
 			t.Fatalf("shrinkInline() error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		assertResetBeforeErase(t, out.String()[len(before):])
 	})

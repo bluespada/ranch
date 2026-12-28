@@ -29,10 +29,10 @@ func TestInlineAppend(t *testing.T) {
 		grown := func(Frame) element.Element { return column("a", "b", "c", "d") }
 
 		firstErr := engine.draw(full)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(grown)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -76,10 +76,10 @@ func TestInlineAppend(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 
 		firstErr := engine.draw(func(Frame) element.Element { return column("a") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -100,10 +100,10 @@ func TestInlineAppend(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 
 		firstErr := engine.draw(func(Frame) element.Element { return column("a") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(func(Frame) element.Element { return column("z", "b") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -126,10 +126,10 @@ func TestInlineAppend(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 
 		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -152,10 +152,10 @@ func TestInlineAppend(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 
 		grownErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		shrunkErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if grownErr != nil || shrunkErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", grownErr, shrunkErr)
@@ -183,10 +183,10 @@ func TestInlineAppend(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 
 		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d", "e") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -209,10 +209,10 @@ func TestInlineBigGrowth(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 
 		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d", "e", "f") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)

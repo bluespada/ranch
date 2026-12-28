@@ -46,7 +46,7 @@ func TestMouseHoverPointer(t *testing.T) {
 		if err := engine.disableMouse(); err != nil {
 			t.Fatalf("disableMouse() error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		got := out.String()
 		if !strings.Contains(got, "\x1b[?1003h") {
@@ -65,7 +65,7 @@ func TestMouseHoverPointer(t *testing.T) {
 		}
 
 		engine.dispatch(motion(11, 1), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String(), "\x1b]22;ew-resize\x1b\\") {
 			t.Fatalf("output = %q, want the ew-resize pointer", out.String())
@@ -80,7 +80,7 @@ func TestMouseHoverPointer(t *testing.T) {
 		}
 
 		engine.dispatch(motion(5, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String(), "\x1b]22;ns-resize\x1b\\") {
 			t.Fatalf("output = %q, want the ns-resize pointer", out.String())
@@ -95,7 +95,7 @@ func TestMouseHoverPointer(t *testing.T) {
 		}
 
 		engine.dispatch(motion(11, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String(), "\x1b]22;nwse-resize\x1b\\") {
 			t.Fatalf("output = %q, want the nwse-resize pointer", out.String())
@@ -112,7 +112,7 @@ func TestMouseHoverPointer(t *testing.T) {
 		engine.dispatch(motion(11, 1), Hooks{})
 		before := out.Len()
 		engine.dispatch(motion(5, 1), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String()[before:], "\x1b]22;default\x1b\\") {
 			t.Fatalf("output = %q, want the default pointer restored", out.String()[before:])
@@ -129,7 +129,7 @@ func TestMouseHoverPointer(t *testing.T) {
 			t.Fatalf("draw() error = %v, want nil", err)
 		}
 		engine.dispatch(motion(1, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		if !strings.Contains(out.String(), "\x1b]22;pointer\x1b\\") {
 			t.Fatalf("output = %q, want the pointer hand", out.String())
 		}
@@ -145,7 +145,7 @@ func TestMouseHoverPointer(t *testing.T) {
 			t.Fatalf("draw() error = %v, want nil", err)
 		}
 		engine.dispatch(motion(1, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		if !strings.Contains(out.String(), "\x1b]22;text\x1b\\") {
 			t.Fatalf("output = %q, want the text pointer", out.String())
 		}
@@ -158,7 +158,7 @@ func TestMouseHoverPointer(t *testing.T) {
 			t.Fatalf("draw() error = %v, want nil", err)
 		}
 		engine.dispatch(motion(11, 1), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.Len()
 
 		engine.stop()

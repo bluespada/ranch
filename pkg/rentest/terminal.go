@@ -210,9 +210,10 @@ func (t *fakeTerminal) write(data []byte) {
 			}
 		case osc:
 			i++
-			if b == 0x07 {
+			switch b {
+			case 0x07:
 				t.state = ground
-			} else if b == 0x1b {
+			case 0x1b:
 				t.state = oscEscape
 			}
 		case oscEscape:
@@ -332,7 +333,6 @@ func (t *fakeTerminal) putCluster(cluster string, width int) {
 		if t.row >= 0 && t.row < t.height {
 			idx := t.row*t.width + x
 			if t.cells[idx].cont && x > 0 {
-				x--
 				idx--
 			}
 			t.cells[idx].text += cluster

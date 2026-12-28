@@ -649,6 +649,32 @@ func rowDiffBounds(previous, next *Buffer, y int) (int, int) {
 	return first, last
 }
 
+// appendRowCells appends buffer row y of next as raw text, using the fast path
+// while each cell matches the style the terminal already holds.
+func (w *Writer) appendRowCells(frame []byte, next *Buffer, y int, hasMarks bool) []byte {
+	width := next.width
+	start := y * width
+	extent := next.RowExtent(y)
+	row := next.cells[start : start+width]
+	for x := 0; x < extent; x++ {
+		cell := row[x]
+		if cell.Wide {
+			continue
+		}
+		marks := ""
+		if hasMarks {
+			marks = next.MarksAt(x, y)
+		}
+		if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
+			cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
+			frame = append(frame, byte(cell.Rune))
+			continue
+		}
+		frame = w.appendRawCell(frame, cell, marks)
+	}
+	return frame
+}
+
 // WriteAll prints every row of next from the first, the way a terminal prints a fresh
 // screen: rows are separated by newlines, so a frame taller than the screen scrolls and
 // leaves the rows above it in the terminal's scrollback. The caller clears the screen
@@ -661,32 +687,13 @@ func (w *Writer) WriteAll(next *Buffer, park int) error {
 	size := next.Size()
 	frame := w.frame
 	hasMarks := next.markCount != 0
-	width := next.width
 	for y := 0; y < size.Height; y++ {
 		if y > 0 {
 			frame = append(frame, '\r', '\n')
 			w.row = y
 			w.col = 0
 		}
-		start := y * width
-		extent := next.RowExtent(y)
-		row := next.cells[start : start+width]
-		for x := 0; x < extent; x++ {
-			cell := row[x]
-			if cell.Wide {
-				continue
-			}
-			marks := ""
-			if hasMarks {
-				marks = next.MarksAt(x, y)
-			}
-			if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
-				cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
-				frame = append(frame, byte(cell.Rune))
-				continue
-			}
-			frame = w.appendRawCell(frame, cell, marks)
-		}
+		frame = w.appendRowCells(frame, next, y, hasMarks)
 	}
 	frame = w.closeLink(frame)
 	frame = w.closeStyle(frame)
@@ -721,32 +728,13 @@ func (w *Writer) WriteRowsAt(next *Buffer, from, rows, top int) error {
 	w.startFrame()
 	hasMarks := next.markCount != 0
 	frame := w.frame
-	width := next.width
 	for i := 0; i < rows; i++ {
 		row := top + i
 		frame = appendPosition(frame, row)
 		w.row = row
 		w.col = 0
 		bufferRow := from + i
-		start := bufferRow * width
-		extent := next.RowExtent(bufferRow)
-		cells := next.cells[start : start+width]
-		for x := 0; x < extent; x++ {
-			cell := cells[x]
-			if cell.Wide {
-				continue
-			}
-			marks := ""
-			if hasMarks {
-				marks = next.MarksAt(x, bufferRow)
-			}
-			if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
-				cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
-				frame = append(frame, byte(cell.Rune))
-				continue
-			}
-			frame = w.appendRawCell(frame, cell, marks)
-		}
+		frame = w.appendRowCells(frame, next, bufferRow, hasMarks)
 		frame = w.closeLink(frame)
 		frame = w.closeStyle(frame)
 		frame = append(frame, eraseLine...)
@@ -777,7 +765,6 @@ func (w *Writer) WriteScrolling(next *Buffer, from, top int) error {
 	w.startFrame()
 	hasMarks := next.markCount != 0
 	frame := w.frame
-	width := next.width
 	frame = appendPosition(frame, top)
 	frame = append(frame, eraseBelow...)
 	height := next.Size().Height
@@ -786,25 +773,7 @@ func (w *Writer) WriteScrolling(next *Buffer, from, top int) error {
 		if y > from {
 			frame = append(frame, '\r', '\n')
 		}
-		start := y * width
-		extent := next.RowExtent(y)
-		row := next.cells[start : start+width]
-		for x := 0; x < extent; x++ {
-			cell := row[x]
-			if cell.Wide {
-				continue
-			}
-			marks := ""
-			if hasMarks {
-				marks = next.MarksAt(x, y)
-			}
-			if marks == "" && cell.Rune >= 0x20 && cell.Rune < 0x7F &&
-				cell.Fg == w.rawFg && cell.Bg == w.rawBg && cell.Attrs == w.rawAttrs && cell.Link == w.rawLink {
-				frame = append(frame, byte(cell.Rune))
-				continue
-			}
-			frame = w.appendRawCell(frame, cell, marks)
-		}
+		frame = w.appendRowCells(frame, next, y, hasMarks)
 		frame = w.closeLink(frame)
 		frame = w.closeStyle(frame)
 		frame = append(frame, eraseLine...)
@@ -992,29 +961,6 @@ func appendPositionColumn(dst []byte, row, x int) []byte {
 	dst = append(dst, ';')
 	dst = appendSmallInt(dst, x+1)
 	return append(dst, 'H')
-}
-
-// appendCell appends one cell, emitting the style and hyperlink sequences it
-// needs first and any zero-width marks stored for the cell after its rune.
-func (w *Writer) appendCell(frame []byte, cell Cell, marks string) []byte {
-	if cell.Style.Link != w.link {
-		frame = w.appendLink(frame, cell.Style.Link)
-	}
-	st := cell.Style
-	st.Link = ""
-	if st.Fg != w.style.Fg || st.Bg != w.style.Bg || st.Attrs != w.style.Attrs {
-		frame = append(frame, w.sgrSequence(w.style, st)...)
-		w.style = st
-	}
-	if uint32(cell.Rune) < utf8.RuneSelf {
-		frame = append(frame, byte(cell.Rune))
-	} else {
-		frame = utf8.AppendRune(frame, cell.Rune)
-	}
-	if marks != "" {
-		frame = append(frame, marks...)
-	}
-	return frame
 }
 
 // appendRawCell appends one raw grid cell, updating the writer's raw style

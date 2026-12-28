@@ -94,7 +94,7 @@ func runScenarios(scenarios []string, run func(string) *report) []*report {
 		}
 		return reports
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	store := ranch.NewStore(progressState{Name: scenarios[0], Total: len(scenarios)})
 	reports := make([]*report, 0, len(scenarios))

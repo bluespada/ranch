@@ -684,7 +684,7 @@ func TestScrollOffsetStoreContracts(t *testing.T) {
 
 	t.Run("should_round_trip_through_an_int_store", func(t *testing.T) {
 		store := &intStore{value: 3}
-		var asStore element.ScrollOffsetStore = element.AsScrollOffsetStore(store)
+		asStore := element.AsScrollOffsetStore(store)
 		if got := asStore.ScrollOffsetValue(); got != 3 {
 			t.Fatalf("ScrollOffsetValue() = %d, want 3", got)
 		}

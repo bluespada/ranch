@@ -22,7 +22,7 @@ func TestPointerDrag(t *testing.T) {
 		}
 
 		engine.dispatch(motion(1, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String(), "\x1b]22;grab\x1b\\") {
 			t.Fatalf("output = %q, want the grab pointer", out.String())
@@ -47,7 +47,7 @@ func TestPointerDrag(t *testing.T) {
 		}
 
 		engine.dispatch(press(1, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		if !strings.Contains(out.String(), "\x1b]22;grabbing\x1b\\") {
 			t.Fatalf("output = %q, want the grabbing pointer", out.String())
 		}
@@ -68,7 +68,7 @@ func TestPointerDrag(t *testing.T) {
 		}
 
 		engine.dispatch(release(5, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		if ends != 1 {
 			t.Fatalf("ends = %d, want 1", ends)
 		}
@@ -94,10 +94,10 @@ func TestPointerDrag(t *testing.T) {
 		}
 
 		engine.dispatch(press(1, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.Len()
 		engine.dispatch(release(1, 0), Hooks{})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String()[before:], "\x1b]22;grab\x1b\\") {
 			t.Fatalf("release output = %q, want the grab pointer", out.String()[before:])

@@ -37,17 +37,17 @@ func openPTY() (*os.File, *os.File, error) {
 	}
 	var unlock int32
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); errno != 0 {
-		master.Close()
+		_ = master.Close()
 		return nil, nil, errno
 	}
 	var number uint32
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&number))); errno != 0 {
-		master.Close()
+		_ = master.Close()
 		return nil, nil, errno
 	}
 	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", number), os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
-		master.Close()
+		_ = master.Close()
 		return nil, nil, err
 	}
 	return master, slave, nil
@@ -67,8 +67,8 @@ func startPTY(exe string, args, env []string, cols, rows int, extraFiles ...*os.
 		return nil, err
 	}
 	if err := setWinsize(master, cols, rows); err != nil {
-		master.Close()
-		slave.Close()
+		_ = master.Close()
+		_ = slave.Close()
 		return nil, err
 	}
 	cmd := exec.Command(exe, args...)
@@ -79,11 +79,11 @@ func startPTY(exe string, args, env []string, cols, rows int, extraFiles ...*os.
 	cmd.ExtraFiles = extraFiles
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	if err := cmd.Start(); err != nil {
-		master.Close()
-		slave.Close()
+		_ = master.Close()
+		_ = slave.Close()
 		return nil, err
 	}
-	slave.Close()
+	_ = slave.Close()
 	p := &ptyProcess{master: master, cmd: cmd, done: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()

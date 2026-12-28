@@ -18,11 +18,11 @@ func TestInlineRevalidate(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 
 		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		engine.RequestReflow()
 		secondErr := engine.draw(func(Frame) element.Element { return column("A", "b", "c") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)

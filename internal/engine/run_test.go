@@ -112,8 +112,8 @@ func TestRunScheduling(t *testing.T) {
 
 	t.Run("should_draw_immediately_when_input_arrives", func(t *testing.T) {
 		reader, writer := io.Pipe()
-		defer reader.Close()
-		defer writer.Close()
+		defer func() { _ = reader.Close() }()
+		defer func() { _ = writer.Close() }()
 		harness := startLoop(t, Config{MaxFPS: 1, In: reader}, true, staticRoot)
 		defer harness.stop(t)
 

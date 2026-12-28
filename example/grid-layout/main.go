@@ -151,7 +151,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "grid-layout:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	app := &App{Store: ranch.NewStore("ranch grid layout")}
 	if err := render.Render(app); err != nil {

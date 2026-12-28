@@ -136,9 +136,10 @@ func (e *emulator) write(data []byte) {
 			}
 		case emuOSC:
 			i++
-			if b == 0x07 {
+			switch b {
+			case 0x07:
 				e.state = emuGround
-			} else if b == 0x1b {
+			case 0x1b:
 				e.state = emuOSCEsc
 			}
 		case emuOSCEsc:
@@ -228,7 +229,6 @@ func (e *emulator) putCluster(cluster string, width int) {
 		if e.row >= 0 && e.row < e.height && x >= 0 {
 			idx := e.row*e.width + x
 			if e.cells[idx].cont && x > 0 {
-				x--
 				idx--
 			}
 			e.cells[idx].text += cluster
@@ -531,14 +531,6 @@ func (s emuSnapshot) text(y int) string {
 		b.WriteString(cell.text)
 	}
 	return b.String()
-}
-
-func (s emuSnapshot) lines() []string {
-	lines := make([]string, s.height)
-	for y := 0; y < s.height; y++ {
-		lines[y] = s.text(y)
-	}
-	return lines
 }
 
 // changedCells counts cells whose final text or continuation changed between

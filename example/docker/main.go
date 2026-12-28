@@ -76,7 +76,7 @@ func (client *dockerClient) list(ctx context.Context) ([]Container, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, dockerError("list containers", res)
 	}
@@ -125,7 +125,7 @@ func (client *dockerClient) action(ctx context.Context, id, action string) error
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode == http.StatusNotModified {
 		return nil
 	}
@@ -687,7 +687,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "docker:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	app := NewApp(store, newDockerClient(*socket))
 	app.Mouse = *mouse

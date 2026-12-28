@@ -215,7 +215,7 @@ func TestDropZoneElement(t *testing.T) {
 func TestSortableList(t *testing.T) {
 	t.Run("should_report_the_final_index_when_an_item_moves_down", func(t *testing.T) {
 		items := []string{"a", "b", "c"}
-		var from, to int = -1, -1
+		from, to := -1, -1
 		list := element.SortableList[string]{
 			Items:  items,
 			Key:    func(s string) string { return s },
@@ -243,7 +243,7 @@ func TestSortableList(t *testing.T) {
 
 	t.Run("should_report_the_final_index_when_an_item_moves_up", func(t *testing.T) {
 		items := []string{"a", "b", "c"}
-		var from, to int = -1, -1
+		from, to := -1, -1
 		list := element.SortableList[string]{
 			Items:  items,
 			Key:    func(s string) string { return s },

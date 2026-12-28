@@ -18,7 +18,7 @@ func TestScrollKeysAndScrollBy(t *testing.T) {
 	t.Run("should_scroll_a_page_down_back_to_the_tail", func(t *testing.T) {
 		var out strings.Builder
 		engine := sizeEngine(&out, screen.Alt, 10, 3)
-		engine.draw(tenRowFrame)
+		_ = engine.draw(tenRowFrame)
 		engine.dispatch(wheelUp(), Hooks{})
 
 		engine.dispatch(input.Key{Code: input.KeyPgDown, Kind: input.KeyPress}, Hooks{})
@@ -78,7 +78,7 @@ func TestScrollWheelBlockedByLayer(t *testing.T) {
 	t.Run("should_swallow_the_wheel_over_an_input_blocking_layer", func(t *testing.T) {
 		var out strings.Builder
 		engine := sizeEngine(&out, screen.Alt, 10, 3)
-		engine.draw(func(Frame) element.Element {
+		_ = engine.draw(func(Frame) element.Element {
 			return element.Box{Children: []element.Element{blockingLayer{}}}
 		})
 
@@ -160,7 +160,7 @@ func TestStartAndRunSetup(t *testing.T) {
 		engine := &Engine{config: Config{In: strings.NewReader(""), Out: virtual, Mode: screen.Alt, Mouse: true}}
 
 		err := engine.start()
-		engine.Flush()
+		_ = engine.Flush()
 
 		if err != nil {
 			t.Fatalf("start() error = %v, want nil", err)
@@ -245,8 +245,8 @@ func TestRunPanicsAndHooks(t *testing.T) {
 func TestRunStopsOnInputEvents(t *testing.T) {
 	t.Run("should_stop_on_a_ctrl_c_key_from_the_input_stream", func(t *testing.T) {
 		reader, writer := io.Pipe()
-		defer reader.Close()
-		defer writer.Close()
+		defer func() { _ = reader.Close() }()
+		defer func() { _ = writer.Close() }()
 		harness := startLoop(t, Config{MaxFPS: 100, CtrlCExit: true, In: reader}, true, staticRoot)
 		if _, err := writer.Write([]byte("\x03")); err != nil {
 			t.Fatalf("Write() error = %v", err)
@@ -352,7 +352,7 @@ func TestPointerShapesAndMouseReset(t *testing.T) {
 		engine := &Engine{term: renderer.OpenTerminal(nil, &out)}
 
 		engine.setPointer("ns-resize")
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if out.String() != "" {
 			t.Fatalf("output = %q, want nothing when output is not a terminal", out.String())

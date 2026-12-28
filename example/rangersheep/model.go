@@ -163,11 +163,6 @@ func (app *App) reload(path string, selected int) {
 	})
 }
 
-// updateStatus publishes a short status message.
-func (app *App) updateStatus(status string) {
-	app.Store.Update(func(state *AppState) { state.Status = status })
-}
-
 // readDirectory returns the entries of path and the entries of its parent. The
 // parent pane shows where the current directory sits.
 func readDirectory(path string) (parent, entries []entry, err error) {

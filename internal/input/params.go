@@ -25,7 +25,7 @@ func parseCSI(raw []byte) (csi, bool) {
 		i++
 	}
 	var cur []int
-	var value int = -1
+	value := -1
 	inNumber := false
 	flushSub := func() {
 		if inNumber {

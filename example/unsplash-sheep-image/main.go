@@ -155,7 +155,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "unsplash-sheep-image:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	app := NewApp(ranch.ImageNetwork(*url))
 	app.Fill = !*inline

@@ -75,13 +75,6 @@ func (s *intStore) Get() int  { return s.value }
 func (s *intStore) Set(v int) { s.value = v }
 func (s *intStore) get() int  { return s.value }
 
-// offsetStore is a fake ScrollOffsetStore over an intStore, matching the
-// element.AsScrollOffsetStore adapter the table uses.
-type offsetStore struct{ inner *intStore }
-
-func (s offsetStore) ScrollOffsetValue() int { return s.inner.Get() }
-func (s offsetStore) ScrollOffsetSet(v int)  { s.inner.Set(v) }
-
 // pathKey identifies a painted path the way the engine key does.
 func pathKey(path []int) string {
 	var b strings.Builder

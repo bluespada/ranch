@@ -87,16 +87,16 @@ func printReport(w io.Writer, r *report) {
 	if total > 0 {
 		head += th.dim(fmt.Sprintf("  %d/%d checks", passed, total))
 	}
-	fmt.Fprintln(w, head)
+	_, _ = fmt.Fprintln(w, head)
 
 	if total > 0 {
 		printSection(w, th, "Checks", checksTable(r.checks))
 	}
 	if len(r.notes) > 0 {
-		fmt.Fprintln(w)
-		fmt.Fprintln(w, th.bold("Notes"))
+		_, _ = fmt.Fprintln(w)
+		_, _ = fmt.Fprintln(w, th.bold("Notes"))
 		for _, note := range r.notes {
-			fmt.Fprintln(w, th.dim("•"), note)
+			_, _ = fmt.Fprintln(w, th.dim("•"), note)
 		}
 	}
 	if len(r.metrics) > 0 {
@@ -131,10 +131,10 @@ func printReports(w io.Writer, reports []*report) {
 		printSection(w, th, "Checks", pooledChecksTable(checks))
 	}
 	if len(notes) > 0 {
-		fmt.Fprintln(w)
-		fmt.Fprintln(w, th.bold("Notes"))
+		_, _ = fmt.Fprintln(w)
+		_, _ = fmt.Fprintln(w, th.bold("Notes"))
 		for _, note := range notes {
-			fmt.Fprintln(w, th.dim("•"), note)
+			_, _ = fmt.Fprintln(w, th.dim("•"), note)
 		}
 	}
 	if len(metrics) > 0 {
@@ -240,7 +240,7 @@ func printSummary(w io.Writer, reports []*report) {
 		})
 	}
 	title := fmt.Sprintf("Summary  %d/%d scenarios passed", len(reports)-failedScenarios, len(reports))
-	fmt.Fprintln(w, th.bold(title))
+	_, _ = fmt.Fprintln(w, th.bold(title))
 	paintElement(w, th, element.Table[summaryRow]{
 		Columns:  columns,
 		Rows:     rows,
@@ -250,8 +250,8 @@ func printSummary(w io.Writer, reports []*report) {
 }
 
 func printSection(w io.Writer, th theme, title string, e element.Element) {
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, th.bold(title))
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w, th.bold(title))
 	paintElement(w, th, e)
 }
 
@@ -436,15 +436,15 @@ func (g *cellGrid) writeTo(w io.Writer, color bool) {
 				continue
 			}
 			if color && c.style != current {
-				io.WriteString(w, c.style.SGRFrom(current))
+				_, _ = io.WriteString(w, c.style.SGRFrom(current))
 				current = c.style
 			}
-			io.WriteString(w, string(c.r)+c.marks)
+			_, _ = io.WriteString(w, string(c.r)+c.marks)
 		}
 		if color && current != (style.Style{}) {
-			io.WriteString(w, (style.Style{}).SGRFrom(current))
+			_, _ = io.WriteString(w, (style.Style{}).SGRFrom(current))
 			current = style.Style{}
 		}
-		fmt.Fprintln(w)
+		_, _ = fmt.Fprintln(w)
 	}
 }

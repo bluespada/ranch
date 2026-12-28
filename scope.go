@@ -56,13 +56,7 @@ type Scope struct {
 }
 
 type scopeEffects struct {
-	images  []imageUse
 	motions []*motionValue
-}
-
-type imageUse struct {
-	id       uint32
-	sequence string
 }
 
 func newScope(build scopeBuild, props ...scopeProps) *Scope {
@@ -71,24 +65,6 @@ func newScope(build scopeBuild, props ...scopeProps) *Scope {
 		p = props[0]
 	}
 	return &Scope{build: build, props: p, dirty: true}
-}
-
-func (r *Runtime) newScope(build scopeBuild, props ...scopeProps) *Scope {
-	s := newScope(build, props...)
-	if r != nil {
-		s.owner = r
-	}
-	return s
-}
-
-func (s *Scope) newScope(build scopeBuild, props ...scopeProps) *Scope {
-	child := newScope(build, props...)
-	if s != nil {
-		child.owner = s.owner
-		child.parent = s
-		s.children = append(s.children, child)
-	}
-	return child
 }
 
 func (s *Scope) childScope(key string, build scopeBuild, props ...scopeProps) *Scope {
@@ -123,17 +99,6 @@ func (s *Scope) childScope(key string, build scopeBuild, props ...scopeProps) *S
 	child.props = p
 	child.usedGeneration = s.runtimeGeneration()
 	return child
-}
-
-// markDirty asks the runtime to rebuild s on the next frame.
-func (s *Scope) markDirty() {
-	if s == nil {
-		return
-	}
-	s.dirty = true
-	if s.owner != nil && s.owner.engine != nil {
-		s.owner.engine.WakeState()
-	}
 }
 
 // sameConstraints compares the layout inputs that affect a scope's measure.
@@ -547,11 +512,6 @@ func releaseScope(s *Scope) {
 	s.built, s.built2 = false, false
 	s.measureValid = false
 	s.measure = element.Size{}
-}
-
-// liveScope reports whether a scope still belongs to the runtime's graph.
-func liveScope(s *Scope) bool {
-	return s != nil && !s.removed
 }
 
 func (r *Runtime) rebuildScope(s *Scope, sf *scopeFrame) {

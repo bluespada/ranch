@@ -475,9 +475,10 @@ func (t Table[T]) Paint(p *Painter) {
 			return
 		}
 		kind := 1
-		if src == -1 {
+		switch src {
+		case -1:
 			kind = 0
-		} else if src == -2 {
+		case -2:
 			kind = 2
 		}
 		cellScratch = t.cellsRow(kind, src, cellScratch)

@@ -52,7 +52,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "hello-world:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	app := &App{Store: ranch.NewStore("Hello, world")}
 	if err := render.Render(app); err != nil {

@@ -271,7 +271,7 @@ func (client *dockerClient) stats(ctx context.Context, id string) (cpuPercent, m
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return 0, 0, 0, dockerError("read stats", res)
 	}

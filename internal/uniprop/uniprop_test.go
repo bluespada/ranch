@@ -29,7 +29,7 @@ func TestGraphemeBreakTest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open GraphemeBreakTest.txt: %v", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)

@@ -987,7 +987,7 @@ func ensureDataFile(path string, size int64, recordSize int) (bool, error) {
 			n = remaining
 		}
 		if _, err := file.Write(buf[:n]); err != nil {
-			file.Close()
+			_ = file.Close()
 			_ = os.Remove(tmp)
 			return false, err
 		}

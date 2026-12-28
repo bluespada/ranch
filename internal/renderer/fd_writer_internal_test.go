@@ -27,7 +27,7 @@ func TestFileDescriptor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("os.Open() error = %v", err)
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 
 		fd, ok := fileDescriptor(file)
 

@@ -32,7 +32,7 @@ func TestNativeCursor(t *testing.T) {
 		if err := engine.draw(func(Frame) element.Element { return field }); err != nil {
 			t.Fatalf("draw() error = %v", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String(), "\x1b[?25h") {
 			t.Fatalf("output = %q, want the terminal cursor shown", out.String())
@@ -63,7 +63,7 @@ func TestNativeCursor(t *testing.T) {
 		if err := engine.writer.ParkCursor(); err != nil {
 			t.Fatalf("ParkCursor() error = %v", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if strings.Contains(out.String(), "\x1b[1A") {
 			t.Fatalf("output = %q, want the parked cursor to stay on the block top", out.String())
@@ -140,13 +140,13 @@ func TestNativeCursor(t *testing.T) {
 		if err := engine.draw(func(Frame) element.Element { return focused }); err != nil {
 			t.Fatalf("draw() focused error = %v", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		out.Reset()
 
 		if err := engine.draw(func(Frame) element.Element { return blurred }); err != nil {
 			t.Fatalf("draw() blurred error = %v", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String(), "\x1b[?25l") {
 			t.Fatalf("output = %q, want the terminal cursor hidden", out.String())
@@ -173,7 +173,7 @@ func TestApplyNativeCursor(t *testing.T) {
 		if err := engine.applyNativeCursor(element.Size{Width: 10, Height: 5}, 4); err != nil {
 			t.Fatalf("applyNativeCursor() error = %v", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if !strings.Contains(out.String(), "\x1b[2B") {
 			t.Fatalf("output = %q, want the cursor moved two rows below the window top", out.String())
@@ -198,7 +198,7 @@ func TestApplyNativeCursor(t *testing.T) {
 		if err := engine.applyNativeCursor(element.Size{Width: 10, Height: 5}, 3); err != nil {
 			t.Fatalf("applyNativeCursor() error = %v", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if strings.Contains(out.String(), "\x1b[?25h") {
 			t.Fatalf("output = %q, want the cursor hidden above the window", out.String())

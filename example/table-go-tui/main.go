@@ -308,7 +308,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "table-go-tui:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	app := NewApp()
 	app.Mouse = *mouse

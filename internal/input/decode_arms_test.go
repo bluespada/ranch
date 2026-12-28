@@ -504,8 +504,8 @@ func TestFramerScanArms(t *testing.T) {
 		if len(frames) != 0 && len(frames[0].Data) > 4100 {
 			t.Fatalf("Feed(overlong csi) = %d frames, want the csi discarded", len(frames))
 		}
-		if framer.buf != nil && len(framer.buf) > 0 {
-			frames = framer.FlushEOF()
+		if len(framer.buf) > 0 {
+			_ = framer.FlushEOF()
 		}
 	})
 

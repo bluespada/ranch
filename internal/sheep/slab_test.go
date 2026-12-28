@@ -11,7 +11,7 @@ func TestSlabShouldReturnZeroedAlignedNonOverlappingRegions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSlab() error = %v, want nil", err)
 	}
-	defer slab.Close()
+	defer func() { _ = slab.Close() }()
 
 	first, firstErr := slab.Alloc(8)
 	first[0] = 'a'
@@ -39,7 +39,7 @@ func TestSlabShouldReturnErrSlabFullWhenCapacityIsExceeded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSlab() error = %v, want nil", err)
 	}
-	defer slab.Close()
+	defer func() { _ = slab.Close() }()
 
 	_, exactErr := slab.Alloc(16)
 	_, overErr := slab.Alloc(1)
@@ -64,7 +64,7 @@ func TestSlabShouldResetAndZeroReusedMemory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSlab() error = %v, want nil", err)
 	}
-	defer slab.Close()
+	defer func() { _ = slab.Close() }()
 
 	first, _ := slab.Alloc(16)
 	first[0] = 'z'

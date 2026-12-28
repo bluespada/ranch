@@ -36,13 +36,6 @@ func fitEllipsis(text string, width int) string {
 	return b.String()
 }
 
-func padText(text string, width int) string {
-	if w := ranch.StringWidth(text); w < width {
-		return text + strings.Repeat(" ", width-w)
-	}
-	return text
-}
-
 // ---- files: a two-pane file manager ----
 
 var benchFileNames = buildBenchFileNames()

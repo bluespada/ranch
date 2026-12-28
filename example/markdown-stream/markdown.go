@@ -335,10 +335,10 @@ func withAttr(st style.Style, attr style.Attrs) style.Style {
 
 // headingStyle returns the style of a heading level.
 func headingStyle(level int) style.Style {
-	switch {
-	case level == 1:
+	switch level {
+	case 1:
 		return styleHeading1
-	case level == 2:
+	case 2:
 		return styleHeading2
 	default:
 		return styleHeading3

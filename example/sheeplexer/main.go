@@ -175,10 +175,6 @@ func (app *App) currentTab() *tab {
 	return app.tabAt(app.Store.Get().Tab)
 }
 
-func (app *App) currentPanes() []*pane {
-	return app.currentTab().panes
-}
-
 // saveActive stores the active tab's focus before switching away.
 func (app *App) saveActive() {
 	app.currentTab().focus = app.Store.Get().Focus
@@ -841,7 +837,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "sheeplexer:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	app := NewApp(*shell)
 	if err := render.Render(app); err != nil {

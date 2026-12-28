@@ -66,19 +66,9 @@ type motionValue struct {
 	wake  func()
 }
 
-func newMotionValue(initial float64) *motionValue {
-	return &motionValue{inner: motion.New(initial)}
-}
-
-func (m *motionValue) start(target float64, transition Transition) {
-	m.inner.Start(target, transition)
-}
-
 func (m *motionValue) step(dt time.Duration) bool { return m.inner.Step(dt) }
 
 func (m *motionValue) active() bool { return m.inner.Active() }
-
-func (m *motionValue) value() float64 { return m.inner.Current() }
 
 // register adds m to the set, marks it as read in the current frame, and binds
 // the loop wake function. The map rules out duplicates while order fixes the

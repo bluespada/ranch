@@ -383,7 +383,7 @@ func (b *Builder) paintChild(id BuilderNodeID, rect Rect, p *Painter) {
 	if len(sub.children) == 0 {
 		ink = ink.Intersect(clip)
 	}
-	var element Element = b.Element(id)
+	var element = b.Element(id)
 	if n := b.node(id); n != nil && n.custom != nil {
 		element = n.custom
 	}

@@ -18,12 +18,12 @@ func TestAltFrameShrink(t *testing.T) {
 		if err := engine.draw(tall); err != nil {
 			t.Fatalf("draw(tall) error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		if err := engine.draw(short); err != nil {
 			t.Fatalf("draw(short) error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		delta := out.String()[len(before):]
 		const want = "\x1b[3;1H\x1b[J"
@@ -44,12 +44,12 @@ func TestAltFrameShrink(t *testing.T) {
 		if err := engine.draw(short); err != nil {
 			t.Fatalf("draw(short) error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		if err := engine.draw(short); err != nil {
 			t.Fatalf("draw(short again) error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if delta := out.String()[len(before):]; delta != "" {
 			t.Fatalf("frame delta = %q, want nothing when the frame stays short", delta)
@@ -65,12 +65,12 @@ func TestAltFrameShrink(t *testing.T) {
 		if err := engine.draw(tall); err != nil {
 			t.Fatalf("draw(tall) error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		if err := engine.draw(short); err != nil {
 			t.Fatalf("draw(short) error = %v, want nil", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		delta := out.String()[len(before):]
 		const want = "\x1b[3;1H\x1b[J"

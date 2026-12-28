@@ -23,10 +23,10 @@ func TestCellDifferential(t *testing.T) {
 		second := func(Frame) element.Element { return element.Text{Child: "I love Singapore"} }
 
 		firstErr := engine.draw(first)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(second)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -49,10 +49,10 @@ func TestCellDifferential(t *testing.T) {
 		second := func(Frame) element.Element { return element.Text{Child: "abYcd"} }
 
 		firstErr := engine.draw(first)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(second)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -72,10 +72,10 @@ func TestCellDifferential(t *testing.T) {
 		second := func(Frame) element.Element { return element.Text{Child: "I love"} }
 
 		firstErr := engine.draw(first)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(second)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -101,12 +101,12 @@ func TestCellDifferential(t *testing.T) {
 		if err := engine.draw(build); err != nil {
 			t.Fatal(err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		if err := engine.draw(build); err != nil {
 			t.Fatal(err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if delta := out.String()[len(before):]; delta != "" {
 			t.Fatalf("frame delta = %q, want no output", delta)
@@ -121,10 +121,10 @@ func TestCellDifferential(t *testing.T) {
 		second := func(Frame) element.Element { return column("aaaaa!", "bXbbbb") }
 
 		firstErr := engine.draw(first)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(second)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -160,10 +160,10 @@ func TestCellDifferential(t *testing.T) {
 		}
 
 		firstErr := engine.draw(first)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(second)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)

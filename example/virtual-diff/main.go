@@ -150,7 +150,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "virtual-diff:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 	if err := render.Render(NewApp()); err != nil {
 		fmt.Fprintln(os.Stderr, "virtual-diff:", err)
 		os.Exit(1)

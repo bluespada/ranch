@@ -113,30 +113,6 @@ func (l *liveScreen) waitFor(timeout time.Duration, pred func(emuSnapshot) bool)
 	}
 }
 
-// waitChange waits for the screen version to move past version, or the timeout.
-func (l *liveScreen) waitChange(version uint64, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		l.mu.Lock()
-		changed := l.version != version
-		wait := l.changed
-		l.mu.Unlock()
-		if changed {
-			return true
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return false
-		}
-		timer := time.NewTimer(min(remaining, 25*time.Millisecond))
-		select {
-		case <-wait:
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
-}
-
 // waitQuiet waits until no PTY output has arrived for quiet, so a frame is not
 // half-read when its bytes are counted or its screen is compared.
 func (l *liveScreen) waitQuiet(quiet, timeout time.Duration) bool {

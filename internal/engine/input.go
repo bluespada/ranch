@@ -283,7 +283,7 @@ func (e *Engine) setPointer(shape string) {
 	if e.term == nil || !e.output {
 		return
 	}
-	_, _ = e.term.Writer().WriteString(fmt.Sprintf(pointerSequence, shape))
+	_, _ = fmt.Fprintf(e.term.Writer(), pointerSequence, shape)
 	_ = e.term.Flush()
 }
 

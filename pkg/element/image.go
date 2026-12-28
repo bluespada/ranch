@@ -88,7 +88,7 @@ func ImageNetwork(url string) ImageSource {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrImageFetch, err)
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		if res.StatusCode < 200 || res.StatusCode >= 300 {
 			return nil, &ImageHTTPError{StatusCode: res.StatusCode, Status: res.Status}
 		}

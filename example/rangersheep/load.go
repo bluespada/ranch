@@ -32,7 +32,7 @@ func loadPreview(path string, dir bool) previewResult {
 	if err != nil {
 		return previewResult{Failure: err.Error()}
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	if isImage(path) {
 		picture, _, err := image.Decode(file)

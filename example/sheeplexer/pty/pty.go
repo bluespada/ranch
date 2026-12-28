@@ -3,7 +3,6 @@
 package pty
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"sync"
@@ -23,8 +22,8 @@ func Start(name string, args []string, rows, cols int) (*Session, error) {
 		return nil, err
 	}
 	if err := resizefd(master, rows, cols); err != nil {
-		master.Close()
-		slave.Close()
+		_ = master.Close()
+		_ = slave.Close()
 		return nil, err
 	}
 	cmd := exec.Command(name, args...)
@@ -34,11 +33,11 @@ func Start(name string, args []string, rows, cols int) (*Session, error) {
 	cmd.Stderr = slave
 	cmd.SysProcAttr = sysProcAttr()
 	if err := cmd.Start(); err != nil {
-		master.Close()
-		slave.Close()
+		_ = master.Close()
+		_ = slave.Close()
 		return nil, err
 	}
-	slave.Close()
+	_ = slave.Close()
 	return &Session{master: master, cmd: cmd}, nil
 }
 
@@ -73,5 +72,3 @@ func (s *Session) Close() {
 		}
 	})
 }
-
-var errUnsupported = errors.New("pty: unsupported platform")

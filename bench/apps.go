@@ -441,7 +441,7 @@ func (a *memoryApp) OnMount() {
 	}
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		a.openErr = err
 		return
 	}
@@ -455,7 +455,7 @@ func (a *memoryApp) OnMount() {
 			a.data = data
 		}
 	}
-	file.Close()
+	_ = file.Close()
 }
 
 func (a *memoryApp) OnUnmount() {
@@ -539,7 +539,7 @@ func runChild() {
 		fmt.Fprintln(os.Stderr, "bench child:", err)
 		os.Exit(2)
 	}
-	defer rend.Close()
+	defer func() { _ = rend.Close() }()
 	stopTelemetry := startChildTelemetry(func() uint64 { return rend.Frames() })
 	if stopTelemetry != nil {
 		defer stopTelemetry()

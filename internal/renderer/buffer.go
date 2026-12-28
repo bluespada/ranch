@@ -211,7 +211,7 @@ func (b *Buffer) Resize(width, height int) {
 	b.cellSlab = b.allocCells(b.rowCap * b.width)
 	b.cells = b.cellSlab[:b.width*b.height]
 	if oldCells != nil {
-		oldCells.Close()
+		_ = oldCells.Close()
 	}
 	b.releaseTracking()
 	b.extents = make([]int, b.height)
@@ -247,7 +247,7 @@ func (b *Buffer) allocCells(n int) []rawCell {
 		runtime.SetFinalizer(b, func(buffer *Buffer) {
 			buffer.releaseTracking()
 			if buffer.cellMem != nil {
-				buffer.cellMem.Close()
+				_ = buffer.cellMem.Close()
 				buffer.cellMem = nil
 			}
 		})
@@ -301,7 +301,7 @@ func (b *Buffer) Prepare(previous *Buffer, width, height int) {
 			b.cellSlab = b.allocCells(b.rowCap * width)
 			b.cells = b.cellSlab[:width*height]
 			if oldCells != nil {
-				oldCells.Close()
+				_ = oldCells.Close()
 			}
 		}
 		b.releaseTracking()
@@ -725,7 +725,7 @@ func (b *Buffer) resetTracking() {
 
 func (b *Buffer) ensureTracking() {
 	if old := b.allocTracking(); old != nil {
-		old.Close()
+		_ = old.Close()
 	}
 }
 
@@ -778,7 +778,7 @@ func (b *Buffer) allocTracking() *sheep.Slab {
 		runtime.SetFinalizer(b, func(buffer *Buffer) {
 			buffer.releaseTracking()
 			if buffer.cellMem != nil {
-				buffer.cellMem.Close()
+				_ = buffer.cellMem.Close()
 				buffer.cellMem = nil
 			}
 		})
@@ -788,7 +788,7 @@ func (b *Buffer) allocTracking() *sheep.Slab {
 
 func (b *Buffer) releaseTracking() {
 	if b.slab != nil {
-		b.slab.Close()
+		_ = b.slab.Close()
 		b.slab = nil
 	}
 	b.painted = nil
@@ -1656,7 +1656,7 @@ func (b *Buffer) Grow(height int) {
 		b.cellSlab = b.allocCells(b.rowCap * b.width)
 		copy(b.cellSlab, b.cells)
 		if oldCellSlab != nil {
-			oldCellSlab.Close()
+			_ = oldCellSlab.Close()
 		}
 	}
 	b.height = height
@@ -1708,7 +1708,7 @@ func (b *Buffer) Grow(height int) {
 		copy(b.dirtyMin, oldDirtyMin)
 		copy(b.dirtyMax, oldDirtyMax)
 		if oldSlab != nil {
-			oldSlab.Close()
+			_ = oldSlab.Close()
 		}
 		return
 	}

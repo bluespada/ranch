@@ -47,14 +47,14 @@ func TestInlineRepeatedWidthResizeKeepsBlankCells(t *testing.T) {
 		if err := engine.draw(tree); err != nil {
 			t.Fatalf("draw() before resize error = %v", err)
 		}
-		engine.term.Flush()
+		_ = engine.term.Flush()
 	}
 	before := out.Len()
 	engine.resizeTo(element.Size{Width: 12, Height: 10})
 	if err := engine.draw(tree); err != nil {
 		t.Fatalf("draw() after resize error = %v", err)
 	}
-	engine.term.Flush()
+	_ = engine.term.Flush()
 	delta := out.String()[before:]
 	if strings.ContainsRune(delta, '\x00') {
 		t.Fatalf("resize output contains NUL cells: %q", delta)
@@ -80,7 +80,7 @@ func TestResizeRepaint(t *testing.T) {
 		var out strings.Builder
 		engine := sizeEngine(&out, screen.Alt, 10, 3)
 		drawErr := engine.draw(func(Frame) element.Element { return column("ab") })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		engine.resizeTo(element.Size{Width: 7, Height: 2})
 
@@ -154,10 +154,10 @@ func TestResizeRepaint(t *testing.T) {
 
 		engine.resizeTo(element.Size{Width: 12, Height: 10})
 		firstErr := engine.draw(tree)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(tree)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -175,7 +175,7 @@ func TestResizeRepaint(t *testing.T) {
 
 		engine.resizeTo(element.Size{Width: 20, Height: 8})
 		err := engine.draw(tree)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -209,12 +209,12 @@ func TestResizeRepaint(t *testing.T) {
 		var out strings.Builder
 		engine := sizeEngine(&out, screen.Alt, 20, 3)
 		firstErr := engine.draw(longText)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		engine.resizeTo(element.Size{Width: 10, Height: 3})
 		before := out.String()
 		secondErr := engine.draw(longText)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)

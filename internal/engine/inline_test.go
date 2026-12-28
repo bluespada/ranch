@@ -116,7 +116,7 @@ func TestReanchorInline(t *testing.T) {
 		engine.blockTop = 2
 
 		err := engine.reanchorInline(3, 12)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("reanchorInline(3, 12) error = %v, want nil", err)
@@ -140,7 +140,7 @@ func TestReanchorInline(t *testing.T) {
 		engine.reserved = 5
 
 		err := engine.reanchorInline(2, 12)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("reanchorInline(2, 12) error = %v, want nil", err)
@@ -162,7 +162,7 @@ func TestReanchorInline(t *testing.T) {
 		engine := inlineEngine(&out, 40, 12)
 
 		err := engine.reanchorInline(3, 12)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("reanchorInline(3, 12) error = %v, want nil", err)
@@ -183,7 +183,7 @@ func TestReanchorInline(t *testing.T) {
 		engine.reserved = 2
 
 		err := engine.reanchorInline(4, 12)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("reanchorInline(4, 12) error = %v, want nil", err)
@@ -214,7 +214,7 @@ func TestDrawInlineBlock(t *testing.T) {
 
 		firstErr := engine.draw(single)
 		secondErr := engine.draw(pair)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -244,7 +244,7 @@ func TestDrawInlineBlock(t *testing.T) {
 		}
 
 		err := engine.draw(single)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -270,10 +270,10 @@ func TestDrawInlineBlock(t *testing.T) {
 		}
 
 		firstErr := engine.draw(single)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 		secondErr := engine.draw(single)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if firstErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", firstErr, secondErr)
@@ -297,7 +297,7 @@ func TestDrawInlineBlock(t *testing.T) {
 
 		engine.resizeTo(element.Size{Width: 20, Height: 12})
 		err := engine.draw(single)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -321,7 +321,7 @@ func TestDrawInlineBlock(t *testing.T) {
 
 		engine.resizeTo(element.Size{Width: 12, Height: 10})
 		err := engine.draw(two)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -347,7 +347,7 @@ func TestCloseInlineBlock(t *testing.T) {
 		engine.reserved = 3
 
 		engine.closeInlineBlock()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		const want = "\x1b[J"
 		if out.String() != want {
@@ -361,7 +361,7 @@ func TestCloseInlineBlock(t *testing.T) {
 		engine.reserved = 3
 
 		engine.closeInlineBlock()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		const want = "\x1b[2B\r\n"
 		if out.String() != want {
@@ -375,7 +375,7 @@ func TestCloseInlineBlock(t *testing.T) {
 		engine.reserved = 1
 
 		engine.closeInlineBlock()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		const want = "\r\n"
 		if out.String() != want {
@@ -392,7 +392,7 @@ func TestStop(t *testing.T) {
 		engine.reserved = 3
 
 		engine.stop()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		const want = "\x1b[J"
 		if out.String() != want {
@@ -412,7 +412,7 @@ func TestStop(t *testing.T) {
 		engine.reserved = 3
 
 		engine.stop()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if out.String() != "" {
 			t.Fatalf("output = %q, want no output", out.String())
@@ -425,7 +425,7 @@ func TestStop(t *testing.T) {
 		engine.syncing = true
 
 		engine.stop()
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		const want = "\x1b[?2026l"
 		if out.String() != want {
@@ -443,7 +443,7 @@ func TestResizeTo(t *testing.T) {
 		engine.blockTop = 3
 
 		engine.resizeTo(element.Size{Width: 40, Height: 20})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		const want = "\x1b[?2026h\x1b[2J\x1b[H"
 		if out.String() != want {
@@ -468,7 +468,7 @@ func TestResizeTo(t *testing.T) {
 		engine := inlineEngine(&out, 40, 12)
 
 		engine.resizeTo(element.Size{Width: 30, Height: 12})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if out.String() != "\x1b[?2026h" {
 			t.Fatalf("output = %q, want the synchronized block opened until the next frame", out.String())
@@ -487,7 +487,7 @@ func TestResizeTo(t *testing.T) {
 
 		engine.resizeTo(element.Size{Width: 40, Height: 20})
 		engine.resizeTo(element.Size{Width: 40, Height: 18})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		const want = "\x1b[?2026h\x1b[2J\x1b[H\x1b[2J\x1b[H"
 		if out.String() != want {
@@ -502,7 +502,7 @@ func TestResizeTo(t *testing.T) {
 		engine.blockTop = 3
 
 		engine.resizeTo(element.Size{Width: 40, Height: 12})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if out.String() != "" {
 			t.Fatalf("output = %q, want no output", out.String())
@@ -526,7 +526,7 @@ func TestResizeTo(t *testing.T) {
 		}
 
 		engine.resizeTo(element.Size{Width: 60, Height: 20})
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		const want = "\x1b[?2026h\x1b[2J"
 		if out.String() != want {

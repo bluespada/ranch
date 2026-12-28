@@ -191,7 +191,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "fatal-error-example:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	if err := render.Render(NewApp()); err != nil {
 		// The report has printed to stdout and the terminal is restored by the

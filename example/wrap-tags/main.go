@@ -6,6 +6,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 
 	"github.com/bluespada/ranch"
@@ -52,7 +53,11 @@ func (app *App) tag(name string, selected, hovered bool) ranch.Element {
 	}
 	return ranch.PointerRegion{
 		OnClick: func() {
-			app.Store.Update(func(s *State) { s.Selected[name] = !s.Selected[name] })
+			app.Store.Update(func(s *State) {
+				selected := maps.Clone(s.Selected)
+				selected[name] = !selected[name]
+				s.Selected = selected
+			})
 		},
 		OnHover: func(ranch.Point) {
 			app.Store.Update(func(s *State) {
@@ -104,7 +109,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "wrap-tags:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 	if err := render.Render(NewApp()); err != nil {
 		fmt.Fprintln(os.Stderr, "wrap-tags:", err)
 		os.Exit(1)

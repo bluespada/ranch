@@ -217,7 +217,7 @@ func (app *App) copySelection(text string) {
 	if out == nil {
 		out = os.Stdout
 	}
-	fmt.Fprintf(out, "\x1b]52;c;%s\a", base64.StdEncoding.EncodeToString([]byte(text)))
+	_, _ = fmt.Fprintf(out, "\x1b]52;c;%s\x07", base64.StdEncoding.EncodeToString([]byte(text)))
 }
 
 // OnKey implements ranch.KeyHandler.
@@ -401,7 +401,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "todos:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	app := NewApp()
 	app.Mouse = *mouse

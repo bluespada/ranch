@@ -63,7 +63,6 @@ type Screen struct {
 	osc     []byte
 	replies []byte
 	utf8buf []byte
-	lastR   rune
 }
 
 func newScreen(w, h int) *Screen {

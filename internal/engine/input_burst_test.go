@@ -17,7 +17,7 @@ func TestInputBurstAppliesAllKeysInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewReader() error = %v", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	queue := newEventQueue()
 	readEventsWithColors(reader, queue, nil, nil)
 

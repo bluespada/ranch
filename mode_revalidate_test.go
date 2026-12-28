@@ -76,8 +76,10 @@ func TestRevalidate(t *testing.T) {
 			t.Fatalf("builds = %d, want the retained scope rebuilt after Revalidate", builds)
 		}
 		rt.Quit()
-		<-done
-		write.Close()
+		if err := <-done; err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
+		_ = write.Close()
 	})
 }
 
@@ -136,8 +138,10 @@ func TestSetScreenMode(t *testing.T) {
 			t.Fatalf("output missing the leave alternate sequence: %q", term.String())
 		}
 		rt.Quit()
-		<-done
-		write.Close()
+		if err := <-done; err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
+		_ = write.Close()
 	})
 
 	t.Run("should_force_inline_when_output_is_not_a_terminal", func(t *testing.T) {
@@ -163,7 +167,9 @@ func TestSetScreenMode(t *testing.T) {
 			t.Fatal("non-terminal output entered the alternate screen")
 		}
 		rt.Quit()
-		<-done
-		write.Close()
+		if err := <-done; err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
+		_ = write.Close()
 	})
 }

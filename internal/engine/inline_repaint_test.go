@@ -16,12 +16,12 @@ func TestInlineRepaintWindowParksCursor(t *testing.T) {
 	if err := engine.draw(columnFrame("a", "b", "c", "d")); err != nil {
 		t.Fatalf("draw() error = %v", err)
 	}
-	engine.term.Flush()
+	_ = engine.term.Flush()
 	before := out.String()
 	if err := engine.draw(columnFrame("a", "b", "c")); err != nil {
 		t.Fatalf("draw() error = %v", err)
 	}
-	engine.term.Flush()
+	_ = engine.term.Flush()
 	delta := out.String()[len(before):]
 	if !strings.HasSuffix(delta, "\x1b[2A\r") {
 		t.Fatalf("frame delta = %q, want the cursor parked on the first row", delta)

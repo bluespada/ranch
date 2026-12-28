@@ -27,14 +27,6 @@ func RuneWidth(r rune) int {
 	return 1
 }
 
-func zeroWidth(r rune) bool {
-	switch gcbOf(r) {
-	case gcbControl, gcbCR, gcbLF, gcbExtend, gcbZWJ, gcbPrepend:
-		return true
-	}
-	return false
-}
-
 // StringWidth reports how many terminal cells s occupies. Extended grapheme
 // clusters are measured as a unit, so an emoji ZWJ sequence, a regional
 // indicator pair and a text-presentation emoji promoted by VS16 each occupy two

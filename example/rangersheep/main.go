@@ -24,7 +24,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "rangersheep:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	preview := newPreviewComponent()
 	defer preview.Close()

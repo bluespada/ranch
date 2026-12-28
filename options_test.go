@@ -64,18 +64,20 @@ func TestOptionsDefaults(t *testing.T) {
 				}
 				go func() { _, _ = writeIn.Write([]byte{3}) }() // Ctrl-C
 				select {
-				case <-done:
+				case err := <-done:
 					if !tc.wantQuit {
-						t.Fatal("loop exited on ctrl-C despite DisableCtrlCExit")
+						t.Fatalf("loop exited on ctrl-C despite DisableCtrlCExit: %v", err)
 					}
 				case <-time.After(500 * time.Millisecond):
 					if tc.wantQuit {
 						t.Fatal("loop did not exit on ctrl-C by default")
 					}
 					runtime.Quit()
-					<-done
+					if err := <-done; err != nil {
+						t.Fatalf("Render() error = %v", err)
+					}
 				}
-				writeIn.Close()
+				_ = writeIn.Close()
 			})
 		}
 	})
@@ -86,7 +88,7 @@ func TestOptionsDefaults(t *testing.T) {
 			return Text{Child: "hit", OnClick: func() { clicks.Add(1) }}
 		})
 		in, writeIn := io.Pipe()
-		defer writeIn.Close()
+		defer func() { _ = writeIn.Close() }()
 		runtime, err := New(Options{In: in, Out: io.Discard})
 		if err != nil {
 			t.Fatal(err)
@@ -107,7 +109,9 @@ func TestOptionsDefaults(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 		runtime.Quit()
-		<-done
+		if err := <-done; err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
 		if got := clicks.Load(); got != 1 {
 			t.Fatalf("clicks = %d, want 1 with mouse on by default", got)
 		}

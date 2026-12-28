@@ -486,7 +486,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "markdown-stream:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	if err := render.Render(NewApp(!*inline)); err != nil {
 		fmt.Fprintln(os.Stderr, "markdown-stream:", err)

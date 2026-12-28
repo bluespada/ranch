@@ -40,38 +40,6 @@ const (
 	incbLinker
 )
 
-func classAt(r rune, ranges []classRange) uint8 {
-	lo, hi := 0, len(ranges)
-	for lo < hi {
-		mid := int(uint(lo+hi) >> 1)
-		span := ranges[mid]
-		if r < span.lo {
-			hi = mid
-		} else if r > span.hi {
-			lo = mid + 1
-		} else {
-			return span.class
-		}
-	}
-	return 0
-}
-
-func inPairs(r rune, ranges []pairRange) bool {
-	lo, hi := 0, len(ranges)
-	for lo < hi {
-		mid := int(uint(lo+hi) >> 1)
-		span := ranges[mid]
-		if r < span.lo {
-			hi = mid
-		} else if r > span.hi {
-			lo = mid + 1
-		} else {
-			return true
-		}
-	}
-	return false
-}
-
 func gcbOf(r rune) uint8 {
 	if r < 0x80 {
 		return asciiGCB(byte(r))
@@ -118,11 +86,4 @@ func isEmoji(r rune) bool {
 		return r == '#' || r == '*' || (r >= '0' && r <= '9')
 	}
 	return propOf(r)&propEmoji != 0
-}
-
-func isWide(r rune) bool {
-	if r < 0x80 {
-		return false
-	}
-	return propOf(r)&propWide != 0
 }

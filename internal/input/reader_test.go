@@ -16,7 +16,7 @@ func TestReaderReadsEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewReader() error = %v", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	batch, err := reader.ReadBatch()
 	if err != nil {
@@ -45,7 +45,7 @@ func TestReaderCursorReportPending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewReader() error = %v", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	reader.ExpectCursorReport(true)
 
 	batch, err := reader.ReadBatch()
@@ -62,7 +62,7 @@ func TestReaderDropsPaste(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewReader() error = %v", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	if batch, err := reader.ReadBatch(); !errors.Is(err, io.EOF) || len(batch) != 0 {
 		t.Fatalf("ReadBatch() = %#v, %v, want no events then EOF", batch, err)
 	}
@@ -73,13 +73,13 @@ func TestReaderCancelUnblocksFD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Pipe() error = %v", err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 	reader, err := NewReader(r)
 	if err != nil {
 		t.Fatalf("NewReader() error = %v", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	done := make(chan error, 1)
 	go func() {
@@ -87,8 +87,8 @@ func TestReaderCancelUnblocksFD(t *testing.T) {
 		done <- err
 	}()
 	select {
-	case <-done:
-		t.Fatal("ReadBatch returned before cancel")
+	case err := <-done:
+		t.Fatalf("ReadBatch returned before cancel: %v", err)
 	case <-time.After(10 * time.Millisecond):
 	}
 	reader.Cancel()
@@ -104,13 +104,13 @@ func TestReaderCancelUnblocksFD(t *testing.T) {
 
 func TestReaderCancelUnblocksGeneric(t *testing.T) {
 	pipeR, pipeW := io.Pipe()
-	defer pipeR.Close()
-	defer pipeW.Close()
+	defer func() { _ = pipeR.Close() }()
+	defer func() { _ = pipeW.Close() }()
 	reader, err := NewReader(pipeR)
 	if err != nil {
 		t.Fatalf("NewReader() error = %v", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	done := make(chan error, 1)
 	go func() {
@@ -118,8 +118,8 @@ func TestReaderCancelUnblocksGeneric(t *testing.T) {
 		done <- err
 	}()
 	select {
-	case <-done:
-		t.Fatal("ReadBatch returned before cancel")
+	case err := <-done:
+		t.Fatalf("ReadBatch returned before cancel: %v", err)
 	case <-time.After(10 * time.Millisecond):
 	}
 	reader.Cancel()

@@ -51,7 +51,7 @@ func TestTailWindow(t *testing.T) {
 		root := func(Frame) element.Element { return fiveRows(nil) }
 
 		err := engine.draw(root)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
@@ -73,7 +73,7 @@ func TestTailWindow(t *testing.T) {
 		engine := tailEngine(&out, screen.Inline)
 
 		err := engine.draw(func(Frame) element.Element { return fiveRows(nil) })
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)

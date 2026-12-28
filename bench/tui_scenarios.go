@@ -35,7 +35,7 @@ func runFiles(exe string, opts options) *report {
 		return rep
 	}
 	defer proc.Close()
-	snap, ok := waitInitial(live, "files count=", 5*time.Second)
+	_, ok := waitInitial(live, "files count=", 5*time.Second)
 	if !ok {
 		rep.check("first_frame", false, "no file manager header on the reference screen")
 		return rep
@@ -103,9 +103,10 @@ func runFiles(exe string, opts options) *report {
 			dividerOK = false
 		}
 		leftWant, rightWant := "│", "│"
-		if y == 1 {
+		switch y {
+		case 1:
 			leftWant, rightWant = "┌", "┐"
-		} else if y == bodyRows {
+		case bodyRows:
 			leftWant, rightWant = "└", "┘"
 		}
 		if lastSnap.cell(leftWidth+1, y).text != leftWant || lastSnap.cell(opts.cols-1, y).text != rightWant {
@@ -146,7 +147,7 @@ func runEditor(exe string, opts options) *report {
 		return rep
 	}
 	defer proc.Close()
-	snap, ok := waitInitial(live, "editor lines=", 5*time.Second)
+	_, ok := waitInitial(live, "editor lines=", 5*time.Second)
 	if !ok {
 		rep.check("first_frame", false, "no editor header on the reference screen")
 		return rep
@@ -299,7 +300,7 @@ func runDashboard(exe string, opts options) *report {
 		return rep
 	}
 	defer proc.Close()
-	snap, ok := waitInitial(live, "dashboard tick=", 5*time.Second)
+	_, ok := waitInitial(live, "dashboard tick=", 5*time.Second)
 	if !ok {
 		rep.check("first_frame", false, "no dashboard header on the reference screen")
 		return rep
@@ -384,7 +385,7 @@ func runPalette(exe string, opts options) *report {
 		return rep
 	}
 	defer proc.Close()
-	snap, ok := waitInitial(live, "palette cursor=", 5*time.Second)
+	_, ok := waitInitial(live, "palette cursor=", 5*time.Second)
 	if !ok {
 		rep.check("first_frame", false, "no palette header on the reference screen")
 		return rep
@@ -449,7 +450,7 @@ func runAutoscroll(exe string, opts options) *report {
 		return rep
 	}
 	defer proc.Close()
-	snap, ok := waitInitial(live, "autoscroll title=", 5*time.Second)
+	_, ok := waitInitial(live, "autoscroll title=", 5*time.Second)
 	if !ok {
 		rep.check("first_frame", false, "no autoscroll header on the reference screen")
 		return rep
@@ -514,7 +515,7 @@ func runModal(exe string, opts options) *report {
 		return rep
 	}
 	defer proc.Close()
-	snap, ok := waitInitial(live, "deploy filter=", 5*time.Second)
+	_, ok := waitInitial(live, "deploy filter=", 5*time.Second)
 	if !ok {
 		rep.check("first_frame", false, "no deployment header on the reference screen")
 		return rep

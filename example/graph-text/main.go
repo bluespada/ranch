@@ -279,7 +279,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "graph-text:", err)
 		os.Exit(1)
 	}
-	defer render.Close()
+	defer func() { _ = render.Close() }()
 
 	if err := render.Render(NewApp()); err != nil {
 		fmt.Fprintln(os.Stderr, "graph-text:", err)

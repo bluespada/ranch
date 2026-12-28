@@ -273,14 +273,6 @@ func cloneValue(v reflect.Value, depth int, seen map[cloneKey]bool) (reflect.Val
 	}
 }
 
-// changed reports whether any recorded dependency differs from the frame that
-// read it.
-func (s *session) changed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.changedLocked()
-}
-
 // changedLocked is changed with the session lock already held.
 func (s *session) changedLocked() bool {
 	for _, read := range s.stores {
@@ -289,17 +281,6 @@ func (s *session) changedLocked() bool {
 		}
 	}
 	return false
-}
-
-// depsChanged reports whether a scope dependency recorded in this session
-// changed. A session without a scope dependency index reports false.
-func (s *session) depsChanged() bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.deps != nil && s.deps.changed()
 }
 
 // needsFrame reports whether the next frame has to be rendered. A frame that

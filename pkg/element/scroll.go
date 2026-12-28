@@ -354,9 +354,8 @@ func (s ScrollView) Paint(p *Painter) {
 
 // paintChild lays the full child out and clips it to the viewport window.
 func (s ScrollView) paintChild(p *Painter, width, extent, offset, viewport int) {
-	clipWidth := min(width, viewport)
 	if s.Style.Axis == AxisHorizontal {
-		clipWidth = viewport - (p.Size().Width - width)
+		clipWidth := viewport - (p.Size().Width - width)
 		p.ChildClipped(s.Child, Rect{
 			X: -offset, Y: 0, Width: extent, Height: p.Size().Height,
 		}, Rect{Width: clipWidth, Height: p.Size().Height})
@@ -527,9 +526,8 @@ func seekVirtualItem(virtual Virtual, lookup virtualOffset, count, offset int) (
 
 // paintVirtualItem paints one visible item at its position in the window.
 func (s ScrollView) paintVirtualItem(p *Painter, item Element, position, extent, width, viewport int) {
-	clipWidth := min(width, viewport)
 	if s.Style.Axis == AxisHorizontal {
-		clipWidth = viewport - (p.Size().Width - width)
+		clipWidth := viewport - (p.Size().Width - width)
 		p.ChildClipped(item, Rect{
 			X: position, Y: 0, Width: extent, Height: p.Size().Height,
 		}, Rect{Width: clipWidth, Height: p.Size().Height})

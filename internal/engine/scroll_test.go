@@ -45,12 +45,12 @@ func TestAltScroll(t *testing.T) {
 		var out strings.Builder
 		engine := sizeEngine(&out, screen.Alt, 10, 3)
 		drawErr := engine.draw(tenRowFrame)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 		before := out.String()
 
 		engine.dispatch(wheelUp(), Hooks{})
 		secondErr := engine.draw(tenRowFrame)
-		engine.term.Flush()
+		_ = engine.term.Flush()
 
 		if drawErr != nil || secondErr != nil {
 			t.Fatalf("draw errors = %v, %v, want nil", drawErr, secondErr)

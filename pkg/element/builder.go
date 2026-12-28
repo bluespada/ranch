@@ -474,18 +474,6 @@ func (b *Builder) eachChild(id BuilderNodeID, visit func(BuilderNodeID)) {
 	}
 }
 
-// textElement converts a reusable text config to the Text element used by
-// measure and fallback paths.
-func (c *BuilderTextConfig) textElement() Text {
-	return Text{
-		Child:    c.Text,
-		Style:    c.Style,
-		OnPress:  c.OnPress,
-		OnClick:  c.OnClick,
-		OnSelect: c.OnSelect,
-	}
-}
-
 // measureNode lays out one node and caches its size. Built-in children are
 // measured once in this pass.
 func (b *Builder) measureNode(id BuilderNodeID, c Constraints) Size {

@@ -362,7 +362,7 @@ func TestImageSource(t *testing.T) {
 			requests.Add(1)
 			raw, _ := base64.StdEncoding.DecodeString(data)
 			w.Header().Set("Content-Type", "image/png")
-			w.Write(raw)
+			_, _ = w.Write(raw)
 		}))
 		defer server.Close()
 
