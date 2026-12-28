@@ -253,13 +253,80 @@ func (l ListView) centeredOffset(viewport int) int {
 	return min(max(offset, 0), max(extent-viewport, 0))
 }
 
-// scrollView wraps the row source in the shared ScrollView/Virtual core.
+// scrollView wraps the row source in the shared ScrollView/Virtual core. The
+// virtual window belongs to a viewport: the alternate screen always has one,
+// and an inline list has one only while pointer events are on so the wheel can
+// scroll it. An inline list without the mouse has no viewport: the terminal
+// keeps the rows above the screen in its scrollback, so the list lays every row
+// out in order instead.
 func (l ListView) scrollView() ScrollView {
-	var items Element = l.Items()
+	items := l.Items()
 	if l.RowHeight > 0 {
 		items = fixedItems{list: l}
 	}
+	if !virtualScroll() {
+		items = inlineItems{list: l}
+	}
 	return ScrollView{Style: l.Style, Child: items, Offset: l.Offset}
+}
+
+// virtualScroll reports whether a list keeps the virtual window. Outside a run
+// it reports true, so a view measured on its own keeps the virtual path.
+func virtualScroll() bool {
+	r := activeRuntime.Load()
+	if r == nil || r.ScreenMode() != InlineRenderer {
+		return true
+	}
+	return r.engine.MouseEnabled()
+}
+
+// inlineItems lays every row of the list out in order, like a column. It is
+// the ListView's child in an inline list without pointer events, where the
+// terminal owns the scrollback and a virtual window with cached offsets would
+// leave the rows above the screen stale.
+type inlineItems struct {
+	list ListView
+}
+
+// Measure implements Element.
+func (v inlineItems) Measure(c Constraints) Size {
+	base, count := v.list.listWindow()
+	height := 0
+	for i := 0; i < count; i++ {
+		item := v.list.Row(base + i)
+		if item == nil {
+			continue
+		}
+		extent := v.list.RowHeight
+		if extent <= 0 {
+			extent = item.Measure(Constraints{MaxWidth: c.MaxWidth, Env: c.Env}).Height
+		}
+		height += max(extent, 0)
+	}
+	return Size{Width: c.MaxWidth, Height: height}
+}
+
+// Paint implements Element.
+func (v inlineItems) Paint(p *Painter) {
+	base, count := v.list.listWindow()
+	width := p.Size().Width
+	y := 0
+	for i := 0; i < count; i++ {
+		item := v.list.Row(base + i)
+		if item == nil {
+			continue
+		}
+		extent := v.list.RowHeight
+		if extent <= 0 {
+			extent = item.Measure(Constraints{MaxWidth: width, Env: p.Env()}).Height
+		}
+		extent = max(extent, 0)
+		if extent <= 0 {
+			continue
+		}
+		p.ChildClipped(item, Rect{X: 0, Y: y, Width: width, Height: extent}, Rect{Width: width, Height: p.Size().Height})
+		y += extent
+	}
 }
 
 // fixedItems reports a fixed row extent directly so a ListView with RowHeight
@@ -274,7 +341,7 @@ func (v fixedItems) ItemCount() int {
 	_, count := v.list.listWindow()
 	return count
 }
-func (v fixedItems) Item(i int) Element   { return listItems{list: v.list}.Item(i) }
+func (v fixedItems) Item(i int) Element   { return listItems(v).Item(i) }
 func (v fixedItems) ItemExtent(i int) int { return v.list.RowHeight }
 func (v fixedItems) Extent() int {
 	_, count := v.list.listWindow()

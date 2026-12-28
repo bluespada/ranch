@@ -197,11 +197,11 @@ func (e *Engine) closeInlineBlock() {
 	out := e.term.Writer()
 	if e.config.ClearOnExit {
 		e.resetOutputStyle()
-		out.WriteString(eraseBelow)
+		_, _ = out.WriteString(eraseBelow)
 		return
 	}
 	if e.reserved > 1 {
-		fmt.Fprintf(out, "\x1b[%dB", e.reserved-1)
+		_, _ = fmt.Fprintf(out, "\x1b[%dB", e.reserved-1)
 	}
-	out.WriteString("\r\n")
+	_, _ = out.WriteString("\r\n")
 }

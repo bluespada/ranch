@@ -503,6 +503,14 @@ func (e *Engine) Mode() screen.Mode {
 	return e.config.Mode
 }
 
+// MouseEnabled reports whether the loop asks the terminal for pointer events.
+func (e *Engine) MouseEnabled() bool {
+	if e == nil {
+		return false
+	}
+	return e.config.Mouse
+}
+
 // Wake asks the loop to draw before the next tick regardless of the frame's
 // recorded dependencies. It never blocks, and repeated calls coalesce into one
 // frame.
@@ -1011,7 +1019,7 @@ func (e *Engine) stop() {
 	if e.output {
 		e.setPointer(pointerDefault)
 		_ = e.disableMouse()
-		e.term.Writer().WriteString(disableKeyEvents)
+		_, _ = e.term.Writer().WriteString(disableKeyEvents)
 		if e.writer != nil {
 			e.writer.ResetStyle()
 		}
@@ -1340,7 +1348,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	}
 	treeHeight := max(measured.Height, 1)
 	if e.state.Mode() == screen.Inline {
-		treeHeight = state.ClampInlineHeight(viewport.Width, treeHeight)
+		treeHeight = state.ClampInlineHeight(treeHeight)
 	}
 	windowRows := min(treeHeight, viewport.Height)
 	offset := treeHeight - windowRows

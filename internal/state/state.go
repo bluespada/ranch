@@ -42,8 +42,8 @@ func ClampSize(width, height int) (int, int) {
 }
 
 // ClampInlineHeight bounds the rendered height of an inline frame by the
-// inline scrollback row cap. Width does not narrow the cap.
-func ClampInlineHeight(_ int, height int) int {
+// inline scrollback row cap.
+func ClampInlineHeight(height int) int {
 	if height > MaxInlineRows {
 		return MaxInlineRows
 	}
