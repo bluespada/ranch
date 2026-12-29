@@ -70,6 +70,16 @@ func internLink(link string) uint32 {
 	return id
 }
 
+// ResetLinks drops every interned link so a new engine run starts with an empty
+// table. Callers must not reset while another buffer can still store a link id.
+func ResetLinks() {
+	linkMu.Lock()
+	defer linkMu.Unlock()
+	linkIDs.Clear()
+	linkTexts.Clear()
+	nextLink.Store(0)
+}
+
 func linkText(id uint32) string {
 	if id == 0 {
 		return ""

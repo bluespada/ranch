@@ -786,6 +786,29 @@ func (b *Buffer) allocTracking() *sheep.Slab {
 	return old
 }
 
+// Close releases the buffer's off-heap grids. The buffer must not be used after
+// Close.
+func (b *Buffer) Close() {
+	b.pending = false
+	b.releaseTracking()
+	if b.cellMem != nil {
+		_ = b.cellMem.Close()
+		b.cellMem = nil
+	}
+	b.cellSlab, b.cells = nil, nil
+	b.marks, b.denseMarks = nil, nil
+	b.markCount = 0
+	b.extents, b.extentCache, b.plainRows = nil, nil, nil
+	b.diffSpans, b.deltaRects, b.animations = nil, nil, nil
+	b.preparePrevious, b.prevExtents, b.changedBase = nil, nil, nil
+	b.width, b.height, b.rowCap = 0, 0, 0
+	b.tracked = false
+	if b.finalized {
+		b.finalized = false
+		runtime.SetFinalizer(b, nil)
+	}
+}
+
 func (b *Buffer) releaseTracking() {
 	if b.slab != nil {
 		_ = b.slab.Close()
@@ -1727,7 +1750,19 @@ func (b *Buffer) Truncate(height int) {
 		return
 	}
 	b.height = height
-	b.cells = b.cells[:b.width*height]
+	if b.width > 0 && b.rowCap > 2*max(height, 8) {
+		oldCells, oldMem := b.cells, b.cellMem
+		b.rowCap = height
+		b.cellSlab = b.allocCells(b.rowCap * b.width)
+		b.cells = b.cellSlab[:b.width*height]
+		copy(b.cells, oldCells)
+		if oldMem != nil {
+			_ = oldMem.Close()
+		}
+		b.releaseTracking()
+	} else {
+		b.cells = b.cells[:b.width*height]
+	}
 	b.changedBase = nil
 	if len(b.extents) > height {
 		b.extents = b.extents[:height]

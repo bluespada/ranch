@@ -956,9 +956,20 @@ func (e *Engine) Flush() error {
 	return e.term.Flush()
 }
 
+// closeBuffers releases the frame grids owned by the engine.
+func (e *Engine) closeBuffers() {
+	for _, b := range []*renderer.Buffer{e.front, e.back, e.frameCache} {
+		if b != nil {
+			b.Close()
+		}
+	}
+	e.front, e.back, e.frameCache = nil, nil, nil
+}
+
 // Close restores the terminal if Run left it changed. It is safe to call more
 // than once and safe to call before Run.
 func (e *Engine) Close() error {
+	e.closeBuffers()
 	if e.pool != nil {
 		e.pool.Close()
 		e.pool = nil
@@ -993,7 +1004,7 @@ func (e *Engine) start() error {
 	e.windowTop = 0
 	e.prevWindowTop = 0
 	e.inlineWindowValid = false
-	e.frameCache = nil
+	e.closeBuffers()
 	e.focusKnown = false
 	e.focusActive = false
 	e.focusPath = nil
@@ -1028,6 +1039,7 @@ func (e *Engine) start() error {
 	}
 	e.layout.SetWorkerPool(e.pool)
 	e.writer.SetPool(e.pool)
+	renderer.ResetLinks()
 	e.front = renderer.NewBuffer(size.Width, size.Height)
 	e.back = renderer.NewBuffer(size.Width, size.Height)
 	e.front.SetPool(e.pool)

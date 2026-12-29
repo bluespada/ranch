@@ -82,3 +82,67 @@ func TestBufferShouldKeepTrackingDataValidAfterGrowing(t *testing.T) {
 		t.Fatal("rowDirty(1) = false, want true after Grow()")
 	}
 }
+
+func TestBufferCloseShouldReleaseItsOffHeapGrids(t *testing.T) {
+	buffer := NewBuffer(8, 4)
+	buffer.Prepare(NewBuffer(8, 4), 8, 4)
+	cellMem := buffer.cellMem
+	tracking := buffer.slab
+	if cellMem == nil || tracking == nil {
+		t.Fatal("cellMem or slab = nil before Close, want both allocated")
+	}
+
+	buffer.Close()
+
+	if buffer.cellMem != nil || buffer.slab != nil {
+		t.Fatalf("after Close cellMem = %v slab = %v, want both nil", buffer.cellMem, buffer.slab)
+	}
+	if _, err := cellMem.Alloc(8); err != sheep.ErrSlabFull {
+		t.Fatalf("cellMem Alloc() after Close error = %v, want ErrSlabFull", err)
+	}
+	if _, err := tracking.Alloc(8); err != sheep.ErrSlabFull {
+		t.Fatalf("tracking Alloc() after Close error = %v, want ErrSlabFull", err)
+	}
+	if got := buffer.Size(); got.Width != 0 || got.Height != 0 {
+		t.Fatalf("Size() after Close = %v, want zero", got)
+	}
+}
+
+func TestBufferTruncateShouldShrinkTheSlabWhenHeightDropsBelowHalf(t *testing.T) {
+	buffer := NewBuffer(4, 2)
+	buffer.Grow(32)
+	if got := buffer.rowCap; got < 32 {
+		t.Fatalf("rowCap before Truncate = %d, want at least 32", got)
+	}
+	old := buffer.cellMem
+	buffer.Set(0, 0, 'a', style.Style{})
+	buffer.Prepare(nil, 4, 32)
+	buffer.Set(0, 0, 'a', style.Style{})
+
+	buffer.Truncate(4)
+
+	if buffer.cellMem == old {
+		t.Fatal("cellMem reused after Truncate dropped below half the row capacity, want a smaller slab")
+	}
+	if got := buffer.rowCap; got != 4 {
+		t.Fatalf("rowCap after Truncate = %d, want 4", got)
+	}
+	if got := buffer.Size(); got.Width != 4 || got.Height != 4 {
+		t.Fatalf("Size() after Truncate = %v, want {4 4}", got)
+	}
+	if got := buffer.Cell(0, 0).Rune; got != 'a' {
+		t.Fatalf("Cell(0,0) after Truncate = %q, want 'a'", got)
+	}
+}
+
+func TestBufferTruncateShouldKeepTheSlabWhenHeightStaysAboveHalf(t *testing.T) {
+	buffer := NewBuffer(4, 32)
+	buffer.Prepare(nil, 4, 32)
+	old := buffer.cellMem
+
+	buffer.Truncate(20)
+
+	if buffer.cellMem != old {
+		t.Fatal("cellMem changed on a small Truncate, want the existing slab reused")
+	}
+}
