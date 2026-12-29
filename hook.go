@@ -218,7 +218,26 @@ func (s *session) payloadValue() any {
 func (s *session) takeScopeReads() (*depIndex, any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.trimReadersLocked()
 	return s.deps, s.payload
+}
+
+// trimReadersLocked drops reader slots left over from a frame that read more
+// dependencies than the last one, so a shrinking dependency set does not pin
+// closures and selected values forever.
+func (s *session) trimReadersLocked() {
+	if len(s.readers) <= len(s.stores) {
+		return
+	}
+	clear(s.readers[len(s.stores):])
+	s.readers = s.readers[:len(s.stores)]
+}
+
+// trimReaders drops the readers past the recorded stores under the session lock.
+func (s *session) trimReaders() {
+	s.mu.Lock()
+	s.trimReadersLocked()
+	s.mu.Unlock()
 }
 
 // beginFrame opens a hook session for one frame.

@@ -206,6 +206,7 @@ func (r *Runtime) Render(application any) error {
 	r.rootKey = component
 	r.last = nil
 	r.scopeRoot = &Scope{owner: r, implicit: true, dirty: true, build: r.rootBuild()}
+	r.mountKeys.Clear()
 	r.usesScopes = false
 	r.forceRoot.Store(false)
 	r.lastMode = 0
