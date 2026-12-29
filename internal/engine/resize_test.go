@@ -8,6 +8,7 @@ import (
 	"github.com/bluespada/ranch/internal/state"
 	"github.com/bluespada/ranch/pkg/element"
 	"github.com/bluespada/ranch/pkg/screen"
+	"github.com/bluespada/ranch/pkg/style"
 )
 
 // sizeEngine returns an engine drawing onto a width by height screen in mode.
@@ -62,6 +63,49 @@ func TestInlineRepeatedWidthResizeKeepsBlankCells(t *testing.T) {
 }
 
 func TestResizeRepaint(t *testing.T) {
+	t.Run("should_run_the_resize_lifecycle_when_forced_at_the_same_size", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 20, 10)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+		engine.front.Set(0, 0, 'x', style.Style{})
+		engine.back.Set(0, 0, 'y', style.Style{})
+		engine.inlineWindowValid = true
+		engine.reserved = 3
+		engine.blockTop = 4
+		engine.drawn = true
+
+		engine.resizeToForced(element.Size{Width: 20, Height: 10})
+		_ = engine.term.Flush()
+
+		if engine.inlineWindowValid {
+			t.Fatal("inlineWindowValid = true, want false")
+		}
+		if engine.reserved != 0 {
+			t.Fatalf("reserved = %d, want 0", engine.reserved)
+		}
+		if engine.blockTop != 0 {
+			t.Fatalf("blockTop = %d, want 0", engine.blockTop)
+		}
+		if got := engine.front.RowExtent(0); got != 0 {
+			t.Fatalf("front row 0 extent = %d, want cleared buffer", got)
+		}
+		if !strings.Contains(out.String(), eraseScreen+cursorHome) {
+			t.Fatalf("output = %q, want the resize erase sequence", out.String())
+		}
+	})
+
+	t.Run("should_reflow_when_forced_resize_changes_width", func(t *testing.T) {
+		var out strings.Builder
+		engine := inlineEngine(&out, 20, 10)
+		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
+
+		engine.resizeToForced(element.Size{Width: 10, Height: 10})
+
+		if !engine.reflow {
+			t.Fatal("reflow = false, want true after a forced width resize")
+		}
+	})
+
 	t.Run("should_resize_both_buffers_to_the_new_geometry", func(t *testing.T) {
 		var out strings.Builder
 		engine := sizeEngine(&out, screen.Alt, 10, 3)

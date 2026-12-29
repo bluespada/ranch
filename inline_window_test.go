@@ -76,7 +76,7 @@ func TestInlineTranscriptWindow(t *testing.T) {
 		}
 	})
 
-	t.Run("should_reprint_the_whole_frame_on_revalidate_when_a_row_above_the_window_changes", func(t *testing.T) {
+	t.Run("should_repaint_the_visible_window_on_revalidate_when_a_row_above_the_window_changes", func(t *testing.T) {
 		const count = 200
 		rows := make([]string, count)
 		for i := range rows {
@@ -90,8 +90,14 @@ func TestInlineTranscriptWindow(t *testing.T) {
 		ranch.Revalidate()
 		waitFrames(t, rt, before)
 		plain := plainOutput(term.String())
-		if !strings.Contains(plain, "row 00000 EDITED") {
-			t.Fatalf("output = %q, want the edited row reprinted by revalidate", tail(plain, 400))
+		if !strings.Contains(plain, "row 00199") {
+			t.Fatalf("output = %q, want the visible tail after revalidate", tail(plain, 400))
+		}
+		if strings.Contains(plain, "row 00000 EDITED") {
+			t.Fatalf("output = %q, want scrollback content outside the visible window unchanged", tail(plain, 400))
+		}
+		if strings.Contains(term.String(), "\x1b[3J") {
+			t.Fatalf("output contains erase scrollback, want same-width resize behavior")
 		}
 		rt.Quit()
 		if err := <-done; err != nil {
@@ -179,11 +185,14 @@ func TestInlineTranscriptWindowInvariants(t *testing.T) {
 		before = rt.Frames()
 		ranch.Revalidate()
 		text = deltaAfter(t, rt, term, before)
-		if !strings.Contains(plainOutput(text[mark:]), "row 00000 EDITED") {
-			t.Fatalf("revalidate delta = %q, want the whole frame reprinted with the new text", plainOutput(text[mark:]))
+		if !strings.Contains(plainOutput(text[mark:]), "row 00199") {
+			t.Fatalf("revalidate delta = %q, want the visible tail repainted", plainOutput(text[mark:]))
 		}
-		if !strings.Contains(text[mark:], "\x1b[3J") {
-			t.Fatalf("revalidate delta = %q, want the scrollback cleared before the reprint", text[mark:])
+		if strings.Contains(plainOutput(text[mark:]), "row 00000 EDITED") {
+			t.Fatalf("revalidate delta = %q, want the above-window row outside the visible frame", plainOutput(text[mark:]))
+		}
+		if strings.Contains(text[mark:], "\x1b[3J") {
+			t.Fatalf("revalidate delta = %q, want same-width resize to preserve scrollback", text[mark:])
 		}
 		rt.Quit()
 		if err := <-done; err != nil {

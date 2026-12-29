@@ -374,7 +374,7 @@ func (r *Runtime) Revalidate() {
 		return
 	}
 	r.revalidate.Store(true)
-	r.engine.Wake()
+	r.engine.RequestForcedResize()
 }
 
 // SetScreenMode switches the screen buffer frames are drawn into. The mode is

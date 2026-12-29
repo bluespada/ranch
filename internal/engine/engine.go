@@ -307,6 +307,8 @@ type Engine struct {
 	now func() time.Time
 	// manualResize carries synthetic terminal size changes into the frame loop.
 	manualResize chan struct{}
+	// forcedResize requests the resize lifecycle even when the terminal geometry is unchanged.
+	forcedResize atomic.Bool
 	// frames counts completed frames for callers that need to wait for a draw.
 	frames atomic.Uint64
 	// completion runs after each frame with the count of completed frames.
@@ -584,6 +586,13 @@ func (e *Engine) WakeState() {
 
 // ResizeNotifier asks the loop to reread the terminal size. It never blocks.
 func (e *Engine) ResizeNotifier() {
+	e.requestResize(false)
+}
+
+func (e *Engine) requestResize(force bool) {
+	if force {
+		e.forcedResize.Store(true)
+	}
 	if e.manualResize == nil {
 		return
 	}
@@ -848,7 +857,8 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 			immediate = true
 			animationOnly = false
 		case <-e.manualResize:
-			e.resize()
+			size, _ := e.term.Size()
+			e.resizeToMode(size, e.forcedResize.Swap(false))
 			dirty = true
 			immediate = true
 			animationOnly = false
@@ -1813,15 +1823,27 @@ func (e *Engine) resize() {
 	e.resizeTo(size)
 }
 
+func (e *Engine) resizeToForced(size element.Size) {
+	e.resizeToMode(size, true)
+}
+
+func (e *Engine) RequestForcedResize() {
+	e.requestResize(true)
+}
+
 // resizeTo applies a new terminal size. Both buffers take the new geometry and
 // the previous frame is cleared so the next frame writes every painted cell.
 // Inline drawing clears the screen and redraws from the first row; a width
 // change also rewraps every row, so the scrollback is cleared with it. The
 // alternate screen is cleared for the same reason.
 func (e *Engine) resizeTo(size element.Size) {
+	e.resizeToMode(size, false)
+}
+
+func (e *Engine) resizeToMode(size element.Size, force bool) {
 	size.Width, size.Height = state.ClampSize(size.Width, size.Height)
 	previous := e.state.Size()
-	if !e.state.Resize(size.Width, size.Height) {
+	if !e.state.Resize(size.Width, size.Height) && !force {
 		return
 	}
 	e.hideNativeCursor()
