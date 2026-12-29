@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,7 +80,7 @@ func quitKey(key pkginput.Key, ctrlC bool) bool {
 
 // readEventsWithColors forwards decoded input to the loop and parses selection
 // highlight color reports when colors is not nil.
-func readEventsWithColors(reader *input.Reader, events *eventQueue, reports chan<- int, colors chan<- selectionColorReport) {
+func readEventsWithColors(reader *input.Reader, events *eventQueue, reports chan<- int, colors chan<- selectionColorReport) error {
 	for {
 		batch, err := reader.ReadBatch()
 		for _, decoded := range batch {
@@ -108,7 +110,10 @@ func readEventsWithColors(reader *input.Reader, events *eventQueue, reports chan
 			}
 		}
 		if err != nil {
-			return
+			if errors.Is(err, input.ErrCanceled) || errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
 	}
 }

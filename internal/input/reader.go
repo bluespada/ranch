@@ -9,7 +9,18 @@ import (
 )
 
 // ErrCanceled reports that a read source was canceled.
-var ErrCanceled = errors.New("input: canceled")
+var (
+	// ErrCanceled reports that a read source was canceled.
+	ErrCanceled = errors.New("input: canceled")
+	// ErrNoProgress reports that a generic reader repeatedly returned no data or error.
+	ErrNoProgress = errors.New("input: reader made no progress")
+)
+
+const (
+	zeroProgressLimit       = 8
+	zeroProgressInitialWait = time.Millisecond
+	zeroProgressMaxWait     = 100 * time.Millisecond
+)
 
 // readSource is the platform-specific byte source beneath a Reader.
 type readSource interface {
@@ -160,22 +171,64 @@ func newGenericSource(r io.Reader) *genericSource {
 
 func (s *genericSource) loop(r io.Reader) {
 	buf := make([]byte, 4096)
+	zeroProgress := 0
 	for {
+		select {
+		case <-s.cancelCh:
+			return
+		default:
+		}
+
 		n, err := r.Read(buf)
+		if n == 0 && err == nil {
+			zeroProgress++
+			if zeroProgress >= zeroProgressLimit {
+				s.send(readResult{err: ErrNoProgress})
+				return
+			}
+			if !s.waitAfterZeroProgress(zeroProgress) {
+				return
+			}
+			continue
+		}
+		zeroProgress = 0
+
 		var data []byte
 		if n > 0 {
 			data = append([]byte(nil), buf[:n]...)
 		}
 		if data != nil || err != nil {
-			select {
-			case s.chunks <- readResult{data: data, err: err}:
-			case <-s.cancelCh:
+			if !s.send(readResult{data: data, err: err}) {
 				return
 			}
 		}
 		if err != nil {
 			return
 		}
+	}
+}
+
+func (s *genericSource) send(result readResult) bool {
+	select {
+	case s.chunks <- result:
+		return true
+	case <-s.cancelCh:
+		return false
+	}
+}
+
+func (s *genericSource) waitAfterZeroProgress(count int) bool {
+	wait := zeroProgressInitialWait << (count - 1)
+	if wait > zeroProgressMaxWait {
+		wait = zeroProgressMaxWait
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-s.cancelCh:
+		return false
 	}
 }
 

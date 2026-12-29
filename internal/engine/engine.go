@@ -210,6 +210,7 @@ type Engine struct {
 	// readerPanic holds a panic recovered on the input reader goroutine, so Run
 	// stops and returns it instead of the process dying on that goroutine.
 	readerPanic atomic.Pointer[PanicError]
+	readerError atomic.Pointer[inputFailure]
 	// workerPanic holds the first panic reported by an application worker
 	// goroutine, so Run stops and returns it.
 	workerPanic atomic.Pointer[PanicError]
@@ -458,6 +459,10 @@ type Engine struct {
 	effective atomic.Int32
 }
 
+type inputFailure struct {
+	err error
+}
+
 type retainedCells struct {
 	rect  element.Rect
 	width int
@@ -647,16 +652,23 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 	interval := frameInterval(e.config.MaxFPS)
 	e.events = newEventQueue()
 	e.readerPanic.Store(nil)
+	e.readerError.Store(nil)
 	e.workerPanic.Store(nil)
 	if e.reader != nil {
 		done := make(chan struct{})
 		e.readerDone = done
 		go func() {
 			defer close(done)
-			if readerErr := guard(func() {
-				readEventsWithColors(e.reader, e.events, e.reports, e.colors)
-			}); readerErr != nil {
-				e.readerPanic.Store(readerErr)
+			var readErr error
+			panicErr := guard(func() {
+				readErr = readEventsWithColors(e.reader, e.events, e.reports, e.colors)
+			})
+			if panicErr != nil {
+				e.readerPanic.Store(panicErr)
+			} else if readErr != nil {
+				e.readerError.Store(&inputFailure{err: readErr})
+			}
+			if panicErr != nil || readErr != nil {
 				e.RequestQuit()
 			}
 		}()
@@ -880,6 +892,9 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 	}
 	if readerErr := e.readerPanic.Load(); readerErr != nil {
 		return readerErr
+	}
+	if readerErr := e.readerError.Load(); readerErr != nil {
+		return readerErr.err
 	}
 	if workerErr := e.workerPanic.Load(); workerErr != nil {
 		return workerErr

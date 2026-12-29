@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,6 +147,70 @@ func TestGenericSourceReadTimeouts(t *testing.T) {
 			t.Fatalf("read(0) error = %v, want ErrCanceled", err)
 		}
 	})
+}
+
+type zeroProgressReader struct {
+	calls atomic.Uint64
+}
+
+func (r *zeroProgressReader) Read([]byte) (int, error) {
+	r.calls.Add(1)
+	return 0, nil
+}
+
+func TestGenericSourceStopsAZeroProgressReader(t *testing.T) {
+	source := &zeroProgressReader{}
+	reader, err := NewReader(source)
+	if err != nil {
+		t.Fatalf("NewReader() error = %v", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := reader.ReadBatch()
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrNoProgress) {
+			t.Fatalf("ReadBatch() error = %v, want ErrNoProgress", err)
+		}
+		if got := source.calls.Load(); got != 8 {
+			t.Fatalf("Read calls = %d, want 8", got)
+		}
+	case <-time.After(500 * time.Millisecond):
+		reader.Cancel()
+		t.Fatal("zero-progress reader did not stop")
+	}
+}
+
+func TestGenericSourceCancelStopsZeroProgressReader(t *testing.T) {
+	source := &zeroProgressReader{}
+	generic := newGenericSource(source)
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := generic.read(-1)
+		done <- err
+	}()
+	reader := &Reader{src: generic}
+	reader.Cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCanceled) {
+			t.Fatalf("read() error = %v, want ErrCanceled", err)
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("cancel did not unblock generic source")
+	}
+	calls := source.calls.Load()
+	time.Sleep(10 * time.Millisecond)
+	if got := source.calls.Load(); got != calls {
+		t.Fatalf("Read calls after cancel = %d, want no further calls after %d", got, calls)
+	}
 }
 
 func TestFDSourceTimeoutsAndClose(t *testing.T) {
