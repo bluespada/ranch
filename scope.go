@@ -149,12 +149,16 @@ func (s *Scope) Paint(p *Painter) {
 		return
 	}
 	p.Child(s.tree, Rect{Width: s.rect.Width, Height: s.rect.Height})
+	frame := p.Advanced().Frame()
 	s.rect = s.rect.Intersect(p.ClipRect())
+	if visible, ok := frame.(interface{ VisibleRect() element.Rect }); ok {
+		s.rect = s.rect.Intersect(visible.VisibleRect())
+	}
 	if s.implicit {
 		s.cells, s.marks = nil, nil
 		return
 	}
-	s.captureCells(p.Advanced().Frame())
+	s.captureCells(frame)
 	s.captureEffects()
 }
 
@@ -263,7 +267,11 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 	r.frameSession = session
 	session.setWake(r.wake)
 	session.motions = r.motions
-	defer func() { endFrame(); frameSession.Store(previous) }()
+	defer func() {
+		session.trimReaders()
+		endFrame()
+		frameSession.Store(previous)
+	}()
 	if r.motions != nil {
 		r.motions.beginFrame()
 	}

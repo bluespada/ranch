@@ -29,6 +29,13 @@ func (f *windowFrame) Size() element.Size {
 	return element.Size{Width: f.buf.Size().Width, Height: f.height}
 }
 
+// VisibleRect reports the logical rows the window shows, so a cached scope
+// clips its retained cells to the rows the screen can paint.
+func (f *windowFrame) VisibleRect() element.Rect {
+	rows := min(f.rows, max(f.height-f.top, 0))
+	return element.Rect{X: 0, Y: f.top, Width: f.buf.Size().Width, Height: rows}
+}
+
 // row translates a logical frame row to a buffer row.
 func (f *windowFrame) row(y int) (int, bool) {
 	y -= f.top
