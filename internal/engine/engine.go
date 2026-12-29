@@ -796,6 +796,7 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 				if err := e.drawPlan(root, plan, build); err != nil {
 					return err
 				}
+				e.scroll.prune(e.root)
 				_ = e.applyFocusedInput()
 				animating := e.animating(hooks)
 				dirty = animating || e.smoothScrollActive()

@@ -573,3 +573,44 @@ var (
 	_ = screen.Alt
 	_ = style.Style{}
 )
+
+func TestScrollStatePrune(t *testing.T) {
+	t.Run("should_drop_entries_for_paths_the_tree_no_longer_has", func(t *testing.T) {
+		state := &scrollState{
+			offsets:  map[string]int{pathKey([]int{0}): 4, pathKey([]int{1}): 9},
+			activity: map[string]time.Time{pathKey([]int{1}): time.Unix(1, 0)},
+			progress: map[string]float64{pathKey([]int{2}): 0.5},
+		}
+		root := element.Node{Children: []element.Node{{Element: element.Text{Child: "a"}}}}
+
+		state.prune(root)
+
+		if got := state.offsets[pathKey([]int{0})]; got != 4 {
+			t.Fatalf("offset of live path = %d, want 4", got)
+		}
+		if _, ok := state.offsets[pathKey([]int{1})]; ok {
+			t.Fatal("offset of removed path survived prune")
+		}
+		if len(state.activity) != 0 {
+			t.Fatalf("activity = %v, want removed path dropped", state.activity)
+		}
+		if len(state.progress) != 0 {
+			t.Fatalf("progress = %v, want removed path dropped", state.progress)
+		}
+	})
+
+	t.Run("should_keep_the_root_path", func(t *testing.T) {
+		state := &scrollState{offsets: map[string]int{pathKey(nil): 7}}
+
+		state.prune(element.Node{})
+
+		if got := state.offsets[pathKey(nil)]; got != 7 {
+			t.Fatalf("root offset = %d, want 7", got)
+		}
+	})
+
+	t.Run("should_ignore_a_nil_state", func(t *testing.T) {
+		var state *scrollState
+		state.prune(element.Node{})
+	})
+}

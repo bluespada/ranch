@@ -206,3 +206,44 @@ func (e *Engine) applyScrollCommand(command element.ScrollCommand, now time.Time
 	e.viewRevision++
 	e.forceDraw.Store(true)
 }
+
+// prune drops state for painted paths the current tree no longer holds, so a
+// view that unmounts does not keep its offsets, activity, and progress forever.
+// The root node's path is the empty key and always stays.
+func (s *scrollState) prune(root element.Node) {
+	if s == nil {
+		return
+	}
+	for key := range s.offsets {
+		if !paintedPathExists(root, key) {
+			delete(s.offsets, key)
+		}
+	}
+	for key := range s.activity {
+		if !paintedPathExists(root, key) {
+			delete(s.activity, key)
+		}
+	}
+	for key := range s.progress {
+		if !paintedPathExists(root, key) {
+			delete(s.progress, key)
+		}
+	}
+}
+
+// paintedPathExists reports whether root still holds the child path encoded by
+// pathKey.
+func paintedPathExists(root element.Node, key string) bool {
+	if len(key)%3 != 0 {
+		return false
+	}
+	node := root
+	for i := 0; i+3 <= len(key); i += 3 {
+		index := int(key[i])<<8 | int(key[i+1])
+		if index < 0 || index >= len(node.Children) {
+			return false
+		}
+		node = node.Children[index]
+	}
+	return true
+}
