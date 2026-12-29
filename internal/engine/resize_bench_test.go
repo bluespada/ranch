@@ -2,37 +2,26 @@ package engine
 
 import "testing"
 
-func BenchmarkRequestResizeNormal(b *testing.B) {
-	e := &Engine{manualResize: make(chan struct{}, 1)}
+func BenchmarkRequestResize(b *testing.B) {
+	e := &Engine{resize: make(chan struct{}, 1)}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		e.ResizeNotifier()
-		<-e.manualResize
-	}
-}
-
-func BenchmarkRequestResizeForced(b *testing.B) {
-	e := &Engine{manualResize: make(chan struct{}, 1)}
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		e.RequestForcedResize()
-		<-e.manualResize
-		e.forcedResize.Store(false)
+		e.RequestResize()
+		<-e.resize
 	}
 }
 
 func BenchmarkRequestResizeCoalesced(b *testing.B) {
-	e := &Engine{manualResize: make(chan struct{}, 1)}
-	e.manualResize <- struct{}{}
+	e := &Engine{resize: make(chan struct{}, 1)}
+	e.resize <- struct{}{}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		e.RequestForcedResize()
+		e.RequestResize()
 		if i%64 == 63 {
-			<-e.manualResize
-			e.forcedResize.Store(false)
+			<-e.resize
 		}
 	}
-	if len(e.manualResize) != 0 {
-		<-e.manualResize
+	if len(e.resize) != 0 {
+		<-e.resize
 	}
 }

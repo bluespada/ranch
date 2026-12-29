@@ -295,7 +295,7 @@ func TestDrawInlineBlock(t *testing.T) {
 			return element.Text{Child: "a"}
 		}
 
-		engine.resizeTo(element.Size{Width: 20, Height: 12})
+		engine.resizeToMode(element.Size{Width: 20, Height: 12})
 		err := engine.draw(single)
 		_ = engine.term.Flush()
 
@@ -319,7 +319,7 @@ func TestDrawInlineBlock(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 		two := func(Frame) element.Element { return column("a", "b") }
 
-		engine.resizeTo(element.Size{Width: 12, Height: 10})
+		engine.resizeToMode(element.Size{Width: 12, Height: 10})
 		err := engine.draw(two)
 		_ = engine.term.Flush()
 
@@ -435,19 +435,21 @@ func TestStop(t *testing.T) {
 }
 
 func TestResizeTo(t *testing.T) {
-	t.Run("should_clear_the_screen_and_draw_from_the_first_row_when_the_height_changes", func(t *testing.T) {
+	t.Run("should_reflow_the_whole_frame_when_the_height_changes", func(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 40, 12)
 		engine.reserved = 6
 		engine.contentHeight = 6
 		engine.blockTop = 3
 
-		engine.resizeTo(element.Size{Width: 40, Height: 20})
+		engine.resizeToMode(element.Size{Width: 40, Height: 20})
 		_ = engine.term.Flush()
 
-		const want = "\x1b[?2026h\x1b[2J\x1b[H"
-		if out.String() != want {
-			t.Fatalf("output = %q, want %q", out.String(), want)
+		if out.String() != "\x1b[?2026h" {
+			t.Fatalf("output = %q, want the synchronized block opened until the next frame", out.String())
+		}
+		if !engine.reflow {
+			t.Fatal("reflow = false, want true after a height resize")
 		}
 		if engine.reserved != 0 {
 			t.Fatalf("reserved = %d, want 0", engine.reserved)
@@ -467,7 +469,7 @@ func TestResizeTo(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 40, 12)
 
-		engine.resizeTo(element.Size{Width: 30, Height: 12})
+		engine.resizeToMode(element.Size{Width: 30, Height: 12})
 		_ = engine.term.Flush()
 
 		if out.String() != "\x1b[?2026h" {
@@ -481,37 +483,42 @@ func TestResizeTo(t *testing.T) {
 		}
 	})
 
-	t.Run("should_keep_the_open_block_when_a_second_height_resize_arrives_before_the_redraw", func(t *testing.T) {
+	t.Run("should_keep_the_open_block_when_a_second_resize_arrives_before_the_redraw", func(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 40, 12)
 
-		engine.resizeTo(element.Size{Width: 40, Height: 20})
-		engine.resizeTo(element.Size{Width: 40, Height: 18})
+		engine.resizeToMode(element.Size{Width: 40, Height: 20})
+		engine.resizeToMode(element.Size{Width: 40, Height: 18})
 		_ = engine.term.Flush()
 
-		const want = "\x1b[?2026h\x1b[2J\x1b[H\x1b[2J\x1b[H"
-		if out.String() != want {
-			t.Fatalf("output = %q, want %q", out.String(), want)
+		if out.String() != "\x1b[?2026h" {
+			t.Fatalf("output = %q, want the synchronized block opened once", out.String())
+		}
+		if !engine.reflow {
+			t.Fatal("reflow = false, want true")
 		}
 	})
 
-	t.Run("should_keep_block_when_terminal_size_is_unchanged", func(t *testing.T) {
+	t.Run("should_reflow_when_terminal_size_is_unchanged", func(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 40, 12)
 		engine.reserved = 6
 		engine.blockTop = 3
 
-		engine.resizeTo(element.Size{Width: 40, Height: 12})
+		engine.resizeToMode(element.Size{Width: 40, Height: 12})
 		_ = engine.term.Flush()
 
-		if out.String() != "" {
-			t.Fatalf("output = %q, want no output", out.String())
+		if out.String() != "[?2026h" {
+			t.Fatalf("output = %q, want the synchronized block opened until the next frame", out.String())
 		}
-		if engine.reserved != 6 {
-			t.Fatalf("reserved = %d, want 6", engine.reserved)
+		if !engine.reflow {
+			t.Fatal("reflow = false, want true on an unchanged size")
 		}
-		if engine.blockTop != 3 {
-			t.Fatalf("blockTop = %d, want 3", engine.blockTop)
+		if engine.reserved != 0 {
+			t.Fatalf("reserved = %d, want 0", engine.reserved)
+		}
+		if engine.blockTop != 0 {
+			t.Fatalf("blockTop = %d, want 0", engine.blockTop)
 		}
 	})
 
@@ -525,7 +532,7 @@ func TestResizeTo(t *testing.T) {
 			output: true,
 		}
 
-		engine.resizeTo(element.Size{Width: 60, Height: 20})
+		engine.resizeToMode(element.Size{Width: 60, Height: 20})
 		_ = engine.term.Flush()
 
 		const want = "\x1b[?2026h\x1b[2J"

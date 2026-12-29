@@ -270,10 +270,13 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 
 	rootChanged := !root.built
 	previousRects := r.scopeRects(root, r.scopeGeneration)
-	if r.lastSize != frame.Viewport || r.navRevision != r.nav.revision() || r.lastMode != frame.Mode {
+	if frame.Resized || r.lastSize != frame.Viewport || r.navRevision != r.nav.revision() || r.lastMode != frame.Mode {
 		sf.full = true
 		r.markScopesDirty(root)
 		rootChanged = true
+		// A full rebuild can change the height of rows above the inline window,
+		// and the extent cache only re-measures the trailing rows of a frame.
+		resetInlineExtents()
 	}
 	r.lastSize = frame.Viewport
 	r.lastMode = frame.Mode
@@ -281,11 +284,6 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 	force := r.forceRoot.Swap(false)
 	if force {
 		root.dirty = true
-	}
-	if r.revalidate.Swap(false) {
-		r.markScopesDirty(root)
-		sf.full = true
-		rootChanged = true
 	}
 	if !frame.AnimationOnly && !r.usesScopes && root.built && (root.deps == nil || root.deps.empty()) {
 		// Components without recorded dependencies always render, except on a

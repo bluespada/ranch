@@ -41,6 +41,16 @@ type inlineExtents struct {
 
 var inlineExtentsOf = inlineExtentCache{entries: make(map[inlineExtentKey]*inlineExtents)}
 
+// resetInlineExtents drops every cached row extent. A revalidate can change the
+// height of rows above the visible window, and the cache only re-measures the
+// trailing rows of a frame, so the stale extents would paint the reflowed frame
+// at the old offsets.
+func resetInlineExtents() {
+	inlineExtentsOf.mu.Lock()
+	clear(inlineExtentsOf.entries)
+	inlineExtentsOf.mu.Unlock()
+}
+
 // rowCode reports the code pointer of a row builder. It identifies the builder
 // across frames, where the closure value itself is newly allocated.
 func rowCode(row func(int) Element) uintptr {

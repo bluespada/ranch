@@ -14,7 +14,7 @@ func TestResizeToClampsOversizedViewport(t *testing.T) {
 	var out strings.Builder
 	engine := sizeEngine(&out, screen.Alt, 10, 3)
 
-	engine.resizeTo(element.Size{Width: 65_535, Height: 65_535})
+	engine.resizeToMode(element.Size{Width: 65_535, Height: 65_535})
 
 	got := engine.front.Size()
 	if got.Width != state.MaxColumns || got.Width*got.Height > state.MaxCells {

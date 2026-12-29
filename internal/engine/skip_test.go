@@ -153,7 +153,7 @@ func TestMustDrawTracksViewChanges(t *testing.T) {
 	}
 	engine.drawnViewRevision = engine.viewRevision
 
-	engine.resizeTo(element.Size{Width: 12, Height: 3})
+	engine.resizeToMode(element.Size{Width: 12, Height: 3})
 	if !engine.mustDraw() {
 		t.Fatalf("mustDraw() = false, want true after a resize")
 	}

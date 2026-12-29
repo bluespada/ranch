@@ -335,20 +335,20 @@ func TestEngineAccessorsAndHooks(t *testing.T) {
 
 		engine.ResizeNotifier()
 
-		if len(engine.manualResize) != 0 {
+		if len(engine.resize) != 0 {
 			t.Fatal("ResizeNotifier() sent without a channel")
 		}
 	})
 
 	t.Run("should_notify_resize_when_a_channel_exists", func(t *testing.T) {
-		engine := &Engine{manualResize: make(chan struct{}, 1)}
+		engine := &Engine{resize: make(chan struct{}, 1)}
 
 		engine.ResizeNotifier()
 
 		select {
-		case <-engine.manualResize:
+		case <-engine.resize:
 		default:
-			t.Fatal("manualResize is empty, want one notification")
+			t.Fatal("resize is empty, want one notification")
 		}
 	})
 

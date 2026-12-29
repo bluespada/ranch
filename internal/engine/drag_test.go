@@ -165,7 +165,7 @@ func TestPointerDrag(t *testing.T) {
 			t.Fatalf("draw() error = %v, want nil", err)
 		}
 		engine.dispatch(press(1, 0), Hooks{})
-		engine.resizeTo(element.Size{Width: 10, Height: 3})
+		engine.resizeToMode(element.Size{Width: 10, Height: 3})
 		if engine.dragActive {
 			t.Fatal("dragActive = true after a resize, want false")
 		}

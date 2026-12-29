@@ -150,6 +150,10 @@ type Frame struct {
 	// AnimationOnly reports that a timer-only animation frame asked for this
 	// draw; no input, wake, resize, or state invalidation changed the tree.
 	AnimationOnly bool
+	// Resized reports that the engine ran its resize lifecycle since the last
+	// frame. A forced resize from Revalidate sets it too, so both paths rebuild
+	// the same way.
+	Resized bool
 }
 
 // Config configures one engine run.
@@ -306,10 +310,9 @@ type Engine struct {
 	hideAt time.Time
 	// now is the clock the wheel accelerator reads; nil means time.Now.
 	now func() time.Time
-	// manualResize carries synthetic terminal size changes into the frame loop.
-	manualResize chan struct{}
-	// forcedResize requests the resize lifecycle even when the terminal geometry is unchanged.
-	forcedResize atomic.Bool
+	// resize carries a resize request into the frame loop, from the SIGWINCH
+	// watcher or from Revalidate.
+	resize chan struct{}
 	// frames counts completed frames for callers that need to wait for a draw.
 	frames atomic.Uint64
 	// completion runs after each frame with the count of completed frames.
@@ -488,12 +491,12 @@ func New(config Config) (*Engine, error) {
 	}
 	config.MaxFPS = min(config.MaxFPS, maxFPS)
 	engine := &Engine{
-		config:       config,
-		wake:         make(chan struct{}, 1),
-		stateWake:    make(chan struct{}, 1),
-		manualResize: make(chan struct{}, 1),
-		layout:       element.NewLayoutCache(),
-		clock:        element.NewAnimationClock(),
+		config:    config,
+		wake:      make(chan struct{}, 1),
+		stateWake: make(chan struct{}, 1),
+		resize:    make(chan struct{}, 1),
+		layout:    element.NewLayoutCache(),
+		clock:     element.NewAnimationClock(),
 	}
 	engine.cursorSource = engine.resolveDefaultInputCursor
 	engine.pendingMode.Store(-1)
@@ -590,19 +593,17 @@ func (e *Engine) WakeState() {
 }
 
 // ResizeNotifier asks the loop to reread the terminal size. It never blocks.
+// It runs the same resize handler as a terminal resize and Revalidate.
 func (e *Engine) ResizeNotifier() {
-	e.requestResize(false)
+	e.requestResize()
 }
 
-func (e *Engine) requestResize(force bool) {
-	if force {
-		e.forcedResize.Store(true)
-	}
-	if e.manualResize == nil {
+func (e *Engine) requestResize() {
+	if e.resize == nil {
 		return
 	}
 	select {
-	case e.manualResize <- struct{}{}:
+	case e.resize <- struct{}{}:
 	default:
 	}
 }
@@ -863,14 +864,12 @@ func (e *Engine) Run(root func(Frame) element.Element, hooks Hooks) (err error) 
 		case <-resizes:
 			// Coalesce a window-drag burst into one forced repaint.
 			drainResize(resizes)
-			e.viewRevision++
-			e.resize()
+			e.handleResize()
 			dirty = true
 			immediate = true
 			animationOnly = false
-		case <-e.manualResize:
-			size, _ := e.term.Size()
-			e.resizeToMode(size, e.forcedResize.Swap(false))
+		case <-e.resize:
+			e.handleResize()
 			dirty = true
 			immediate = true
 			animationOnly = false
@@ -1813,6 +1812,7 @@ func (e *Engine) pendingFrame(delta time.Duration) Frame {
 		Delta:    delta,
 		Drag:     e.frameDragState(),
 		Mode:     e.state.Mode(),
+		Resized:  e.resized,
 	}
 }
 
@@ -1829,38 +1829,31 @@ func (e *Engine) frameContext() Frame {
 	if e.state.Mode() == screen.Inline {
 		rect.Height = min(max(e.contentHeight, 1), viewport.Height)
 	}
-	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta, Drag: e.frameDragState(), Mode: e.state.Mode()}
+	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta, Drag: e.frameDragState(), Mode: e.state.Mode(), Resized: e.resized}
 }
 
-// resize reacts to a terminal size change reported by the operating system.
-func (e *Engine) resize() {
+// handleResize is the one resize handler. A terminal resize signal, a queued
+// ResizeNotifier, and Revalidate all reach it, so the paths cannot diverge even
+// when the reported size is unchanged.
+func (e *Engine) handleResize() {
 	size, _ := e.term.Size()
-	e.resizeTo(size)
+	e.resizeToMode(size)
 }
 
-func (e *Engine) resizeToForced(size element.Size) {
-	e.resizeToMode(size, true)
+// RequestResize asks the loop to run the resize handler, the same way a
+// terminal resize does. Revalidate uses it.
+func (e *Engine) RequestResize() {
+	e.requestResize()
 }
 
-func (e *Engine) RequestForcedResize() {
-	e.requestResize(true)
-}
-
-// resizeTo applies a new terminal size. Both buffers take the new geometry and
-// the previous frame is cleared so the next frame writes every painted cell.
-// Inline drawing clears the screen and redraws from the first row; a width
-// change also rewraps every row, so the scrollback is cleared with it. The
-// alternate screen is cleared for the same reason.
-func (e *Engine) resizeTo(size element.Size) {
-	e.resizeToMode(size, false)
-}
-
-func (e *Engine) resizeToMode(size element.Size, force bool) {
+// resizeToMode applies a new terminal size. Both buffers take the new geometry
+// and the previous frame is cleared so the next frame writes every painted cell.
+// Inline drawing reprints the whole frame including scrollback, the same as
+// Revalidate, so stale rows above the window are replaced. The alternate screen
+// is cleared for the same reason.
+func (e *Engine) resizeToMode(size element.Size) {
 	size.Width, size.Height = state.ClampSize(size.Width, size.Height)
-	previous := e.state.Size()
-	if !e.state.Resize(size.Width, size.Height) && !force {
-		return
-	}
+	e.state.Resize(size.Width, size.Height)
 	e.hideNativeCursor()
 	e.nativeCursorSet = false
 	e.viewRevision++
@@ -1880,16 +1873,10 @@ func (e *Engine) resizeToMode(size element.Size, force bool) {
 	e.scrollDrag = nil
 	e.clearDrag()
 	if e.state.Mode() == screen.Inline {
-		if previous.Width != size.Width {
-			e.openSync()
-			e.reflow = true
-			e.reserved = 0
-			e.blockTop = 0
-			return
-		}
+		// An inline frame shows a window of the tree; a rebuild can change the
+		// rows already in scrollback, so every resize reprints the whole frame.
 		e.openSync()
-		e.resetOutputStyle()
-		_, _ = e.term.Writer().WriteString(eraseScreen + cursorHome)
+		e.reflow = true
 		e.reserved = 0
 		e.blockTop = 0
 		return

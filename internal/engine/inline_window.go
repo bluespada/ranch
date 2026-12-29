@@ -75,6 +75,9 @@ func (e *Engine) paintInlineCache(tree element.Element, width, treeHeight int, e
 	} else {
 		resizeWindowBuffer(e.frameCache, width, treeHeight)
 	}
+	// A full frame repaint paints rows that moved; cells the new tree does not
+	// reach would keep last frame's text and show up as leftovers.
+	e.frameCache.Clear()
 	e.frameCache.ResetAnimations()
 	frame := newWindowFrame(e.frameCache, 0, treeHeight)
 	painter := element.ResetPainter(e.painter, frame, element.Rect{Width: width, Height: treeHeight}, env)

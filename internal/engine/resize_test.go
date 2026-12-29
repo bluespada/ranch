@@ -51,7 +51,7 @@ func TestInlineRepeatedWidthResizeKeepsBlankCells(t *testing.T) {
 		_ = engine.term.Flush()
 	}
 	before := out.Len()
-	engine.resizeTo(element.Size{Width: 12, Height: 10})
+	engine.resizeToMode(element.Size{Width: 12, Height: 10})
 	if err := engine.draw(tree); err != nil {
 		t.Fatalf("draw() after resize error = %v", err)
 	}
@@ -74,7 +74,7 @@ func TestResizeRepaint(t *testing.T) {
 		engine.blockTop = 4
 		engine.drawn = true
 
-		engine.resizeToForced(element.Size{Width: 20, Height: 10})
+		engine.resizeToMode(element.Size{Width: 20, Height: 10})
 		_ = engine.term.Flush()
 
 		if engine.inlineWindowValid {
@@ -89,8 +89,11 @@ func TestResizeRepaint(t *testing.T) {
 		if got := engine.front.RowExtent(0); got != 0 {
 			t.Fatalf("front row 0 extent = %d, want cleared buffer", got)
 		}
-		if !strings.Contains(out.String(), eraseScreen+cursorHome) {
-			t.Fatalf("output = %q, want the resize erase sequence", out.String())
+		if !engine.reflow {
+			t.Fatal("reflow = false, want true at the same size")
+		}
+		if out.String() != "[?2026h" {
+			t.Fatalf("output = %q, want the synchronized block opened until the next frame", out.String())
 		}
 	})
 
@@ -99,7 +102,7 @@ func TestResizeRepaint(t *testing.T) {
 		engine := inlineEngine(&out, 20, 10)
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 
-		engine.resizeToForced(element.Size{Width: 10, Height: 10})
+		engine.resizeToMode(element.Size{Width: 10, Height: 10})
 
 		if !engine.reflow {
 			t.Fatal("reflow = false, want true after a forced width resize")
@@ -110,7 +113,7 @@ func TestResizeRepaint(t *testing.T) {
 		var out strings.Builder
 		engine := sizeEngine(&out, screen.Alt, 10, 3)
 
-		engine.resizeTo(element.Size{Width: 7, Height: 2})
+		engine.resizeToMode(element.Size{Width: 7, Height: 2})
 
 		if got := engine.front.Size(); got != (element.Size{Width: 7, Height: 2}) {
 			t.Fatalf("front size = %v, want {7 2}", got)
@@ -126,7 +129,7 @@ func TestResizeRepaint(t *testing.T) {
 		drawErr := engine.draw(func(Frame) element.Element { return column("ab") })
 		_ = engine.term.Flush()
 
-		engine.resizeTo(element.Size{Width: 7, Height: 2})
+		engine.resizeToMode(element.Size{Width: 7, Height: 2})
 
 		if drawErr != nil {
 			t.Fatalf("draw() error = %v, want nil", drawErr)
@@ -141,7 +144,7 @@ func TestResizeRepaint(t *testing.T) {
 		engine := sizeEngine(&out, screen.Alt, 20, 3)
 		firstErr := engine.draw(longText)
 
-		engine.resizeTo(element.Size{Width: 10, Height: 3})
+		engine.resizeToMode(element.Size{Width: 10, Height: 3})
 		secondErr := engine.draw(longText)
 
 		if firstErr != nil || secondErr != nil {
@@ -158,7 +161,7 @@ func TestResizeRepaint(t *testing.T) {
 		engine := sizeEngine(&out, screen.Alt, 20, 5)
 		firstErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d") })
 
-		engine.resizeTo(element.Size{Width: 20, Height: 2})
+		engine.resizeToMode(element.Size{Width: 20, Height: 2})
 		secondErr := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d") })
 
 		if firstErr != nil || secondErr != nil {
@@ -178,7 +181,7 @@ func TestResizeRepaint(t *testing.T) {
 		engine := sizeEngine(&out, screen.Alt, 20, 5)
 		firstErr := engine.draw(longText)
 
-		engine.resizeTo(element.Size{Width: 10, Height: 2})
+		engine.resizeToMode(element.Size{Width: 10, Height: 2})
 		secondErr := engine.draw(longText)
 
 		if firstErr != nil || secondErr != nil {
@@ -196,7 +199,7 @@ func TestResizeRepaint(t *testing.T) {
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 		tree := func(Frame) element.Element { return column("a", "b") }
 
-		engine.resizeTo(element.Size{Width: 12, Height: 10})
+		engine.resizeToMode(element.Size{Width: 12, Height: 10})
 		firstErr := engine.draw(tree)
 		_ = engine.term.Flush()
 		before := out.String()
@@ -211,21 +214,21 @@ func TestResizeRepaint(t *testing.T) {
 		}
 	})
 
-	t.Run("should_leave_the_scrollback_alone_when_only_the_height_changes", func(t *testing.T) {
+	t.Run("should_clear_the_scrollback_when_only_the_height_changes", func(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 20, 10)
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
 		tree := func(Frame) element.Element { return column("a", "b") }
 
-		engine.resizeTo(element.Size{Width: 20, Height: 8})
+		engine.resizeToMode(element.Size{Width: 20, Height: 8})
 		err := engine.draw(tree)
 		_ = engine.term.Flush()
 
 		if err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
 		}
-		if strings.Contains(out.String(), "\x1b[3J") {
-			t.Fatalf("output = %q, want the scrollback kept when nothing wraps differently", out.String())
+		if !strings.Contains(out.String(), "\x1b[3J") {
+			t.Fatalf("output = %q, want the scrollback cleared and the frame reprinted", out.String())
 		}
 	})
 
@@ -240,7 +243,7 @@ func TestResizeRepaint(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := engine.scrollOffset
-		engine.resizeTo(element.Size{Width: 20, Height: 3})
+		engine.resizeToMode(element.Size{Width: 20, Height: 3})
 		if err := engine.draw(func(Frame) element.Element { return column("a", "b", "c", "d", "e", "f") }); err != nil {
 			t.Fatal(err)
 		}
@@ -255,7 +258,7 @@ func TestResizeRepaint(t *testing.T) {
 		firstErr := engine.draw(longText)
 		_ = engine.term.Flush()
 
-		engine.resizeTo(element.Size{Width: 10, Height: 3})
+		engine.resizeToMode(element.Size{Width: 10, Height: 3})
 		before := out.String()
 		secondErr := engine.draw(longText)
 		_ = engine.term.Flush()

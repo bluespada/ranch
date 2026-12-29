@@ -138,9 +138,6 @@ type Runtime struct {
 	// no recorded dependency changed, which is what Wake promises. Wake is
 	// called from other goroutines, so it is atomic.
 	forceRoot atomic.Bool
-	// revalidate asks the next scope check to rebuild every scope and draw a
-	// full frame, which is what Revalidate promises. It is atomic.
-	revalidate atomic.Bool
 	// lastMode tracks the screen mode the last frame was rendered with.
 	lastMode ScreenMode
 	// prevScopeRects reuses the rect snapshot between frames so scope damage
@@ -211,7 +208,6 @@ func (r *Runtime) Render(application any) error {
 	r.scopeRoot = &Scope{owner: r, implicit: true, dirty: true, build: r.rootBuild()}
 	r.usesScopes = false
 	r.forceRoot.Store(false)
-	r.revalidate.Store(false)
 	r.lastMode = 0
 	r.preparedTree = nil
 	r.cachedTree = nil
@@ -373,8 +369,7 @@ func (r *Runtime) Revalidate() {
 	if r == nil || r.engine == nil {
 		return
 	}
-	r.revalidate.Store(true)
-	r.engine.RequestForcedResize()
+	r.engine.RequestResize()
 }
 
 // SetScreenMode switches the screen buffer frames are drawn into. The mode is

@@ -146,7 +146,7 @@ func TestInlineWindowResize(t *testing.T) {
 		_ = engine.term.Flush()
 		mark := out.Len()
 
-		engine.resizeTo(element.Size{Width: 6, Height: 4})
+		engine.resizeToMode(element.Size{Width: 6, Height: 4})
 		if err := engine.draw(rows("")); err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
 		}
@@ -162,7 +162,7 @@ func TestInlineWindowResize(t *testing.T) {
 		}
 	})
 
-	t.Run("should_keep_the_scrollback_and_move_the_window_on_a_height_change", func(t *testing.T) {
+	t.Run("should_reprint_the_whole_frame_and_clear_scrollback_on_a_height_change", func(t *testing.T) {
 		var out strings.Builder
 		engine := inlineEngine(&out, 10, 4)
 		engine.writer = renderer.NewWriter(engine.term.Writer(), true)
@@ -173,17 +173,14 @@ func TestInlineWindowResize(t *testing.T) {
 		_ = engine.term.Flush()
 		mark := out.Len()
 
-		engine.resizeTo(element.Size{Width: 10, Height: 2})
+		engine.resizeToMode(element.Size{Width: 10, Height: 2})
 		if err := engine.draw(rows("")); err != nil {
 			t.Fatalf("draw() error = %v, want nil", err)
 		}
 		_ = engine.term.Flush()
 		delta := out.String()[mark:]
-		if strings.Contains(delta, "\x1b[3J") {
-			t.Fatalf("height resize delta = %q, want the scrollback kept", delta)
-		}
-		if !strings.Contains(delta, "\x1b[2J\x1b[H") {
-			t.Fatalf("height resize delta = %q, want the visible screen redrawn", delta)
+		if !strings.Contains(delta, "\x1b[2J\x1b[H\x1b[3J") {
+			t.Fatalf("height resize delta = %q, want the screen and scrollback cleared", delta)
 		}
 		if engine.windowTop != 2 {
 			t.Fatalf("windowTop = %d, want the window moved down to row 2", engine.windowTop)
@@ -191,14 +188,9 @@ func TestInlineWindowResize(t *testing.T) {
 		if got := engine.front.Size(); got != (element.Size{Width: 10, Height: 2}) {
 			t.Fatalf("window buffer size = %v, want the new viewport rows {10 2}", got)
 		}
-		for _, want := range []string{"3\x1b[K", "4\x1b[K"} {
+		for _, want := range []string{"1", "2", "3", "4"} {
 			if !strings.Contains(delta, want) {
-				t.Fatalf("height resize delta = %q, want the new window row %q written", delta, want)
-			}
-		}
-		for _, gone := range []string{"1\x1b[K", "2\x1b[K"} {
-			if strings.Contains(delta, gone) {
-				t.Fatalf("height resize delta = %q, want row %q out of the window", delta, gone)
+				t.Fatalf("height resize delta = %q, want row %q reprinted", delta, want)
 			}
 		}
 	})

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bluespada/ranch"
 )
@@ -76,28 +77,34 @@ func TestInlineTranscriptWindow(t *testing.T) {
 		}
 	})
 
-	t.Run("should_repaint_the_visible_window_on_revalidate_when_a_row_above_the_window_changes", func(t *testing.T) {
+	t.Run("should_reprint_the_whole_frame_and_clear_scrollback_on_revalidate_when_a_row_above_the_window_changes", func(t *testing.T) {
 		const count = 200
 		rows := make([]string, count)
 		for i := range rows {
 			rows[i] = fmt.Sprintf("row %05d", i)
 		}
 		rt, store, term, done := startInlineTranscript(t, rows, 20, 10)
-		before := rt.Frames()
 		next := append([]string(nil), rows...)
 		next[0] = "row 00000 EDITED"
 		store.Set(next)
 		ranch.Revalidate()
-		waitFrames(t, rt, before)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			plain := plainOutput(term.String())
+			if strings.Contains(plain, "row 00000 EDITED") && strings.Contains(term.String(), "\x1b[3J") {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		plain := plainOutput(term.String())
 		if !strings.Contains(plain, "row 00199") {
 			t.Fatalf("output = %q, want the visible tail after revalidate", tail(plain, 400))
 		}
-		if strings.Contains(plain, "row 00000 EDITED") {
-			t.Fatalf("output = %q, want scrollback content outside the visible window unchanged", tail(plain, 400))
+		if !strings.Contains(plain, "row 00000 EDITED") {
+			t.Fatalf("output = %q, want the edited above-window row reprinted after revalidate", tail(plain, 400))
 		}
-		if strings.Contains(term.String(), "\x1b[3J") {
-			t.Fatalf("output contains erase scrollback, want same-width resize behavior")
+		if !strings.Contains(term.String(), "\x1b[3J") {
+			t.Fatalf("output lacks erase scrollback, want the whole frame reprinted")
 		}
 		rt.Quit()
 		if err := <-done; err != nil {
@@ -186,13 +193,13 @@ func TestInlineTranscriptWindowInvariants(t *testing.T) {
 		ranch.Revalidate()
 		text = deltaAfter(t, rt, term, before)
 		if !strings.Contains(plainOutput(text[mark:]), "row 00199") {
-			t.Fatalf("revalidate delta = %q, want the visible tail repainted", plainOutput(text[mark:]))
+			t.Fatalf("revalidate delta = %q, want the visible tail reprinted", plainOutput(text[mark:]))
 		}
-		if strings.Contains(plainOutput(text[mark:]), "row 00000 EDITED") {
-			t.Fatalf("revalidate delta = %q, want the above-window row outside the visible frame", plainOutput(text[mark:]))
+		if !strings.Contains(plainOutput(text[mark:]), "row 00000 EDITED") {
+			t.Fatalf("revalidate delta = %q, want the edited above-window row reprinted", plainOutput(text[mark:]))
 		}
-		if strings.Contains(text[mark:], "\x1b[3J") {
-			t.Fatalf("revalidate delta = %q, want same-width resize to preserve scrollback", text[mark:])
+		if !strings.Contains(text[mark:], "\x1b[3J") {
+			t.Fatalf("revalidate delta = %q, want the scrollback cleared and the frame reprinted", text[mark:])
 		}
 		rt.Quit()
 		if err := <-done; err != nil {
