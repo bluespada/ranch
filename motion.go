@@ -6,8 +6,7 @@ import (
 	"github.com/bluespada/ranch/internal/motion"
 )
 
-// Transition describes how an animated value travels to its target, matching the
-// transition prop of Motion for React.
+// Transition describes how an animated value travels to its target.
 type Transition = motion.Transition
 
 // TransitionType selects how a value travels to its target.

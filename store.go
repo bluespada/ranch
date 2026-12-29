@@ -98,10 +98,9 @@ func (s *Store[T]) Set(value T) {
 // listeners. A nil closure is ignored.
 //
 // fn runs under the owner token, so it must not call back into this store. The
-// copy is shallow, the Zustand immutability rule: replace a slice or map
-// instead of editing it in place. A panic in fn leaves the value and version
-// unchanged, calls no listener, and is re-raised on the goroutine that called
-// Update.
+// copy is shallow, so replace a slice or map instead of editing it in place. A
+// panic in fn leaves the value and version unchanged, calls no listener, and is
+// re-raised on the goroutine that called Update.
 func (s *Store[T]) Update(fn func(*T)) {
 	if s == nil || fn == nil {
 		return
