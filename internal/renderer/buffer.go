@@ -1752,6 +1752,8 @@ func (b *Buffer) Truncate(height int) {
 	b.height = height
 	if b.width > 0 && b.rowCap > 2*max(height, 8) {
 		oldCells, oldMem := b.cells, b.cellMem
+		oldPainted, oldChanged, oldDirtyRows := b.painted, b.changed, b.dirtyRows
+		oldDirtyMin, oldDirtyMax := b.dirtyMin, b.dirtyMax
 		b.rowCap = height
 		b.cellSlab = b.allocCells(b.rowCap * b.width)
 		b.cells = b.cellSlab[:b.width*height]
@@ -1759,7 +1761,19 @@ func (b *Buffer) Truncate(height int) {
 		if oldMem != nil {
 			_ = oldMem.Close()
 		}
-		b.releaseTracking()
+		if b.tracked {
+			oldTracking := b.allocTracking()
+			copy(b.painted, oldPainted)
+			copy(b.changed, oldChanged)
+			copy(b.dirtyRows, oldDirtyRows)
+			copy(b.dirtyMin, oldDirtyMin)
+			copy(b.dirtyMax, oldDirtyMax)
+			if oldTracking != nil {
+				_ = oldTracking.Close()
+			}
+		} else {
+			b.releaseTracking()
+		}
 	} else {
 		b.cells = b.cells[:b.width*height]
 	}
