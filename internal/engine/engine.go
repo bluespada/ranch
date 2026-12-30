@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -395,11 +394,10 @@ type Engine struct {
 	// running reports that the loop owns the engine fields, so ScrollBy queues
 	// for the loop instead of changing them directly.
 	running atomic.Bool
-	// selectionMu guards selectionText, which caches the selected text so
+	// selectionText caches the selected text as an atomic pointer so
 	// SelectedText can be called from another goroutine while the loop owns the
 	// selection and frame buffers.
-	selectionMu   sync.RWMutex
-	selectionText string
+	selectionText atomic.Pointer[string]
 	// painter is the root painter reused across frames, keeping its arena and
 	// node slice capacity so a steady frame does not allocate them.
 	painter *element.Painter
@@ -1021,9 +1019,7 @@ func (e *Engine) start() error {
 	e.blockTop = -1
 	e.readerDone = nil
 	e.pendingScroll.Store(0)
-	e.selectionMu.Lock()
-	e.selectionText = ""
-	e.selectionMu.Unlock()
+	e.selectionText.Store(nil)
 	e.writer = renderer.NewWriter(e.term.Writer(), mode == screen.Inline)
 	if e.output && mode == screen.Alt {
 		e.writer.SetPersistStyle(true)

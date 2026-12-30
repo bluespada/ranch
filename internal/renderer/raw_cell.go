@@ -1,8 +1,6 @@
 package renderer
 
 import (
-	"sync"
-	"sync/atomic"
 	"unsafe"
 
 	"github.com/bluespada/ranch/internal/sheep"
@@ -45,49 +43,41 @@ func rawTriple(c rawCell) sheep.Triple {
 
 var blankTriple = rawTriple(blankRaw)
 
-var (
-	linkIDs   sync.Map
-	linkTexts sync.Map
-	linkMu    sync.Mutex
-	nextLink  atomic.Uint32
-)
+// The link table is owned by the render goroutine: links are interned when a
+// buffer writes a cell, and buffers are painted and read on that goroutine.
+// ResetLinks runs from Engine.start before any buffer exists.
+var linkTable = struct {
+	ids   map[string]uint32
+	texts []string
+}{
+	ids: make(map[string]uint32),
+}
 
 func internLink(link string) uint32 {
 	if link == "" {
 		return 0
 	}
-	if id, ok := linkIDs.Load(link); ok {
-		return id.(uint32)
+	if id, ok := linkTable.ids[link]; ok {
+		return id
 	}
-	linkMu.Lock()
-	defer linkMu.Unlock()
-	if id, ok := linkIDs.Load(link); ok {
-		return id.(uint32)
-	}
-	id := nextLink.Add(1)
-	linkIDs.Store(link, id)
-	linkTexts.Store(id, link)
+	id := uint32(len(linkTable.texts) + 1)
+	linkTable.ids[link] = id
+	linkTable.texts = append(linkTable.texts, link)
 	return id
 }
 
 // ResetLinks drops every interned link so a new engine run starts with an empty
 // table. Callers must not reset while another buffer can still store a link id.
 func ResetLinks() {
-	linkMu.Lock()
-	defer linkMu.Unlock()
-	linkIDs.Clear()
-	linkTexts.Clear()
-	nextLink.Store(0)
+	clear(linkTable.ids)
+	linkTable.texts = linkTable.texts[:0]
 }
 
 func linkText(id uint32) string {
-	if id == 0 {
+	if id == 0 || int(id) > len(linkTable.texts) {
 		return ""
 	}
-	if text, ok := linkTexts.Load(id); ok {
-		return text.(string)
-	}
-	return ""
+	return linkTable.texts[id-1]
 }
 
 func rawFrom(r rune, st style.Style, wide bool) rawCell {

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -1298,9 +1299,10 @@ func digitsOnly(text string) bool {
 // SelectedText reports the text the current selection covers, and the empty string
 // when nothing is selected.
 func (e *Engine) SelectedText() string {
-	e.selectionMu.RLock()
-	defer e.selectionMu.RUnlock()
-	return e.selectionText
+	if text := e.selectionText.Load(); text != nil {
+		return *text
+	}
+	return ""
 }
 
 // cacheSelectedText refreshes the text SelectedText reports. The selection and
@@ -1315,7 +1317,15 @@ func (e *Engine) cacheSelectedText() {
 		}
 		text = selection.Text(e.front)
 	}
-	e.selectionMu.Lock()
-	e.selectionText = text
-	e.selectionMu.Unlock()
+	if current := e.selectionText.Load(); current != nil && *current == text {
+		return
+	}
+	storeSelectionText(&e.selectionText, text)
+}
+
+// storeSelectionText publishes text without allocating on a steady frame: the
+// caller compares first, and only a changed selection reaches the address-taken
+// string here.
+func storeSelectionText(dst *atomic.Pointer[string], text string) {
+	dst.Store(&text)
 }

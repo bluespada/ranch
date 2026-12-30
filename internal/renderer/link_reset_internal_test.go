@@ -13,7 +13,7 @@ func TestResetLinksShouldClearTheInternTable(t *testing.T) {
 	if got := linkText(id); got != "" {
 		t.Fatalf("linkText(%d) after ResetLinks = %q, want empty", id, got)
 	}
-	if got := internLink("https://example.com"); got != 1 {
-		t.Fatalf("internLink() after ResetLinks = %d, want 1", got)
+	if got := internLink("https://example.com"); got != 1 || linkText(got) != "https://example.com" {
+		t.Fatalf("internLink() after ResetLinks = %d, text %q, want id 1 and the link back", got, linkText(got))
 	}
 }
