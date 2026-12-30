@@ -1,12 +1,12 @@
 package ranch
 
-import "sync"
-
 // Focus owns an ordered list of focusable IDs and the active one. It draws
 // nothing and owns no widgets: a library or an application supplies IDs, marks
 // disabled ones, and builds its own controls around the active ID.
+//
+// A Focus is owned by the render goroutine; its methods read and write plain
+// fields and carry no lock.
 type Focus struct {
-	mu       sync.Mutex
 	active   *Store[string]
 	order    []string
 	disabled map[string]bool
@@ -45,8 +45,6 @@ func (f *Focus) SetOrder(order ...string) {
 	if f == nil {
 		return
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.order = append(f.order[:0], order...)
 	active := f.active.Get()
 	if active != "" && f.enabledLocked(active) {
@@ -60,8 +58,6 @@ func (f *Focus) SetDisabled(id string, disabled bool) {
 	if f == nil {
 		return
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if disabled {
 		if f.disabled == nil {
 			f.disabled = make(map[string]bool)
@@ -83,9 +79,7 @@ func (f *Focus) SetWrap(wrap bool) {
 	if f == nil {
 		return
 	}
-	f.mu.Lock()
 	f.wrap = wrap
-	f.mu.Unlock()
 }
 
 // Active reports the active ID without recording a dependency.
@@ -102,8 +96,6 @@ func (f *Focus) Set(id string) bool {
 	if f == nil {
 		return false
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if !f.enabledLocked(id) {
 		return false
 	}
@@ -139,8 +131,6 @@ func (f *Focus) move(direction int) string {
 	if f == nil {
 		return ""
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	active := f.active.Get()
 	index := -1
 	for i, id := range f.order {

@@ -2,7 +2,7 @@ package ranch
 
 import (
 	"reflect"
-	"sync"
+	"sync/atomic"
 
 	"github.com/bluespada/ranch/pkg/element"
 )
@@ -18,7 +18,7 @@ type Modal struct {
 // was opened by Push or ShowModal. It returns nil outside a route frame and for
 // the application base tree.
 func NavPayload() any {
-	session := currentSession()
+	session := ownSession()
 	if session == nil {
 		return nil
 	}
@@ -67,28 +67,206 @@ type navRoute struct {
 	mounted   bool
 }
 
+// navOpKind selects one deferred route operation.
+type navOpKind uint8
+
+const (
+	navOpPush navOpKind = iota
+	navOpClose
+)
+
+// navOp is one route operation queued by Push, Pop, or ShowModal. It runs on
+// the render goroutine so the route stack needs no lock.
+type navOp struct {
+	kind      navOpKind
+	component Component
+	payload   any
+	routeKind navKind
+	onClose   func(any)
+	result    any
+}
+
+// navOpNode is one queued operation. Nodes are recycled through the navigator's
+// free list so a steady push and pop does not allocate.
+type navOpNode struct {
+	op   navOp
+	next *navOpNode
+}
+
+// pendingClose is one deferred close callback: OnClose receives result and a
+// component implementing OnResult receives it too. Storing the receiver and the
+// result as fields avoids allocating a closure per pop.
+type pendingClose struct {
+	onClose   func(any)
+	component Component
+	result    any
+}
+
 // navigator owns the route stack of one render loop. The stack is separate from
 // the root application tree: that tree is the base page shown when no pushed
 // page covers it.
+//
+// Push, Pop, and ShowModal may be called from any goroutine: they queue an
+// operation on the atomic stack and wake the loop. The render goroutine applies
+// queued operations before it reads the stack, and is the only writer of the
+// stack after that, so no mutex is used.
 type navigator struct {
-	mutex          sync.Mutex
 	runtime        *Runtime
-	routes         []*navRoute
+	routes         []navRoute
 	pendingUnmount []Component
-	pendingClose   []func()
+	pendingClose   []pendingClose
 	closed         bool
 	// viewRevision counts pushes and pops that change the rendered layer tree.
 	viewRevision uint64
+	// ops is the MPSC stack of queued operations; the render goroutine swaps it.
+	ops atomic.Pointer[navOpNode]
+	// free is the recycle list of drained nodes.
+	free atomic.Pointer[navOpNode]
 }
 
-// revision reports how many route stack changes the navigator has seen.
+// revision reports how many route stack changes the navigator has applied. It
+// drains queued operations first, so it is only valid on the render goroutine.
 func (n *navigator) revision() uint64 {
 	if n == nil {
 		return 0
 	}
-	n.mutex.Lock()
-	defer n.mutex.Unlock()
+	n.applyOps()
 	return n.viewRevision
+}
+
+// takeNode pops one node from the free list, or allocates when it is empty.
+func (n *navigator) takeNode() *navOpNode {
+	for {
+		head := n.free.Load()
+		if head == nil {
+			return &navOpNode{}
+		}
+		if n.free.CompareAndSwap(head, head.next) {
+			head.next = nil
+			return head
+		}
+	}
+}
+
+// recycleNode returns a drained node to the free list.
+func (n *navigator) recycleNode(node *navOpNode) {
+	for {
+		head := n.free.Load()
+		node.next = head
+		if n.free.CompareAndSwap(head, node) {
+			return
+		}
+	}
+}
+
+// enqueue pushes op onto the atomic stack and wakes the loop. Safe from any
+// goroutine.
+func (n *navigator) enqueue(op navOp) {
+	if n == nil {
+		return
+	}
+	node := n.takeNode()
+	node.op = op
+	for {
+		head := n.ops.Load()
+		node.next = head
+		if n.ops.CompareAndSwap(head, node) {
+			break
+		}
+	}
+	n.wakeFrame()
+}
+
+// dropOps clears the queued operations, recycling their nodes.
+func (n *navigator) dropOps() {
+	head := n.ops.Swap(nil)
+	for node := head; node != nil; {
+		next := node.next
+		node.next = nil
+		n.recycleNode(node)
+		node = next
+	}
+}
+
+// applyOps drains the queued operations in FIFO order and applies them to the
+// route stack. Render goroutine only.
+func (n *navigator) applyOps() {
+	head := n.ops.Swap(nil)
+	if head == nil {
+		return
+	}
+	// The stack is LIFO; reverse it in place so push and pop apply in call
+	// order.
+	var reversed *navOpNode
+	for node := head; node != nil; {
+		next := node.next
+		node.next = reversed
+		reversed = node
+		node = next
+	}
+	for node := reversed; node != nil; {
+		next := node.next
+		n.applyOp(&node.op)
+		node.next = nil
+		n.recycleNode(node)
+		node = next
+	}
+}
+
+// applyOp applies one queued operation to the route stack. Render goroutine
+// only.
+func (n *navigator) applyOp(op *navOp) {
+	switch op.kind {
+	case navOpPush:
+		if n.closed || isNilComponent(op.component) {
+			return
+		}
+		n.routes = append(n.routes, navRoute{
+			component: op.component,
+			payload:   op.payload,
+			kind:      op.routeKind,
+			onClose:   op.onClose,
+		})
+		n.viewRevision++
+	case navOpClose:
+		n.popLocked(op.result)
+	}
+}
+
+// popLocked removes the top route and queues its result callback. The caller
+// is the render goroutine.
+func (n *navigator) popLocked(result any) {
+	if len(n.routes) == 0 {
+		return
+	}
+	last := len(n.routes) - 1
+	route := n.routes[last]
+	// Drop the references in the backing slot before shrinking the slice, so a
+	// closed route and its component do not stay reachable until the next push.
+	n.routes[last] = navRoute{}
+	n.routes = n.routes[:last]
+	n.viewRevision++
+	if route.component != nil && route.mounted {
+		n.pendingUnmount = append(n.pendingUnmount, route.component)
+	}
+	if route.onClose != nil {
+		n.pendingClose = append(n.pendingClose, pendingClose{onClose: route.onClose, result: result})
+	}
+	if _, ok := route.component.(interface{ OnResult(any) }); ok {
+		n.pendingClose = append(n.pendingClose, pendingClose{component: route.component, result: result})
+	}
+}
+
+// runCloseCallbacks invokes every deferred close callback.
+func runCloseCallbacks(callbacks []pendingClose) {
+	for _, callback := range callbacks {
+		if callback.onClose != nil {
+			callback.onClose(callback.result)
+		}
+		if publisher, ok := callback.component.(interface{ OnResult(any) }); ok {
+			publisher.OnResult(callback.result)
+		}
+	}
 }
 
 // newNavigator returns an empty navigator for runtime.
@@ -109,7 +287,7 @@ func (n *navigator) begin() {
 	if n == nil {
 		return
 	}
-	n.mutex.Lock()
+	n.dropOps()
 	stale := n.routes
 	pending := n.pendingUnmount
 	closeCallbacks := n.pendingClose
@@ -125,10 +303,7 @@ func (n *navigator) begin() {
 		}
 	}
 	unmount = append(unmount, pending...)
-	n.mutex.Unlock()
-	for _, callback := range closeCallbacks {
-		callback()
-	}
+	runCloseCallbacks(closeCallbacks)
 	for _, component := range unmount {
 		unmountRouteComponent(component)
 	}
@@ -140,9 +315,8 @@ func (n *navigator) shutdown() {
 	if n == nil {
 		return
 	}
-	n.mutex.Lock()
+	n.dropOps()
 	if n.closed {
-		n.mutex.Unlock()
 		return
 	}
 	n.closed = true
@@ -160,10 +334,7 @@ func (n *navigator) shutdown() {
 		}
 	}
 	unmount = append(unmount, pending...)
-	n.mutex.Unlock()
-	for _, callback := range closeCallbacks {
-		callback()
-	}
+	runCloseCallbacks(closeCallbacks)
 	for _, component := range unmount {
 		unmountRouteComponent(component)
 	}
@@ -174,20 +345,7 @@ func (n *navigator) pushRoute(component Component, payload any, kind navKind, on
 	if n == nil || isNilComponent(component) {
 		return
 	}
-	n.mutex.Lock()
-	if n.closed {
-		n.mutex.Unlock()
-		return
-	}
-	n.routes = append(n.routes, &navRoute{
-		component: component,
-		payload:   payload,
-		kind:      kind,
-		onClose:   onClose,
-	})
-	n.viewRevision++
-	n.mutex.Unlock()
-	n.wakeFrame()
+	n.enqueue(navOp{kind: navOpPush, component: component, payload: payload, routeKind: kind, onClose: onClose})
 }
 
 // isNilComponent reports whether a component is nil, including a typed nil.
@@ -199,35 +357,13 @@ func isNilComponent(component Component) bool {
 	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
-// closeTop removes the top route and queues its result callback for the render
-// goroutine.
+// closeTop queues a pop of the top route for the render goroutine. Safe from
+// any goroutine.
 func (n *navigator) closeTop(result any) {
 	if n == nil {
 		return
 	}
-	n.mutex.Lock()
-	if len(n.routes) == 0 {
-		n.mutex.Unlock()
-		return
-	}
-	last := len(n.routes) - 1
-	route := n.routes[last]
-	// Drop the reference in the backing array before shrinking the slice, so a
-	// closed route and its component do not stay reachable until the next push.
-	n.routes[last] = nil
-	n.routes = n.routes[:last]
-	n.viewRevision++
-	if route.component != nil && route.mounted {
-		n.pendingUnmount = append(n.pendingUnmount, route.component)
-	}
-	if route.onClose != nil {
-		n.pendingClose = append(n.pendingClose, func() { route.onClose(result) })
-	}
-	if publisher, ok := route.component.(interface{ OnResult(any) }); ok {
-		n.pendingClose = append(n.pendingClose, func() { publisher.OnResult(result) })
-	}
-	n.mutex.Unlock()
-	n.wakeFrame()
+	n.enqueue(navOp{kind: navOpClose, result: result})
 }
 
 // prepare runs the lifecycle of route components before a frame is built.
@@ -235,13 +371,14 @@ func (n *navigator) prepare() {
 	if n == nil {
 		return
 	}
-	n.mutex.Lock()
+	n.applyOps()
 	unmount := n.pendingUnmount
 	n.pendingUnmount = nil
 	closeCallbacks := n.pendingClose
 	n.pendingClose = nil
 	var mounts []Component
-	for _, route := range n.routes {
+	for i := range n.routes {
+		route := &n.routes[i]
 		if route.component == nil {
 			continue
 		}
@@ -250,13 +387,10 @@ func (n *navigator) prepare() {
 			mounts = append(mounts, route.component)
 		}
 	}
-	n.mutex.Unlock()
 	for _, component := range unmount {
 		unmountRouteComponent(component)
 	}
-	for _, callback := range closeCallbacks {
-		callback()
-	}
+	runCloseCallbacks(closeCallbacks)
 	for _, component := range mounts {
 		mountRouteComponent(component)
 	}
@@ -269,15 +403,15 @@ func (n *navigator) mountPending() {
 	if n == nil {
 		return
 	}
-	n.mutex.Lock()
+	n.applyOps()
 	var mounts []Component
-	for _, route := range n.routes {
+	for i := range n.routes {
+		route := &n.routes[i]
 		if route.component != nil && !route.mounted {
 			route.mounted = true
 			mounts = append(mounts, route.component)
 		}
 	}
-	n.mutex.Unlock()
 	for _, component := range mounts {
 		mountRouteComponent(component)
 	}
@@ -288,8 +422,7 @@ func (n *navigator) keyRoutes() []Component {
 	if n == nil {
 		return nil
 	}
-	n.mutex.Lock()
-	defer n.mutex.Unlock()
+	n.applyOps()
 	components := make([]Component, 0, len(n.routes))
 	for i := len(n.routes) - 1; i >= 0; i-- {
 		if component := n.routes[i].component; component != nil {
@@ -328,8 +461,7 @@ func (n *navigator) snapshot() []navEntry {
 	if n == nil {
 		return nil
 	}
-	n.mutex.Lock()
-	defer n.mutex.Unlock()
+	n.applyOps()
 	entries := make([]navEntry, len(n.routes))
 	for i, route := range n.routes {
 		entries[i] = navEntry{
@@ -385,7 +517,7 @@ func routeTree(entry navEntry) Element {
 // renderComponent calls one route Component's Render inside the current frame
 // session, with the route payload available to NavPayload.
 func renderComponent(component Component, payload any) Element {
-	if session := currentSession(); session != nil {
+	if session := ownSession(); session != nil {
 		previous := session.setPayload(payload)
 		defer func() {
 			session.setPayload(previous)
@@ -400,7 +532,7 @@ func renderComponent(component Component, payload any) Element {
 
 // buildRoute resolves an Element outside a route so hooks still see its frame.
 func buildRoute(content Element, payload any) Element {
-	if session := currentSession(); session != nil && payload != nil {
+	if session := ownSession(); session != nil && payload != nil {
 		previous := session.setPayload(payload)
 		defer func() {
 			session.setPayload(previous)
