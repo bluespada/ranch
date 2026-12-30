@@ -12,9 +12,7 @@ func TestTakeSizesShouldNotAllocateForLargeBoxes(t *testing.T) {
 		t.Fatalf("len(buf) = %d, want 100", len(buf))
 	}
 	putSizes(cache, buf)
-	cache.mu.Lock()
-	grown := cap(cache.sizes[len(cache.sizes)-1])
-	cache.mu.Unlock()
+	grown := cap(cache.shard().sizes[len(cache.shard().sizes)-1])
 	if grown != 100 {
 		t.Fatalf("pooled buffer cap = %d, want 100", grown)
 	}

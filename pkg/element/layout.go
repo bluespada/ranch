@@ -2,22 +2,86 @@ package element
 
 import (
 	"math"
-	"sync"
+	"sync/atomic"
+
+	"github.com/bluespada/ranch/internal/goid"
 )
 
-// LayoutCache reuses wrapped text across Measure and Paint. One cache belongs
-// to one runtime. Its maps are locked so independent pure subtrees can be
-// measured on the engine's worker pool.
-type LayoutCache struct {
-	mu           sync.Mutex
+// currentGoroutine identifies the calling goroutine so each worker claims its
+// own layout shard.
+func currentGoroutine() uintptr { return goid.Current() }
+
+// layoutShard is the per-goroutine part of the layout cache: its own maps and
+// scratch pools. Only the goroutine named by owner touches them, so the shard
+// needs no lock.
+type layoutShard struct {
+	owner        atomic.Uintptr
 	wraps        map[wrapKey]wrappedText
 	spans        map[spanLayoutKey]spanLayout
-	pool         WorkerPool
 	sizes        [][]Size
 	placements   [][]boxPlacement
 	offsets      [][]int
 	virtual      map[virtualCacheKey]virtualCacheEntry
 	virtualBytes int
+}
+
+const layoutShardCount = 16
+
+// LayoutCache reuses wrapped text across Measure and Paint. One cache belongs
+// to one runtime. Independent pure subtrees are measured and painted on the
+// engine's worker pool, so each goroutine claims its own shard and mutates only
+// that one: no lock is used.
+type LayoutCache struct {
+	shards [layoutShardCount]layoutShard
+	pool   atomic.Pointer[workerPoolBox]
+}
+
+type workerPoolBox struct {
+	pool WorkerPool
+}
+
+func NewLayoutCache() *LayoutCache {
+	cache := &LayoutCache{}
+	for i := range cache.shards {
+		s := &cache.shards[i]
+		s.wraps = make(map[wrapKey]wrappedText)
+		s.spans = make(map[spanLayoutKey]spanLayout)
+		s.virtual = make(map[virtualCacheKey]virtualCacheEntry)
+	}
+	return cache
+}
+
+// shard returns the layout shard owned by the calling goroutine. A goroutine
+// claims a free shard on its first use by storing itself into the atomic owner
+// slot; a shard owned by another goroutine is skipped. When every shard is
+// taken (more than layoutShardCount goroutines using one cache at once), the
+// caller gets a fresh unshared shard so it never touches another's maps.
+func (c *LayoutCache) shard() *layoutShard {
+	if c == nil {
+		return nil
+	}
+	id := currentGoroutine()
+	for i := range c.shards {
+		s := &c.shards[i]
+		if s.owner.Load() == id {
+			return s
+		}
+	}
+	for i := range c.shards {
+		s := &c.shards[i]
+		if s.owner.Load() == 0 && s.owner.CompareAndSwap(0, id) {
+			return s
+		}
+	}
+	return newLayoutShard()
+}
+
+func newLayoutShard() *layoutShard {
+	s := &layoutShard{}
+	s.wraps = make(map[wrapKey]wrappedText)
+	s.spans = make(map[spanLayoutKey]spanLayout)
+	s.virtual = make(map[virtualCacheKey]virtualCacheEntry)
+	return s
 }
 
 type virtualCacheKey struct {
@@ -50,21 +114,17 @@ func takeSizes(cache *LayoutCache, n int) []Size {
 	if cache == nil || n > maxPooledSizes {
 		return make([]Size, n)
 	}
-	cache.mu.Lock()
-	if len(cache.sizes) > 0 {
-		last := len(cache.sizes) - 1
-		buf := cache.sizes[last]
-		cache.sizes = cache.sizes[:last]
-		cache.mu.Unlock()
+	s := cache.shard()
+	if len(s.sizes) > 0 {
+		last := len(s.sizes) - 1
+		buf := s.sizes[last]
+		s.sizes = s.sizes[:last]
 		if cap(buf) >= n {
 			return buf[:n]
 		}
-		cache.mu.Lock()
-		cache.sizes = append(cache.sizes, buf[:0])
-		cache.mu.Unlock()
+		s.sizes = append(s.sizes, buf[:0])
 		return make([]Size, max(n, maxPooledSizesDefaultCap))[:n]
 	}
-	cache.mu.Unlock()
 	return make([]Size, max(n, maxPooledSizesDefaultCap))[:n]
 }
 
@@ -72,30 +132,25 @@ func putSizes(cache *LayoutCache, buf []Size) {
 	if cache == nil || cap(buf) == 0 || cap(buf) > maxPooledSizes {
 		return
 	}
-	cache.mu.Lock()
-	cache.sizes = append(cache.sizes, buf[:0])
-	cache.mu.Unlock()
+	s := cache.shard()
+	s.sizes = append(s.sizes, buf[:0])
 }
 
 func takePlacements(cache *LayoutCache, n int) []boxPlacement {
 	if cache == nil || n > maxPooledPlacements {
 		return make([]boxPlacement, 0, n)
 	}
-	cache.mu.Lock()
-	if len(cache.placements) > 0 {
-		last := len(cache.placements) - 1
-		buf := cache.placements[last]
-		cache.placements = cache.placements[:last]
-		cache.mu.Unlock()
+	s := cache.shard()
+	if len(s.placements) > 0 {
+		last := len(s.placements) - 1
+		buf := s.placements[last]
+		s.placements = s.placements[:last]
 		if cap(buf) >= n {
 			return buf[:0]
 		}
-		cache.mu.Lock()
-		cache.placements = append(cache.placements, buf[:0])
-		cache.mu.Unlock()
+		s.placements = append(s.placements, buf[:0])
 		return make([]boxPlacement, 0, max(n, maxPooledPlacementsDefCap))
 	}
-	cache.mu.Unlock()
 	return make([]boxPlacement, 0, max(n, maxPooledPlacementsDefCap))
 }
 
@@ -103,9 +158,8 @@ func putPlacements(cache *LayoutCache, buf []boxPlacement) {
 	if cache == nil || cap(buf) == 0 || cap(buf) > maxPooledPlacements {
 		return
 	}
-	cache.mu.Lock()
-	cache.placements = append(cache.placements, buf[:0])
-	cache.mu.Unlock()
+	s := cache.shard()
+	s.placements = append(s.placements, buf[:0])
 }
 
 const maxPooledOffsets = maxPooledSizeBytes / 8
@@ -115,21 +169,17 @@ func takeVirtualOffsets(cache *LayoutCache, n int) []int {
 	if cache == nil || n > maxPooledOffsets {
 		return nil
 	}
-	cache.mu.Lock()
-	if len(cache.offsets) > 0 {
-		last := len(cache.offsets) - 1
-		buf := cache.offsets[last]
-		cache.offsets = cache.offsets[:last]
-		cache.mu.Unlock()
+	s := cache.shard()
+	if len(s.offsets) > 0 {
+		last := len(s.offsets) - 1
+		buf := s.offsets[last]
+		s.offsets = s.offsets[:last]
 		if cap(buf) >= n {
 			return buf[:n]
 		}
-		cache.mu.Lock()
-		cache.offsets = append(cache.offsets, buf[:0])
-		cache.mu.Unlock()
+		s.offsets = append(s.offsets, buf[:0])
 		return make([]int, max(n, maxPooledSizesDefaultCap))[:n]
 	}
-	cache.mu.Unlock()
 	return make([]int, max(n, maxPooledSizesDefaultCap))[:n]
 }
 
@@ -137,9 +187,8 @@ func putVirtualOffsets(cache *LayoutCache, buf []int) {
 	if cache == nil || cap(buf) == 0 || cap(buf) > maxPooledOffsets {
 		return
 	}
-	cache.mu.Lock()
-	cache.offsets = append(cache.offsets, buf[:0])
-	cache.mu.Unlock()
+	s := cache.shard()
+	s.offsets = append(s.offsets, buf[:0])
 }
 
 // virtualOffsets returns cached prefix offsets for a keyed Virtual, rebuilding
@@ -153,10 +202,9 @@ func (c *LayoutCache) virtualOffsets(key uintptr, hold any, count, width int, ax
 	if c == nil || key == 0 || count < 0 {
 		return nil
 	}
+	s := c.shard()
 	ckey := virtualCacheKey{id: key, count: count}
-	c.mu.Lock()
-	entry, ok := c.virtual[ckey]
-	c.mu.Unlock()
+	entry, ok := s.virtual[ckey]
 	if ok && entry.width == width && entry.axis == axis && len(entry.offsets) == count+1 {
 		return entry.offsets
 	}
@@ -167,17 +215,15 @@ func (c *LayoutCache) virtualOffsets(key uintptr, hold any, count, width int, ax
 		offsets = offsets[:count+1]
 	}
 	offsets = build(offsets)
-	c.mu.Lock()
 	if ok {
-		c.virtualBytes -= cap(entry.offsets) * 8
+		s.virtualBytes -= cap(entry.offsets) * 8
 	}
-	if len(c.virtual) >= maxVirtualCacheEntries || c.virtualBytes+cap(offsets)*8 > maxVirtualCacheBytes {
-		c.virtual = make(map[virtualCacheKey]virtualCacheEntry)
-		c.virtualBytes = 0
+	if len(s.virtual) >= maxVirtualCacheEntries || s.virtualBytes+cap(offsets)*8 > maxVirtualCacheBytes {
+		s.virtual = make(map[virtualCacheKey]virtualCacheEntry)
+		s.virtualBytes = 0
 	}
-	c.virtual[ckey] = virtualCacheEntry{hold: hold, width: width, axis: axis, offsets: offsets}
-	c.virtualBytes += cap(offsets) * 8
-	c.mu.Unlock()
+	s.virtual[ckey] = virtualCacheEntry{hold: hold, width: width, axis: axis, offsets: offsets}
+	s.virtualBytes += cap(offsets) * 8
 	return offsets
 }
 
@@ -193,19 +239,21 @@ func (c *LayoutCache) SetWorkerPool(pool WorkerPool) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	c.pool = pool
-	c.mu.Unlock()
+	if pool == nil {
+		c.pool.Store(nil)
+		return
+	}
+	c.pool.Store(&workerPoolBox{pool: pool})
 }
 
 func (c *LayoutCache) workerPool() WorkerPool {
 	if c == nil {
 		return nil
 	}
-	c.mu.Lock()
-	pool := c.pool
-	c.mu.Unlock()
-	return pool
+	if box := c.pool.Load(); box != nil {
+		return box.pool
+	}
+	return nil
 }
 
 const maxLayoutEntries = 4096
@@ -234,15 +282,6 @@ type spanLayout struct {
 	widths []int
 }
 
-// NewLayoutCache returns an empty layout cache.
-func NewLayoutCache() *LayoutCache {
-	return &LayoutCache{
-		wraps:   make(map[wrapKey]wrappedText),
-		spans:   make(map[spanLayoutKey]spanLayout),
-		virtual: make(map[virtualCacheKey]virtualCacheEntry),
-	}
-}
-
 // WithLayoutCache returns env with cache attached. A nil cache gets a fresh one,
 // so callers that build an Env by hand keep working.
 func WithLayoutCache(env Env, cache *LayoutCache) Env {
@@ -260,20 +299,17 @@ func wrapLayout(cache *LayoutCache, text string, width int) wrappedText {
 	if cache == nil {
 		return computeWrap(text, width)
 	}
+	s := cache.shard()
 	key := wrapKey{text: text, width: width}
-	cache.mu.Lock()
-	entry, ok := cache.wraps[key]
-	if !ok && len(cache.wraps) >= maxLayoutEntries {
-		clear(cache.wraps)
-	}
-	cache.mu.Unlock()
+	entry, ok := s.wraps[key]
 	if ok {
 		return entry
 	}
+	if len(s.wraps) >= maxLayoutEntries {
+		clear(s.wraps)
+	}
 	entry = computeWrap(text, width)
-	cache.mu.Lock()
-	cache.wraps[key] = entry
-	cache.mu.Unlock()
+	s.wraps[key] = entry
 	return entry
 }
 
@@ -295,29 +331,26 @@ func spanLayoutFor(cache *LayoutCache, lines [][]Span, width int, wrap bool) ([]
 	if cache == nil {
 		return computeSpanLines(lines, width, wrap), nil
 	}
+	s := cache.shard()
 	key := spanLayoutKey{hash: spansHash(lines), width: width, wrap: wrap}
-	cache.mu.Lock()
-	entry, ok := cache.spans[key]
+	entry, ok := s.spans[key]
 	hit := ok && sameSpanLines(entry.source, lines)
-	if !hit && len(cache.spans) >= maxLayoutEntries {
-		clear(cache.spans)
-	}
-	cache.mu.Unlock()
 	if hit {
 		return entry.lines, entry.widths
+	}
+	if len(s.spans) >= maxLayoutEntries {
+		clear(s.spans)
 	}
 	out := computeSpanLines(lines, width, wrap)
 	widths := make([]int, len(out))
 	for i, line := range out {
 		widths[i] = spansLineWidth(line)
 	}
-	cache.mu.Lock()
-	cache.spans[key] = spanLayout{
+	s.spans[key] = spanLayout{
 		source: copySpanLines(lines),
 		lines:  out,
 		widths: widths,
 	}
-	cache.mu.Unlock()
 	return out, widths
 }
 

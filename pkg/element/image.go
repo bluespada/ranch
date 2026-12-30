@@ -13,8 +13,9 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"runtime"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluespada/ranch/pkg/style"
@@ -43,13 +44,19 @@ type ImageSource interface {
 	Resolve() (stdimage.Image, error)
 }
 
-// cachedImageSource loads one image once and keeps the result.
+// cachedImageResult is one resolved picture, published atomically so any
+// goroutine can Resolve without a lock.
+type cachedImageResult struct {
+	image stdimage.Image
+	err   error
+}
+
+// cachedImageSource loads one image once and keeps the result. The first caller
+// claims the load with a CAS; the others spin until the result is published.
 type cachedImageSource struct {
-	mutex  sync.Mutex
-	loaded bool
-	image  stdimage.Image
-	err    error
-	load   func() (stdimage.Image, error)
+	loading atomic.Bool
+	loaded  atomic.Pointer[cachedImageResult]
+	load    func() (stdimage.Image, error)
 	// key names the content for the image transmission cache.
 	key string
 }
@@ -61,13 +68,20 @@ func (s *cachedImageSource) imageKey() string {
 
 // Resolve implements ImageSource.
 func (s *cachedImageSource) Resolve() (stdimage.Image, error) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	if !s.loaded {
-		s.image, s.err = s.load()
-		s.loaded = true
+	if result := s.loaded.Load(); result != nil {
+		return result.image, result.err
 	}
-	return s.image, s.err
+	if s.loading.CompareAndSwap(false, true) {
+		img, err := s.load()
+		s.loaded.Store(&cachedImageResult{image: img, err: err})
+		s.loading.Store(false)
+		return img, err
+	}
+	for s.loading.Load() {
+		runtime.Gosched()
+	}
+	result := s.loaded.Load()
+	return result.image, result.err
 }
 
 const (

@@ -11,8 +11,8 @@ func TestLayoutCache(t *testing.T) {
 		if len(second.lines) != 2 || second.lines[0] != "hello" || second.lines[1] != "world" {
 			t.Fatalf("wrapLayout() = %q, want [hello world]", second.lines)
 		}
-		if len(cache.wraps) != 1 {
-			t.Fatalf("cache entries = %d, want 1", len(cache.wraps))
+		if len(cache.shard().wraps) != 1 {
+			t.Fatalf("cache entries = %d, want 1", len(cache.shard().wraps))
 		}
 		if first.width != second.width {
 			t.Fatalf("widths = (%d,%d), want equal", first.width, second.width)
@@ -24,8 +24,8 @@ func TestLayoutCache(t *testing.T) {
 		wrapLayout(cache, "hello world", 7)
 		wrapLayout(cache, "hello world", 20)
 
-		if len(cache.wraps) != 2 {
-			t.Fatalf("cache entries = %d, want 2", len(cache.wraps))
+		if len(cache.shard().wraps) != 2 {
+			t.Fatalf("cache entries = %d, want 2", len(cache.shard().wraps))
 		}
 	})
 

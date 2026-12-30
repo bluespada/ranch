@@ -14,38 +14,61 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"sync"
+	"sync/atomic"
 )
 
 const imageHelperFetchLimit = 32 << 20
 
+// imageHelperResult is one resolved picture. Publishing a finished result as an
+// atomic pointer lets any goroutine call Resolve without a lock, and the loading
+// gate makes the first load run once.
+type imageHelperResult struct {
+	image image.Image
+	err   error
+}
+
 type imageHelperSource struct {
-	mutex    sync.Mutex
-	loaded   bool
-	image    image.Image
-	fallback Element
-	key      string
-	load     func() (image.Image, error)
+	loading   atomic.Bool
+	loaded    atomic.Pointer[imageHelperResult]
+	image     image.Image
+	fallback  Element
+	key       string
+	load      func() (image.Image, error)
 }
 
 // Resolve implements ImageSource.
 func (s *imageHelperSource) Resolve() (image.Image, error) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	if !s.loaded {
+	if result := s.loaded.Load(); result != nil {
+		return s.cachedResult(result)
+	}
+	if s.loading.CompareAndSwap(false, true) {
 		img, err := s.load()
-		s.image, s.loaded = img, true
 		if err != nil || img == nil {
 			s.fallback = imageHelperFallback(s.key)
-			return nil, err
+			s.loaded.Store(&imageHelperResult{image: img, err: err})
+			s.loading.Store(false)
+			return img, err
 		}
+		s.loaded.Store(&imageHelperResult{image: img})
+		s.loading.Store(false)
 		return img, nil
 	}
-	if s.fallback != nil {
+	for s.loading.Load() {
+		runtime.Gosched()
+	}
+	return s.cachedResult(s.loaded.Load())
+}
+
+func (s *imageHelperSource) cachedResult(result *imageHelperResult) (image.Image, error) {
+	if result.err != nil {
+		return nil, result.err
+	}
+	if result.image == nil {
 		return nil, fmt.Errorf("%w: %s", ErrImageDecode, s.key)
 	}
-	return s.image, nil
+	return result.image, nil
 }
 
 func (s *imageHelperSource) imageKey() string { return s.key }
