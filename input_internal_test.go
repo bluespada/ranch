@@ -89,7 +89,6 @@ func TestListViewKeys(t *testing.T) {
 
 	t.Run("down and up move the cursor with clamping", func(t *testing.T) {
 		list, cursor := newList(0)
-		setListViewHeight(cursor, 4)
 		if !list.OnKey(Key{Code: KeyDown}) || cursor.Get() != 1 {
 			t.Fatalf("after Down cursor = %d, want 1", cursor.Get())
 		}
@@ -115,7 +114,6 @@ func TestListViewKeys(t *testing.T) {
 
 	t.Run("page keys move by the viewport", func(t *testing.T) {
 		list, cursor := newList(0)
-		setListViewHeight(cursor, 4)
 		list.OnKey(Key{Code: KeyPgDown})
 		if cursor.Get() != 4 {
 			t.Fatalf("after PgDown cursor = %d, want 4", cursor.Get())

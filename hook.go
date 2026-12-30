@@ -1,8 +1,9 @@
 package ranch
 
 import (
-	"sync"
 	"sync/atomic"
+
+	"github.com/bluespada/ranch/internal/goid"
 )
 
 // TerminalSize reports the size of the terminal window for the frame being
@@ -40,7 +41,7 @@ func ParentSize() Size {
 
 // currentEnv reports the environment of the frame being rendered.
 func currentEnv() Env {
-	if session := currentSession(); session != nil {
+	if session := ownSession(); session != nil {
 		return session.env
 	}
 	return Env{}
@@ -52,7 +53,9 @@ func currentEnv() Env {
 // called from another goroutine record under mu, so a stray call returns a value
 // instead of racing the frame that is being built.
 type session struct {
-	mu      sync.Mutex
+	// owner identifies the goroutine that opened this session. Only that
+	// goroutine records into it, so its fields carry no lock.
+	owner   uintptr
 	env     Env
 	stores  []storeRead
 	motions *motionSet
@@ -94,6 +97,18 @@ var frameSession atomic.Pointer[session]
 // currentSession reports the session of the frame being rendered, or nil.
 func currentSession() *session { return frameSession.Load() }
 
+// ownSession reports the frame session for the calling goroutine, or nil when
+// there is no frame open or the caller is not the goroutine that opened it.
+// A stray hook call from another goroutine records nothing, so the session
+// stays owned by one goroutine and needs no lock.
+func ownSession() *session {
+	s := frameSession.Load()
+	if s == nil || s.owner != goid.Current() {
+		return nil
+	}
+	return s
+}
+
 // wakeBox carries one frame loop's wake callback. Its pointer identifies the
 // loop, so a store compares it to skip rebinding its wake on every read.
 type wakeBox struct {
@@ -107,28 +122,21 @@ func (b *wakeBox) wake() {
 	}
 }
 
-// setWake installs the frame loop's wake under the session lock, matching
-// the locked read in currentWakeFor.
+// setWake installs the frame loop's wake on the session.
 func (s *session) setWake(wake *wakeBox) {
-	s.mu.Lock()
 	s.wake = wake
-	s.mu.Unlock()
 }
 
-// currentWakeFor reports session's wake under its lock, or nil for a nil session.
+// currentWakeFor reports session's wake, or nil for a nil session.
 func currentWakeFor(session *session) *wakeBox {
 	if session == nil {
 		return nil
 	}
-	session.mu.Lock()
-	wake := session.wake
-	session.mu.Unlock()
-	return wake
+	return session.wake
 }
 
 // noteStore records one store dependency for the current frame and scope.
 func (s *session) noteStore[T, S any](store *Store[T], version uint64, value S, equal func(S, S) bool, versionOnly bool, selector func(*T) S) {
-	s.mu.Lock()
 	index := len(s.stores)
 	for len(s.readers) <= index {
 		s.readers = append(s.readers, storeReader{})
@@ -193,31 +201,24 @@ func (s *session) noteStore[T, S any](store *Store[T], version uint64, value S, 
 		d := dependency{store: store, version: version, selected: selection, read: current, changed: slot.changed, changedNow: slot.differs}
 		s.deps.add(d)
 	}
-	s.mu.Unlock()
 }
 
 // setPayload makes payload the route payload NavPayload reports and returns the
 // payload it replaced.
 func (s *session) setPayload(payload any) any {
-	s.mu.Lock()
 	previous := s.payload
 	s.payload = payload
-	s.mu.Unlock()
 	return previous
 }
 
 // payloadValue reports the route payload NavPayload returns.
 func (s *session) payloadValue() any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.payload
 }
 
 // takeScopeReads returns the dependency index and payload a scope session
 // recorded while its build ran.
 func (s *session) takeScopeReads() (*depIndex, any) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.trimReadersLocked()
 	return s.deps, s.payload
 }
@@ -235,14 +236,12 @@ func (s *session) trimReadersLocked() {
 
 // trimReaders drops the readers past the recorded stores under the session lock.
 func (s *session) trimReaders() {
-	s.mu.Lock()
 	s.trimReadersLocked()
-	s.mu.Unlock()
 }
 
 // beginFrame opens a hook session for one frame.
 func beginFrame(env Env) *session {
-	session := &session{env: env}
+	session := &session{env: env, owner: goid.Current()}
 	frameSession.Store(session)
 	return session
 }
@@ -253,7 +252,6 @@ func beginFrameReuse(env Env, next *session) *session {
 	if next == nil {
 		next = &session{}
 	}
-	next.mu.Lock()
 	next.env = env
 	next.stores = next.stores[:0]
 	next.motions = nil
@@ -263,7 +261,6 @@ func beginFrameReuse(env Env, next *session) *session {
 	next.scope = nil
 	next.payload = nil
 	next.parent = nil
-	next.mu.Unlock()
 	frameSession.Store(next)
 	return next
 }
@@ -298,7 +295,7 @@ func beginScopeSessionReuse(s *Scope, env Env, next *session) *session {
 			payload = previous.payloadValue()
 		}
 	}
-	next.mu.Lock()
+	next.owner = goid.Current()
 	next.env = env
 	next.motions = motions
 	if next.deps == nil {
@@ -311,7 +308,6 @@ func beginScopeSessionReuse(s *Scope, env Env, next *session) *session {
 	next.parent = previous
 	next.wake = wake
 	next.stores = next.stores[:0]
-	next.mu.Unlock()
 	frameSession.Store(next)
 	return next
 }

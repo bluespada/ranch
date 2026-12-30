@@ -172,7 +172,7 @@ func (s *Store[T]) Use() T {
 	version := s.state.version
 	value := s.state.value
 	<-s.owner
-	session := currentSession()
+	session := ownSession()
 	if session != nil {
 		s.bindWake(session)
 		session.noteStore[T, T](s, version, value, nil, true, nil)
@@ -188,7 +188,7 @@ func Use[T, S any](s *Store[T], selector func(*T) S) S {
 		return zero
 	}
 	selected, version := owned(s, selector)
-	session := currentSession()
+	session := ownSession()
 	if session != nil {
 		s.bindWake(session)
 		session.noteStore[T, S](s, version, selected, nil, false, selector)
@@ -205,7 +205,7 @@ func UseEqual[T, S any](s *Store[T], selector func(*T) S, equal func(a, b S) boo
 		return zero
 	}
 	selected, version := owned(s, selector)
-	session := currentSession()
+	session := ownSession()
 	if session != nil {
 		s.bindWake(session)
 		session.noteStore[T, S](s, version, selected, equal, false, selector)

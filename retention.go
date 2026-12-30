@@ -12,7 +12,7 @@ func Mount(c Component) Element {
 		return nil
 	}
 	identity := componentIdentity(c)
-	if session := currentSession(); session != nil && session.scope != nil && session.scope.owner != nil {
+	if session := ownSession(); session != nil && session.scope != nil && session.scope.owner != nil {
 		identity = session.scope.owner.mountIdentity(c)
 	}
 	return retainedChild(func() Element { return c.Render() }, "$mount:", identity)
@@ -47,7 +47,7 @@ func For[T any](items []T, key func(T) string, render func(T) Element) Element {
 }
 
 func retainedChild(build func() Element, prefix, id string) Element {
-	session := currentSession()
+	session := ownSession()
 	if session == nil || session.scope == nil {
 		return newScope(build)
 	}
@@ -75,12 +75,15 @@ func (r *Runtime) mountIdentity(c Component) string {
 			break
 		}
 		key := value.Pointer()
-		if cached, ok := r.mountKeys.Load(key); ok {
-			return cached.(string)
+		if cached, ok := r.mountIdentities[key]; ok {
+			return cached
+		}
+		if r.mountIdentities == nil {
+			r.mountIdentities = make(map[uintptr]string)
 		}
 		identity := fmt.Sprintf("%s:%x", value.Type(), key)
-		actual, _ := r.mountKeys.LoadOrStore(key, identity)
-		return actual.(string)
+		r.mountIdentities[key] = identity
+		return identity
 	}
 	return componentIdentity(c)
 }

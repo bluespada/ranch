@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -125,8 +124,9 @@ type Runtime struct {
 	lastSize element.Size
 	// scopeGeneration distinguishes one scope tree walk from the next.
 	scopeGeneration uint64
-	// mountKeys caches component identity strings for Mount.
-	mountKeys sync.Map
+	// mountIdentities caches component identity strings for Mount. The render
+	// goroutine owns it, so a plain map needs no lock.
+	mountIdentities map[uintptr]string
 	// preparedTree is the tree Prepare selected for the next frame.
 	preparedTree Element
 	// usesScopes reports that a retained scope was built and the runtime owns a graph.
@@ -206,7 +206,7 @@ func (r *Runtime) Render(application any) error {
 	r.rootKey = component
 	r.last = nil
 	r.scopeRoot = &Scope{owner: r, implicit: true, dirty: true, build: r.rootBuild()}
-	r.mountKeys.Clear()
+	clear(r.mountIdentities)
 	r.usesScopes = false
 	r.forceRoot.Store(false)
 	r.lastMode = 0

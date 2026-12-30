@@ -2,34 +2,11 @@ package ranch
 
 import (
 	"sort"
-	"sync"
 	"unsafe"
 
 	"github.com/bluespada/ranch/pkg/element"
 	pkginput "github.com/bluespada/ranch/pkg/input"
 )
-
-// listViewKeyHeights holds the viewport height for key handling, which has no
-// painter. Paint uses its own rect so views sharing a cursor store stay separate.
-var listViewKeyHeights = struct {
-	mu sync.Mutex
-	m  map[*Store[int]]int
-}{m: make(map[*Store[int]]int)}
-
-func setListViewHeight(cursor *Store[int], height int) {
-	if cursor == nil {
-		return
-	}
-	listViewKeyHeights.mu.Lock()
-	listViewKeyHeights.m[cursor] = height
-	listViewKeyHeights.mu.Unlock()
-}
-
-func listViewKeyHeight(cursor *Store[int]) int {
-	listViewKeyHeights.mu.Lock()
-	defer listViewKeyHeights.mu.Unlock()
-	return listViewKeyHeights.m[cursor]
-}
 
 // DefaultListMaxHeight is the number of rows a ListView keeps by default. A
 // longer record drops rows the way Order selects: OrderDesc keeps the newest
@@ -190,9 +167,6 @@ func (l ListView) onKey(key pkginput.Key, paintedHeight int) bool {
 	viewport := paintedHeight
 	if l.Style.Height > 0 {
 		viewport = l.Style.Height
-	}
-	if viewport <= 0 {
-		viewport = listViewKeyHeight(l.Cursor)
 	}
 	page := max(viewport/max(l.RowHeight, 1), 1)
 	switch key.Code {

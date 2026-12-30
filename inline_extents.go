@@ -1,7 +1,6 @@
 package ranch
 
 import (
-	"sync"
 	"unsafe"
 
 	"github.com/bluespada/ranch/pkg/element"
@@ -14,7 +13,6 @@ import (
 // row builder's code pointer, because a rebuilt list carries a fresh Row
 // closure on every frame.
 type inlineExtentCache struct {
-	mu      sync.Mutex
 	entries map[inlineExtentKey]*inlineExtents
 }
 
@@ -46,9 +44,7 @@ var inlineExtentsOf = inlineExtentCache{entries: make(map[inlineExtentKey]*inlin
 // trailing rows of a frame, so the stale extents would paint the reflowed frame
 // at the old offsets.
 func resetInlineExtents() {
-	inlineExtentsOf.mu.Lock()
 	clear(inlineExtentsOf.entries)
-	inlineExtentsOf.mu.Unlock()
 }
 
 // rowCode reports the code pointer of a row builder. It identifies the builder
@@ -77,8 +73,6 @@ func (v inlineItems) rowExtents(width int, env element.Env, base, count, flush i
 		maxHeight: v.list.MaxHeight,
 	}
 	cache := &inlineExtentsOf
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
 	entry := cache.entries[key]
 	if entry == nil || entry.first > base {
 		if entry == nil && len(cache.entries) >= maxInlineExtentEntries {

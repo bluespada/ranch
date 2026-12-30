@@ -1,7 +1,5 @@
 package ranch
 
-import "sync"
-
 // dependency is one store selection a scope read.
 type dependency struct {
 	store      any
@@ -43,10 +41,9 @@ func (d dependency) changedSelection() bool {
 // selection is kept separately, so two selectors on one store cannot overwrite
 // each other's read and comparator.
 //
-// A stray hook call from another goroutine can record into the session's index
-// while the loop reads it, so mu guards the slice.
+// Only the render goroutine records into the index: a stray hook call from
+// another goroutine records nothing, so the slice needs no lock.
 type depIndex struct {
-	mu   sync.Mutex
 	deps []dependency
 }
 
@@ -55,36 +52,26 @@ func newDepIndex() *depIndex { return &depIndex{} }
 // reset clears the recorded dependencies while keeping the slice capacity so a
 // reused scope rebuild does not allocate.
 func (i *depIndex) reset() {
-	i.mu.Lock()
 	i.deps = i.deps[:0]
-	i.mu.Unlock()
 }
 
 func (i *depIndex) add(d dependency) {
-	i.mu.Lock()
 	i.deps = append(i.deps, d)
-	i.mu.Unlock()
 }
 
 // empty reports whether no dependency is recorded.
 func (i *depIndex) empty() bool {
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	return len(i.deps) == 0
 }
 
-// each calls fn for every recorded dependency under the index lock.
+// each calls fn for every recorded dependency.
 func (i *depIndex) each(fn func(dependency)) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	for _, d := range i.deps {
 		fn(d)
 	}
 }
 
 func (i *depIndex) changed() bool {
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	for _, d := range i.deps {
 		if d.changedSelection() {
 			return true

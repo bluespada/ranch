@@ -287,8 +287,6 @@ func (s *session) changedLocked() bool {
 // recorded no dependencies cannot be skipped, because the engine has nothing
 // to compare against.
 func (s *session) needsFrame() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(s.stores) == 0 {
 		return true
 	}

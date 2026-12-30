@@ -308,7 +308,7 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 		r.retainScopeMotions(root)
 		r.motions.endFrame()
 	}
-	r.last = currentSession()
+	r.last = ownSession()
 	// Return the cached element tree so the root node keeps its focus and hit-test identity.
 	r.cachedTree = root.tree
 	r.preparedTree = root.tree
