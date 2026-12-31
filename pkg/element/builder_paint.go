@@ -21,14 +21,14 @@ func (b *Builder) paintNode(id BuilderNodeID, p *Painter) {
 	case BuilderKindBox:
 		paintBuilderBox(b, id, p)
 	case BuilderKindText:
-		paintBuilderText(&n.text, p)
+		paintBuilderText(b.textCfg(n), p)
 	case BuilderKindInput:
-		n.input.Input.Paint(p)
+		b.inputCfg(n).Input.Paint(p)
 	case BuilderKindImage:
-		n.image.Image.Paint(p)
+		b.imageCfg(n).Image.Paint(p)
 	case BuilderKindCustom:
-		if n.custom != nil {
-			n.custom.Paint(p)
+		if el := b.custom(n); el != nil {
+			el.Paint(p)
 		}
 	case BuilderKindTable:
 		b.paintBuilderTable(id, p)
@@ -245,42 +245,41 @@ func appendParagraphASCIIInto(lines []string, paragraph string, width int) []str
 
 func paintBuilderBox(b *Builder, id BuilderNodeID, p *Painter) {
 	n := b.node(id)
-	paintBuilderChrome(p, n.box.Style)
-	inner := builderInnerRect(p.Size(), n.box.Style)
+	paintBuilderChrome(p, b.boxCfg(n).Style)
+	inner := builderInnerRect(p.Size(), b.boxCfg(n).Style)
 	if inner.Width <= 0 || inner.Height <= 0 || n.count == 0 {
 		return
 	}
-	row := n.box.Style.Flex == StyleFlexRow
+	row := b.boxCfg(n).Style.Flex == StyleFlexRow
 	mainAvailable, crossAvailable := inner.Height, inner.Width
 	if row {
 		mainAvailable, crossAvailable = inner.Width, inner.Height
 	}
-	gap := max(n.box.Style.Gap, 0)
-	align := n.box.Style.Align
+	gap := max(b.boxCfg(n).Style.Gap, 0)
+	align := b.boxCfg(n).Style.Align
 	used := 0
-	first := true
-	b.eachChild(id, func(child BuilderNodeID) {
-		if !first {
-			used += gap
-		}
-		first = false
+	if n.count > 1 {
+		used = gap * int(n.count-1)
+	}
+	for child := n.firstChild; child != 0; child = b.nodes[child-1].nextSibling {
 		size := b.nodes[child-1].layoutSize
 		if row {
 			used += size.Width
 		} else {
 			used += size.Height
 		}
-	})
+	}
+	p.reserveChildren(int(n.count))
 	extra := max(mainAvailable-used, 0)
 	start, gapExtra := 0, 0
-	switch n.box.Style.Justify {
+	switch b.boxCfg(n).Style.Justify {
 	case JustifyCenter:
 		start = extra / 2
 	case JustifyEnd:
 		start = extra
 	case JustifySpaceBetween:
 		if n.count > 1 {
-			gapExtra = extra / (n.count - 1)
+			gapExtra = extra / int(n.count-1)
 		}
 	}
 	cursor := start
@@ -384,23 +383,25 @@ func (b *Builder) paintChild(id BuilderNodeID, rect Rect, p *Painter) {
 		ink = ink.Intersect(clip)
 	}
 	var element = b.Element(id)
-	if n := b.node(id); n != nil && n.custom != nil {
-		element = n.custom
+	if n := b.node(id); n != nil {
+		if el := b.custom(n); el != nil {
+			element = el
+		}
 	}
 	p.children = append(p.children, Node{Element: element, Rect: absolute, Ink: ink, Env: env, Children: sub.children})
 }
 
 func (b *Builder) paintBuilderTable(id BuilderNodeID, p *Painter) {
 	n := b.node(id)
-	if n.custom != nil {
-		n.custom.Paint(p)
+	if el := b.custom(n); el != nil {
+		el.Paint(p)
 	}
 }
 
 func (b *Builder) paintBuilderScrollView(id BuilderNodeID, p *Painter) {
 	n := b.node(id)
-	if n.custom != nil {
-		n.custom.Paint(p)
+	if el := b.custom(n); el != nil {
+		el.Paint(p)
 		return
 	}
 	child := n.firstChild
@@ -411,8 +412,9 @@ func (b *Builder) paintBuilderScrollView(id BuilderNodeID, p *Painter) {
 		b.paintFlatScrollView(id, flat, p)
 		return
 	}
-	view := ScrollView{Style: n.scroll.Style, Child: b.Element(child)}
-	SetScrollOffsetStore(p, &n.scroll)
+	sc := b.scrollCfg(n)
+	view := ScrollView{Style: sc.Style, Child: b.Element(child)}
+	SetScrollOffsetStore(p, sc)
 	view.Paint(p)
 }
 
@@ -421,16 +423,16 @@ func (b *Builder) paintBuilderScrollView(id BuilderNodeID, p *Painter) {
 // invoking an Element measure or paint per row.
 func (b *Builder) flatScrollViewChild(child BuilderNodeID) (BuilderNodeID, bool) {
 	n := b.node(child)
-	if n == nil || n.kind != BuilderKindBox || n.custom != nil {
+	if n == nil || n.kind != BuilderKindBox || b.custom(n) != nil {
 		return 0, false
 	}
-	if !flatScrollBoxStyle(n.box.Style) {
+	if !flatScrollBoxStyle(b.boxCfg(n).Style) {
 		return 0, false
 	}
 	held := 0
 	for row := n.firstChild; row != 0; row = b.nodes[row-1].nextSibling {
 		rowNode := b.nodes[row-1]
-		if rowNode.kind != BuilderKindText || rowNode.custom != nil || rowNode.count > 0 {
+		if rowNode.kind != BuilderKindText || b.custom(&rowNode) != nil || rowNode.count > 0 {
 			return 0, false
 		}
 		held++
@@ -463,8 +465,9 @@ func flatScrollBoxStyle(st BoxStyle) bool {
 // sizes come from the builder's measure pass; hidden rows keep their node and
 // geometry so hit testing still sees the full content tree.
 func (b *Builder) paintFlatScrollView(id, content BuilderNodeID, p *Painter) {
-	SetScrollOffsetStore(p, &b.node(id).scroll)
-	view := b.node(id).scroll
+	sc := b.scrollCfg(b.node(id))
+	SetScrollOffsetStore(p, sc)
+	view := *sc
 	size := p.Size()
 	bar := 0
 	if view.Style.ScrollBarCustom.Paint != nil {
@@ -491,7 +494,7 @@ func (b *Builder) paintFlatScrollView(id, content BuilderNodeID, p *Painter) {
 	} else {
 		bar = 0
 	}
-	b.node(id).scroll.measuredHeight = b.nodes[content-1].layoutSize.Height
+	b.scrollCfg(b.node(id)).measuredHeight = b.nodes[content-1].layoutSize.Height
 	contentHeight = b.nodes[content-1].layoutSize.Height
 	offset := view.Offset
 	maxOffset := max(contentHeight-size.Height, 0)
@@ -503,8 +506,8 @@ func (b *Builder) paintFlatScrollView(id, content BuilderNodeID, p *Painter) {
 	default:
 		offset = min(max(offset, 0), maxOffset)
 	}
-	inner := builderInnerRect(size, b.nodes[content-1].box.Style)
-	gap := max(b.nodes[content-1].box.Style.Gap, 0)
+	inner := builderInnerRect(size, b.boxCfg(&b.nodes[content-1]).Style)
+	gap := max(b.boxCfg(&b.nodes[content-1]).Style.Gap, 0)
 	cursor := 0
 	for row := b.nodes[content-1].firstChild; row != 0; row = b.nodes[row-1].nextSibling {
 		height := b.nodes[row-1].layoutSize.Height

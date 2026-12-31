@@ -401,6 +401,9 @@ func BenchmarkBuilder500Paint(b *testing.B) {
 	text := "ranch builder benchmark row"
 	env := element.Env{Terminal: element.Size{Width: 100, Height: 40}}
 	buffer := renderer.NewBuffer(100, 40)
+	// One reused root painter, as the engine does. NewPainterIn per iteration
+	// would rebuild the painter arena from empty on every iteration.
+	painter := element.NewPainterIn(buffer, element.Rect{Width: 100, Height: 40}, env)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -408,7 +411,7 @@ func BenchmarkBuilder500Paint(b *testing.B) {
 		buildBuilder500(builder, text)
 		root := builder.Root()
 		root.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
-		root.Paint(element.NewPainterIn(buffer, element.Rect{Width: 100, Height: 40}, env))
+		root.Paint(element.ResetPainter(painter, buffer, element.Rect{Width: 100, Height: 40}, env))
 	}
 }
 
@@ -420,9 +423,11 @@ func BenchmarkBuilderDirtyLeaf(b *testing.B) {
 	buildBuilder500(builder, text)
 	root := builder.Root()
 	root.Measure(element.Constraints{MaxWidth: 100, MaxHeight: 40, Env: env})
+	// One reused root painter, as the engine does.
+	painter := element.NewPainterIn(buffer, element.Rect{Width: 100, Height: 40}, env)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		root.Paint(element.NewPainterIn(buffer, element.Rect{Width: 100, Height: 40}, env))
+		root.Paint(element.ResetPainter(painter, buffer, element.Rect{Width: 100, Height: 40}, env))
 	}
 }

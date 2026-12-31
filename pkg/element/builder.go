@@ -1,7 +1,5 @@
 package element
 
-import "unicode/utf8"
-
 // BuilderNodeID identifies one node in a Builder. IDs are stable until Reset,
 // so a component can keep a handle between adding and painting children.
 type BuilderNodeID int
@@ -74,26 +72,19 @@ type BuilderScrollViewConfig struct {
 	measuredHeight int
 }
 
-// BuilderNode is one node of a Builder. Nodes live in one contiguous slice;
-// each node stores its built-in state without interface boxing or per-parent
-// child slices. Reset clears the whole slice without dropping its capacity.
+// BuilderNode is one node of a Builder. Nodes live in one contiguous slice
+// with only topology and cached geometry. Per-kind configuration lives in
+// Builder pools indexed by cfg.
 type BuilderNode struct {
 	layoutSize  Size
 	offset      Point
 	firstChild  BuilderNodeID
 	lastChild   BuilderNodeID
 	nextSibling BuilderNodeID
-	count       int
+	cfg         int32
+	customIx    int32
+	count       int32
 	kind        BuilderKind
-	box         BuilderBoxConfig
-	text        BuilderTextConfig
-	input       BuilderInputConfig
-	image       BuilderImageConfig
-	table       BuilderTableConfig
-	scroll      BuilderScrollViewConfig
-	custom      Element
-	tableCells  func(row, column int) Element
-	tableFooter []Element
 }
 
 // Builder builds a tree of flat nodes and paints it as an Element. Reuse one
@@ -102,9 +93,62 @@ type BuilderNode struct {
 type Builder struct {
 	nodes   []BuilderNode
 	stack   []BuilderNodeID
+	boxes   []BuilderBoxConfig
+	texts   []BuilderTextConfig
+	inputs  []BuilderInputConfig
+	images  []BuilderImageConfig
+	tables  []BuilderTableConfig
+	scrolls []BuilderScrollViewConfig
+	customs []Element
+	cells   []func(row, column int) Element
+	footers [][]Element
 	handles []BuilderRoot
 	root    BuilderNodeID
 	current BuilderNodeID
+}
+
+func (b *Builder) boxCfg(n *BuilderNode) *BuilderBoxConfig {
+	return &b.boxes[n.cfg]
+}
+
+func (b *Builder) textCfg(n *BuilderNode) *BuilderTextConfig {
+	return &b.texts[n.cfg]
+}
+
+func (b *Builder) inputCfg(n *BuilderNode) *BuilderInputConfig {
+	return &b.inputs[n.cfg]
+}
+
+func (b *Builder) imageCfg(n *BuilderNode) *BuilderImageConfig {
+	return &b.images[n.cfg]
+}
+
+func (b *Builder) tableCfg(n *BuilderNode) *BuilderTableConfig {
+	return &b.tables[n.cfg]
+}
+
+func (b *Builder) scrollCfg(n *BuilderNode) *BuilderScrollViewConfig {
+	return &b.scrolls[n.cfg]
+}
+
+func (b *Builder) custom(n *BuilderNode) Element {
+	if n.customIx < 0 {
+		return nil
+	}
+	return b.customs[n.customIx]
+}
+
+func (b *Builder) setCustom(n *BuilderNode, el Element) {
+	if n.customIx < 0 {
+		n.customIx = int32(len(b.customs))
+		b.customs = append(b.customs, el)
+		return
+	}
+	if el == nil {
+		b.customs[n.customIx] = nil
+		return
+	}
+	b.customs[n.customIx] = el
 }
 
 // NewBuilder returns an empty reusable builder with room for capacity nodes.
@@ -116,14 +160,47 @@ func NewBuilder(capacity int) *Builder {
 // Element, and handler reference held by a node is cleared, so a large tree
 // does not stay reachable through a reused Builder.
 func (b *Builder) Reset() {
-	for i := range b.nodes {
-		b.nodes[i] = BuilderNode{}
+	for i := range b.boxes {
+		b.boxes[i] = BuilderBoxConfig{}
 	}
-	b.nodes = b.nodes[:0]
+	b.boxes = b.boxes[:0]
+	for i := range b.texts {
+		b.texts[i] = BuilderTextConfig{}
+	}
+	b.texts = b.texts[:0]
+	for i := range b.inputs {
+		b.inputs[i] = BuilderInputConfig{}
+	}
+	b.inputs = b.inputs[:0]
+	for i := range b.images {
+		b.images[i] = BuilderImageConfig{}
+	}
+	b.images = b.images[:0]
+	for i := range b.tables {
+		b.tables[i] = BuilderTableConfig{}
+	}
+	b.tables = b.tables[:0]
+	for i := range b.scrolls {
+		b.scrolls[i] = BuilderScrollViewConfig{}
+	}
+	b.scrolls = b.scrolls[:0]
+	for i := range b.customs {
+		b.customs[i] = nil
+	}
+	b.customs = b.customs[:0]
+	for i := range b.cells {
+		b.cells[i] = nil
+	}
+	b.cells = b.cells[:0]
+	for i := range b.footers {
+		b.footers[i] = nil
+	}
+	b.footers = b.footers[:0]
 	for i := range b.handles {
 		b.handles[i] = BuilderRoot{}
 	}
 	b.handles = b.handles[:0]
+	b.nodes = b.nodes[:0]
 	b.stack = b.stack[:0]
 	b.root = 0
 	b.current = 0
@@ -132,7 +209,30 @@ func (b *Builder) Reset() {
 // add appends one node and returns its ID. Zero means "none", so the first
 // real node has ID 1.
 func (b *Builder) add(kind BuilderKind) BuilderNodeID {
-	b.nodes = append(b.nodes, BuilderNode{kind: kind})
+	cfg := int32(-1)
+	switch kind {
+	case BuilderKindBox:
+		cfg = int32(len(b.boxes))
+		b.boxes = append(b.boxes, BuilderBoxConfig{})
+	case BuilderKindText:
+		cfg = int32(len(b.texts))
+		b.texts = append(b.texts, BuilderTextConfig{})
+	case BuilderKindInput:
+		cfg = int32(len(b.inputs))
+		b.inputs = append(b.inputs, BuilderInputConfig{})
+	case BuilderKindImage:
+		cfg = int32(len(b.images))
+		b.images = append(b.images, BuilderImageConfig{})
+	case BuilderKindTable:
+		cfg = int32(len(b.tables))
+		b.tables = append(b.tables, BuilderTableConfig{})
+		b.cells = append(b.cells, nil)
+		b.footers = append(b.footers, nil)
+	case BuilderKindScrollView:
+		cfg = int32(len(b.scrolls))
+		b.scrolls = append(b.scrolls, BuilderScrollViewConfig{})
+	}
+	b.nodes = append(b.nodes, BuilderNode{kind: kind, cfg: cfg, customIx: -1})
 	id := BuilderNodeID(len(b.nodes))
 	b.handles = append(b.handles, BuilderRoot{b: b, id: id})
 	if b.current != 0 {
@@ -187,10 +287,11 @@ func (r BuilderRoot) ScrollBarDrag(local Point, rect Rect, env Env, path []int) 
 		return nil, ScrollCommand{}, false
 	}
 	bar := 0
-	if n.scroll.Style.ScrollBarCustom.Paint != nil {
-		bar = max(n.scroll.Style.ScrollBarCustom.Width, 1)
+	sc := r.b.scrollCfg(n)
+	if sc.Style.ScrollBarCustom.Paint != nil {
+		bar = max(sc.Style.ScrollBarCustom.Width, 1)
 	} else {
-		switch n.scroll.Style.ScrollBar {
+		switch sc.Style.ScrollBar {
 		case ScrollBarThin, ScrollBarBox:
 			bar = 1
 		case ScrollBarRail:
@@ -204,14 +305,14 @@ func (r BuilderRoot) ScrollBarDrag(local Point, rect Rect, env Env, path []int) 
 	if width <= 0 || n.firstChild == 0 {
 		return nil, ScrollCommand{}, false
 	}
-	contentHeight := max(n.scroll.measuredHeight, 1)
-	if n.scroll.measuredHeight == 0 {
+	contentHeight := max(sc.measuredHeight, 1)
+	if sc.measuredHeight == 0 {
 		contentHeight = max(r.b.measureBuilderBox(n.firstChild, Constraints{MaxWidth: width, Env: env}).Height, 1)
 	}
 	if contentHeight <= size.Height {
 		return nil, ScrollCommand{}, false
 	}
-	view := ScrollView{Style: n.scroll.Style}
+	view := ScrollView{Style: sc.Style}
 	fraction := view.scrollBarFraction(local.Y, size, contentHeight)
 	command := ScrollCommand{Path: path, Fraction: fraction, UseFraction: true}
 	drag := func(pointer Point) ScrollCommand {
@@ -248,14 +349,14 @@ func (r BuilderRoot) BuiltinInput() (Input, bool) {
 	if n == nil || n.kind != BuilderKindInput {
 		return Input{}, false
 	}
-	return n.input.Input, true
+	return r.b.inputCfg(n).Input, true
 }
 
 // SetBuiltinInput writes the edited input state back to a Builder's flat node.
 // BuilderRoot is the painted Element, so edits cannot be stored on it directly.
 func (r BuilderRoot) SetBuiltinInput(field Input) {
 	if n := r.b.node(r.id); n != nil && n.kind == BuilderKindInput {
-		n.input.Input = field
+		r.b.inputCfg(n).Input = field
 	}
 }
 
@@ -267,9 +368,9 @@ func (r BuilderRoot) onPress() func() {
 	}
 	switch n.kind {
 	case BuilderKindBox:
-		return n.box.OnPress
+		return r.b.boxCfg(n).OnPress
 	case BuilderKindText:
-		return n.text.OnPress
+		return r.b.textCfg(n).OnPress
 	}
 	return nil
 }
@@ -282,11 +383,11 @@ func (r BuilderRoot) onClick() func() {
 	}
 	switch n.kind {
 	case BuilderKindBox:
-		return n.box.OnClick
+		return r.b.boxCfg(n).OnClick
 	case BuilderKindText:
-		return n.text.OnClick
+		return r.b.textCfg(n).OnClick
 	case BuilderKindInput:
-		return n.input.Input.OnClick
+		return r.b.inputCfg(n).Input.OnClick
 	}
 	return nil
 }
@@ -299,9 +400,9 @@ func (r BuilderRoot) onSelect() func(string) {
 	}
 	switch n.kind {
 	case BuilderKindBox:
-		return n.box.OnSelect
+		return r.b.boxCfg(n).OnSelect
 	case BuilderKindText:
-		return n.text.OnSelect
+		return r.b.textCfg(n).OnSelect
 	}
 	return nil
 }
@@ -313,10 +414,10 @@ func (r BuilderRoot) ResizeHandle() (func(Size), ResizeEdges) {
 		return nil, 0
 	}
 	if n.kind == BuilderKindBox {
-		return n.box.OnResize, n.box.Resize
+		return r.b.boxCfg(n).OnResize, r.b.boxCfg(n).Resize
 	}
 	if n.kind == BuilderKindTable {
-		return nil, n.table.Resize
+		return nil, r.b.tableCfg(n).Resize
 	}
 	return nil, 0
 }
@@ -324,7 +425,7 @@ func (r BuilderRoot) ResizeHandle() (func(Size), ResizeEdges) {
 // BlocksInput implements InputBlocker for custom compatibility nodes.
 func (r BuilderRoot) BlocksInput() bool {
 	if n := r.b.node(r.id); n != nil && n.kind == BuilderKindCustom {
-		blocker, ok := n.custom.(InputBlocker)
+		blocker, ok := r.b.custom(n).(InputBlocker)
 		return ok && blocker.BlocksInput()
 	}
 	return false
@@ -334,7 +435,7 @@ func (r BuilderRoot) BlocksInput() bool {
 // before Close belong to the box.
 func (b *Builder) OpenBox(style BoxStyle) BuilderNodeID {
 	id := b.add(BuilderKindBox)
-	b.nodes[id-1].box.Style = style
+	b.boxes[b.nodes[id-1].cfg].Style = style
 	b.stack = append(b.stack, id)
 	b.current = id
 	return id
@@ -346,19 +447,21 @@ func (b *Builder) SetBoxHandlers(id BuilderNodeID, onPress, onClick func(), onSe
 	if n == nil || n.kind != BuilderKindBox {
 		return
 	}
-	n.box.OnPress = onPress
-	n.box.OnClick = onClick
-	n.box.OnSelect = onSelect
-	n.box.OnResize = onResize
-	n.box.Resize = resize
+	cfg := b.boxCfg(n)
+	cfg.OnPress = onPress
+	cfg.OnClick = onClick
+	cfg.OnSelect = onSelect
+	cfg.OnResize = onResize
+	cfg.Resize = resize
 }
 
 // OpenScrollView opens a built-in ScrollView container and returns its ID.
 func (b *Builder) OpenScrollView(style ScrollStyle, offset int) BuilderNodeID {
 	id := b.add(BuilderKindScrollView)
 	n := &b.nodes[id-1]
-	n.scroll.Style = style
-	n.scroll.Offset = offset
+	sc := b.scrollCfg(n)
+	sc.Style = style
+	sc.Offset = offset
 	b.stack = append(b.stack, id)
 	b.current = id
 	return id
@@ -381,21 +484,21 @@ func (b *Builder) Close() {
 // AddText appends a built-in Text leaf and returns its ID.
 func (b *Builder) AddText(config BuilderTextConfig) BuilderNodeID {
 	id := b.add(BuilderKindText)
-	b.nodes[id-1].text = config
+	b.texts[b.nodes[id-1].cfg] = config
 	return id
 }
 
 // AddInput appends a built-in Input leaf and returns its ID.
 func (b *Builder) AddInput(config BuilderInputConfig) BuilderNodeID {
 	id := b.add(BuilderKindInput)
-	b.nodes[id-1].input = config
+	b.inputs[b.nodes[id-1].cfg] = config
 	return id
 }
 
 // AddImage appends a built-in Image leaf and returns its ID.
 func (b *Builder) AddImage(config BuilderImageConfig) BuilderNodeID {
 	id := b.add(BuilderKindImage)
-	b.nodes[id-1].image = config
+	b.images[b.nodes[id-1].cfg] = config
 	return id
 }
 
@@ -403,7 +506,7 @@ func (b *Builder) AddImage(config BuilderImageConfig) BuilderNodeID {
 // Custom nodes keep their own Measure and Paint behavior.
 func (b *Builder) AddCustom(child Element) BuilderNodeID {
 	id := b.add(BuilderKindCustom)
-	b.nodes[id-1].custom = child
+	b.setCustom(&b.nodes[id-1], child)
 	return id
 }
 
@@ -421,9 +524,10 @@ func (b *Builder) AddSubtree(child *Builder) BuilderNodeID {
 func (b *Builder) AddTable(config BuilderTableConfig, cells func(row, column int) Element, footer []Element) BuilderNodeID {
 	id := b.add(BuilderKindTable)
 	n := &b.nodes[id-1]
-	n.table = config
-	n.tableCells = cells
-	n.tableFooter = footer
+	n2 := n
+	b.tables[n2.cfg] = config
+	b.cells[n2.cfg] = cells
+	b.footers[n2.cfg] = footer
 	return id
 }
 
@@ -436,7 +540,7 @@ func (b *Builder) WrapTable[T any](id BuilderNodeID, table Table[T]) bool {
 	if n == nil || n.kind != BuilderKindTable {
 		return false
 	}
-	n.custom = table
+	b.setCustom(n, table)
 	return true
 }
 
@@ -484,14 +588,14 @@ func (b *Builder) measureNode(id BuilderNodeID, c Constraints) Size {
 	var size Size
 	switch n.kind {
 	case BuilderKindText:
-		size = b.measureBuilderText(&n.text, c)
+		size = b.measureBuilderText(b.textCfg(n), c)
 	case BuilderKindInput:
-		size = n.input.Input.Measure(c)
+		size = b.inputCfg(n).Input.Measure(c)
 	case BuilderKindImage:
-		size = n.image.Image.Measure(c)
+		size = b.imageCfg(n).Image.Measure(c)
 	case BuilderKindCustom:
-		if n.custom != nil {
-			size = n.custom.Measure(c)
+		if el := b.custom(n); el != nil {
+			size = el.Measure(c)
 		}
 	case BuilderKindTable:
 		size = b.measureBuilderTable(id, c)
@@ -509,7 +613,7 @@ func (b *Builder) measureNode(id BuilderNodeID, c Constraints) Size {
 // wrapping implementation as Text.Measure.
 func (b *Builder) measureBuilderText(c *BuilderTextConfig, cons Constraints) Size {
 	if c.Style.Wrap == (WrapStyle{}) && singleLineText(c.Text, cons.MaxWidth) {
-		size := Size{Width: utf8.RuneCountInString(c.Text), Height: 1}
+		size := Size{Width: len(c.Text), Height: 1}
 		if cons.MaxWidth > 0 {
 			size.Width = min(size.Width, cons.MaxWidth)
 		}
@@ -537,7 +641,7 @@ func (b *Builder) measureBuilderText(c *BuilderTextConfig, cons Constraints) Siz
 // nodes, so Paint consumes those results without measuring again.
 func (b *Builder) measureBuilderBox(id BuilderNodeID, c Constraints) Size {
 	n := b.node(id)
-	style := n.box.Style
+	style := b.boxCfg(n).Style
 	row := style.Flex == StyleFlexRow
 	borderWidth, borderHeight := borderChrome(style.Border)
 	chromeWidth := style.Padding.Horizontal() + borderWidth
@@ -604,13 +708,13 @@ func (b *Builder) measureBuilderBox(id BuilderNodeID, c Constraints) Size {
 
 func (b *Builder) measureBuilderTable(id BuilderNodeID, c Constraints) Size {
 	n := b.node(id)
-	if n.table.Columns == 0 {
+	if b.tableCfg(n).Columns == 0 {
 		return Size{}
 	}
-	if n.custom != nil {
-		return n.custom.Measure(c)
+	if el := b.custom(n); el != nil {
+		return el.Measure(c)
 	}
-	config := n.table
+	config := b.tableCfg(n)
 	separatorWidth := 1
 	if config.Style.Variant != TableVariantGrid && config.Style.Variant != TableVariantFramed && config.Style.Separator != "" {
 		separatorWidth = max(StringWidth(config.Style.Separator), 1)
@@ -624,8 +728,9 @@ func (b *Builder) measureBuilderTable(id BuilderNodeID, c Constraints) Size {
 	width := (config.Columns-1)*separatorWidth + config.Columns*2*padding
 	for column := 0; column < config.Columns; column++ {
 		columnWidth := 1
-		for row := 0; row < config.Rows && n.tableCells != nil; row++ {
-			if cell := n.tableCells(row, column); cell != nil {
+		cellsFn := b.cells[n.cfg]
+		for row := 0; row < config.Rows && cellsFn != nil; row++ {
+			if cell := cellsFn(row, column); cell != nil {
 				columnWidth = max(columnWidth, cell.Measure(Constraints{Env: c.Env}).Width)
 			}
 		}
@@ -635,23 +740,24 @@ func (b *Builder) measureBuilderTable(id BuilderNodeID, c Constraints) Size {
 		width += 2
 	}
 	height := 1 + config.Rows
-	if len(n.tableFooter) > 0 {
+	hasFooter := len(b.footers[n.cfg]) > 0
+	if hasFooter {
 		height++
 	}
 	switch config.Style.Variant {
 	case TableVariantHorizontal:
 		height = 1 + 1 + config.Rows
-		if len(n.tableFooter) > 0 {
+		if hasFooter {
 			height += 2
 		}
 	case TableVariantGrid:
 		height = 2 + 1 + config.Rows + max(config.Rows-1, 0)
-		if len(n.tableFooter) > 0 {
+		if hasFooter {
 			height += 2
 		}
 	case TableVariantFramed:
 		height = 2 + 1 + config.Rows
-		if len(n.tableFooter) > 0 {
+		if hasFooter {
 			height += 2
 		}
 	}
@@ -672,10 +778,10 @@ func (b *Builder) measureBuilderTable(id BuilderNodeID, c Constraints) Size {
 
 func (b *Builder) measureBuilderScrollView(id BuilderNodeID, c Constraints) Size {
 	n := b.node(id)
-	if n.custom != nil {
-		return n.custom.Measure(c)
+	if el := b.custom(n); el != nil {
+		return el.Measure(c)
 	}
-	style := n.scroll.Style
+	style := b.scrollCfg(n).Style
 	availableWidth := c.MaxWidth
 	if style.Width > 0 && (availableWidth <= 0 || style.Width < availableWidth) {
 		availableWidth = style.Width
@@ -695,7 +801,7 @@ func (b *Builder) measureBuilderScrollView(id BuilderNodeID, c Constraints) Size
 	if c.MaxWidth > 0 {
 		width = min(width, c.MaxWidth)
 	}
-	n.scroll.measuredHeight = child.Height
+	b.scrollCfg(n).measuredHeight = child.Height
 	height := child.Height
 	if style.Height > 0 {
 		height = style.Height
