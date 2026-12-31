@@ -162,12 +162,23 @@ func (s *Scope) Paint(p *Painter) {
 	s.captureEffects()
 }
 
+// shrinkRetained drops a backing array far above the current rect, so the
+// scope does not pin its historical peak. Steady rects keep their buffer.
+func shrinkRetained[T any](buf []T, count int) []T {
+	if cap(buf) > count*4 && cap(buf) > 4096 {
+		return nil
+	}
+	return buf
+}
+
 func (s *Scope) captureCells(frame element.Frame) {
 	count := s.rect.Width * s.rect.Height
 	if count <= 0 {
 		s.cells, s.marks = nil, nil
 		return
 	}
+	s.cells = shrinkRetained(s.cells, count)
+	s.marks = shrinkRetained(s.marks, count)
 	if cap(s.cells) < count {
 		s.cells = make([]renderer.RetainedCell, count)
 	} else {
@@ -185,6 +196,7 @@ func (s *Scope) captureCells(frame element.Frame) {
 				s.marks = make([]string, count)
 			} else {
 				s.marks = s.marks[:count]
+				clear(s.marks)
 			}
 		} else {
 			s.marks = nil

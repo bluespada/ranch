@@ -16,8 +16,14 @@ func currentGoroutine() uintptr { return goid.Current() }
 // needs no lock.
 type layoutShard struct {
 	owner        atomic.Uintptr
-	wraps        map[wrapKey]wrappedText
+	wraps        map[wrapKey]wrapRange
+	wrapLines    []string
 	spans        map[spanLayoutKey]spanLayout
+	spanSources  [][]Span
+	spanSourceIx []Span
+	spanValues   []Span
+	spanLines    [][]Span
+	spanWidths   []int
 	sizes        [][]Size
 	placements   [][]boxPlacement
 	offsets      [][]int
@@ -44,7 +50,7 @@ func NewLayoutCache() *LayoutCache {
 	cache := &LayoutCache{}
 	for i := range cache.shards {
 		s := &cache.shards[i]
-		s.wraps = make(map[wrapKey]wrappedText)
+		s.wraps = make(map[wrapKey]wrapRange)
 		s.spans = make(map[spanLayoutKey]spanLayout)
 		s.virtual = make(map[virtualCacheKey]virtualCacheEntry)
 	}
@@ -78,7 +84,7 @@ func (c *LayoutCache) shard() *layoutShard {
 
 func newLayoutShard() *layoutShard {
 	s := &layoutShard{}
-	s.wraps = make(map[wrapKey]wrappedText)
+	s.wraps = make(map[wrapKey]wrapRange)
 	s.spans = make(map[spanLayoutKey]spanLayout)
 	s.virtual = make(map[virtualCacheKey]virtualCacheEntry)
 	return s
@@ -256,7 +262,19 @@ func (c *LayoutCache) workerPool() WorkerPool {
 	return nil
 }
 
-const maxLayoutEntries = 4096
+// Bump arenas, one per shard. A full arena clears its index and rewinds
+// length to zero, keeping capacity. The engine drives the reset, so layout
+// data does not wait for GC.
+const (
+	wrapArenaStrings = 16384
+	spanArenaSpans   = 8192
+	spanArenaLines   = 4096
+	spanArenaWidths  = 4096
+	spanArenaSources = 4096
+)
+
+const wrapArenaBytes = wrapArenaStrings * 16
+const spanArenaBytes = spanArenaSpans * 64
 
 type wrapKey struct {
 	text  string
@@ -268,6 +286,26 @@ type wrappedText struct {
 	width int
 }
 
+type wrapRange struct {
+	start int
+	count int
+	width int
+}
+
+func (s *layoutShard) resetWraps() {
+	clear(s.wraps)
+	s.wrapLines = s.wrapLines[:0]
+}
+
+func (s *layoutShard) resetSpans() {
+	clear(s.spans)
+	s.spanSources = s.spanSources[:0]
+	s.spanSourceIx = s.spanSourceIx[:0]
+	s.spanValues = s.spanValues[:0]
+	s.spanLines = s.spanLines[:0]
+	s.spanWidths = s.spanWidths[:0]
+}
+
 // spanLayoutKey identifies one span layout. The hash is verified against the
 // cached source before reuse, so a collision only costs a recompute.
 type spanLayoutKey struct {
@@ -277,9 +315,54 @@ type spanLayoutKey struct {
 }
 
 type spanLayout struct {
-	source [][]Span
-	lines  [][]Span
-	widths []int
+	sourceStart int
+	sourceCount int
+	lineStart   int
+	lineCount   int
+	widthStart  int
+}
+
+func (s *layoutShard) spanSource(e spanLayout) [][]Span {
+	return s.spanSources[e.sourceStart : e.sourceStart+e.sourceCount]
+}
+
+func (s *layoutShard) spanResult(e spanLayout) [][]Span {
+	return s.spanLines[e.lineStart : e.lineStart+e.lineCount]
+}
+
+// growArenaTo grows buf to exactly want capacity on first use. Carving checks
+// len against the arena constant before appending, so a buffer pre-grown to
+// the constant never exceeds it on append.
+func growArenaTo[T any](buf []T, want int) []T {
+	if cap(buf) >= want {
+		return buf
+	}
+	grown := make([]T, len(buf), want)
+	copy(grown, buf)
+	return grown
+}
+
+func (s *layoutShard) carveSpanEntry(source, out [][]Span, widths []int) spanLayout {
+	s.spanSourceIx = growArenaTo(s.spanSourceIx, spanArenaSpans)
+	s.spanSources = growArenaTo(s.spanSources, spanArenaSources)
+	s.spanValues = growArenaTo(s.spanValues, spanArenaSpans)
+	s.spanLines = growArenaTo(s.spanLines, spanArenaLines)
+	s.spanWidths = growArenaTo(s.spanWidths, spanArenaWidths)
+	sourceStart := len(s.spanSources)
+	for _, line := range source {
+		ixStart := len(s.spanSourceIx)
+		s.spanSourceIx = append(s.spanSourceIx, line...)
+		s.spanSources = append(s.spanSources, s.spanSourceIx[ixStart:ixStart+len(line)])
+	}
+	lineStart := len(s.spanLines)
+	for _, line := range out {
+		vStart := len(s.spanValues)
+		s.spanValues = append(s.spanValues, line...)
+		s.spanLines = append(s.spanLines, s.spanValues[vStart:vStart+len(line)])
+	}
+	widthStart := len(s.spanWidths)
+	s.spanWidths = append(s.spanWidths, widths...)
+	return spanLayout{sourceStart: sourceStart, sourceCount: len(source), lineStart: lineStart, lineCount: len(out), widthStart: widthStart}
 }
 
 // WithLayoutCache returns env with cache attached. A nil cache gets a fresh one,
@@ -301,16 +384,25 @@ func wrapLayout(cache *LayoutCache, text string, width int) wrappedText {
 	}
 	s := cache.shard()
 	key := wrapKey{text: text, width: width}
-	entry, ok := s.wraps[key]
-	if ok {
+	if rng, ok := s.wraps[key]; ok {
+		return wrappedText{lines: s.wrapLines[rng.start : rng.start+rng.count], width: rng.width}
+	}
+	entry := computeWrap(text, width)
+	if len(entry.lines) > wrapArenaStrings {
 		return entry
 	}
-	if len(s.wraps) >= maxLayoutEntries {
-		clear(s.wraps)
+	if len(s.wrapLines)+len(entry.lines) > wrapArenaStrings {
+		s.resetWraps()
 	}
-	entry = computeWrap(text, width)
-	s.wraps[key] = entry
-	return entry
+	if cap(s.wrapLines) < wrapArenaStrings {
+		grown := make([]string, len(s.wrapLines), wrapArenaStrings)
+		copy(grown, s.wrapLines)
+		s.wrapLines = grown
+	}
+	start := len(s.wrapLines)
+	s.wrapLines = append(s.wrapLines, entry.lines...)
+	s.wraps[key] = wrapRange{start: start, count: len(entry.lines), width: entry.width}
+	return wrappedText{lines: s.wrapLines[start : start+len(entry.lines)], width: entry.width}
 }
 
 func computeWrap(text string, width int) wrappedText {
@@ -333,24 +425,28 @@ func spanLayoutFor(cache *LayoutCache, lines [][]Span, width int, wrap bool) ([]
 	}
 	s := cache.shard()
 	key := spanLayoutKey{hash: spansHash(lines), width: width, wrap: wrap}
-	entry, ok := s.spans[key]
-	hit := ok && sameSpanLines(entry.source, lines)
-	if hit {
-		return entry.lines, entry.widths
-	}
-	if len(s.spans) >= maxLayoutEntries {
-		clear(s.spans)
+	if entry, ok := s.spans[key]; ok && sameSpanLines(s.spanSource(entry), lines) {
+		return s.spanResult(entry), s.spanWidths[entry.widthStart : entry.widthStart+entry.lineCount]
 	}
 	out := computeSpanLines(lines, width, wrap)
 	widths := make([]int, len(out))
+	totalSpans := 0
 	for i, line := range out {
 		widths[i] = spansLineWidth(line)
+		totalSpans += len(line)
 	}
-	s.spans[key] = spanLayout{
-		source: copySpanLines(lines),
-		lines:  out,
-		widths: widths,
+	sourceSpans := 0
+	for _, line := range lines {
+		sourceSpans += len(line)
 	}
+	if len(out) > spanArenaLines || totalSpans > spanArenaSpans || len(lines) > spanArenaSources || sourceSpans > spanArenaSpans {
+		return out, widths
+	}
+	if len(s.spanValues)+totalSpans > spanArenaSpans || len(s.spanLines)+len(out) > spanArenaLines || len(s.spanWidths)+len(widths) > spanArenaWidths || len(s.spanSources)+len(lines) > spanArenaSources || len(s.spanSourceIx)+sourceSpans > spanArenaSpans {
+		s.resetSpans()
+	}
+	entry := s.carveSpanEntry(lines, out, widths)
+	s.spans[key] = entry
 	return out, widths
 }
 

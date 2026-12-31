@@ -156,7 +156,7 @@ func gapTotal(n, gap int) int {
 // child that reaches its min or max gives its unused share back, which is
 // redistributed among the remaining weighted children.
 func distributeFlex(children []Element, sizes []Size, row bool, delta int, growing bool) {
-	var stack [64]int
+	var stack [512]int
 	weighted := stack[:0]
 	if len(children) > len(stack) {
 		weighted = make([]int, 0, len(children))
