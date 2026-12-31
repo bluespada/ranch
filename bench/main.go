@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-var scenarioNames = []string{"flood", "animation", "diff", "unicode", "latency", "resize", "memory", "files", "editor", "dashboard", "modal", "palette", "autoscroll"}
+var scenarioNames = []string{"flood", "animation", "diff", "unicode", "latency", "resize", "memory", "files", "editor", "dashboard", "modal", "palette", "autoscroll", "firstframe"}
 
 type options struct {
 	cols       int
@@ -100,6 +100,8 @@ func main() {
 			return runPalette(exe, opts)
 		case "autoscroll":
 			return runAutoscroll(exe, opts)
+		case "firstframe":
+			return runFirstFrame(exe, opts)
 		default:
 			fmt.Fprintf(os.Stderr, "bench: unknown scenario %q\nscenarios: %s\n", name, strings.Join(scenarioNames, ", "))
 			os.Exit(2)
@@ -169,6 +171,41 @@ func (r *report) failed() bool {
 		}
 	}
 	return false
+}
+
+func runFirstFrame(exe string, opts options) *report {
+	rep := newReport("firstframe", opts)
+	const runs = 10
+	var samplesMs []float64
+	for i := 0; i < runs; i++ {
+		spawnStart := time.Now()
+		proc, live, err := launch(exe, "firstframe", nil, opts.cols, opts.rows)
+		if err != nil {
+			rep.check("launch", false, "%v", err)
+			return rep
+		}
+		_, ok := waitInitial(live, "static row", 5*time.Second)
+		firstMs := float64(time.Since(spawnStart).Microseconds()) / 1000.0
+		_, _, _, panics := live.snapshot()
+		proc.Close()
+		if !ok {
+			rep.check("first_frame", false, "no firstframe header on the reference screen")
+			return rep
+		}
+		if panics {
+			rep.check("no_panic_output", false, "panic markers in child output")
+			return rep
+		}
+		samplesMs = append(samplesMs, firstMs)
+	}
+	p50, p95, p99, maxValue := summarizeLatency(samplesMs)
+	rep.metric("runs: %d", runs)
+	rep.metric("first_frame_ms: p50=%.3f p95=%.3f p99=%.3f max=%.3f", p50, p95, p99, maxValue)
+	rep.metric("first_frame_us_p50: %.1f", p50*1000)
+	rep.check("first_frame_seen", len(samplesMs) == runs, "%d/%d runs rendered a first frame", len(samplesMs), runs)
+	rep.check("no_panic_output", true, "scan of child output for panic markers")
+	rep.note("spawn to first decoded frame includes exec, Go runtime startup, PTY setup, first Measure/Paint, encode, and reference emulator decode")
+	return rep
 }
 
 func launch(exe, scenario string, extraEnv []string, cols, rows int) (*ptyProcess, *liveScreen, error) {

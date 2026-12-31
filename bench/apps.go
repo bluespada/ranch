@@ -17,6 +17,32 @@ import (
 	"github.com/bluespada/ranch/pkg/style"
 )
 
+// firstFrameApp is the smallest useful ranch app: one Builder tree with a
+// header and a fixed number of static text rows. It exists to isolate
+// process-startup plus first-render cost from workload behavior.
+type firstFrameApp struct {
+	builder *ranch.Builder
+	rows    int
+}
+
+func newFirstFrameApp() *firstFrameApp {
+	return &firstFrameApp{builder: ranch.NewBuilder(128), rows: 40}
+}
+
+func (a *firstFrameApp) Render() ranch.Element {
+	b := a.builder
+	b.Reset()
+	b.OpenBox(ranch.BoxStyle{Flex: ranch.StyleFlexCol})
+	b.AddText(ranch.BuilderTextConfig{Text: "firstframe ready"})
+	for i := 0; i < a.rows; i++ {
+		b.AddText(ranch.BuilderTextConfig{Text: "static row"})
+	}
+	b.Close()
+	return b.Root()
+}
+
+func (a *firstFrameApp) OnKey(key ranch.Key) bool { return false }
+
 func fitText(text string, width int) string {
 	if width <= 0 {
 		return ""
@@ -577,6 +603,8 @@ func runChild() {
 		app = newPaletteApp()
 	case "autoscroll":
 		app = newAutoscrollApp(rend)
+	case "firstframe":
+		app = newFirstFrameApp()
 	default:
 		fmt.Fprintln(os.Stderr, "bench child: unknown scenario", scenario)
 		os.Exit(2)
