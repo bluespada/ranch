@@ -43,6 +43,12 @@ const (
 	pointerGrabbing = "grabbing"
 	// disableMouseTracking undoes enableMouseTracking.
 	disableMouseTracking = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
+	// enableBracketedPaste asks the terminal to wrap pasted text in
+	// ESC[200~ and ESC[201~ so it arrives as one Paste event. Terminals
+	// without the mode ignore it and send the paste as plain keys.
+	enableBracketedPaste = "\x1b[?2004h"
+	// disableBracketedPaste undoes enableBracketedPaste.
+	disableBracketedPaste = "\x1b[?2004l"
 	// enableKeyEvents asks for key release and repeat events with the Kitty
 	// keyboard protocol flag 2. Terminals without the protocol ignore it.
 	enableKeyEvents = "\x1b[>2u"
@@ -279,6 +285,26 @@ func (e *Engine) disableMouse() error {
 	return err
 }
 
+// enableBracketedPaste turns bracketed paste reporting on once.
+func (e *Engine) enableBracketedPaste() error {
+	if e.bracketedPaste {
+		return nil
+	}
+	e.bracketedPaste = true
+	_, err := e.term.Writer().WriteString(enableBracketedPaste)
+	return err
+}
+
+// disableBracketedPaste turns bracketed paste reporting off when it was on.
+func (e *Engine) disableBracketedPaste() error {
+	if !e.bracketedPaste {
+		return nil
+	}
+	e.bracketedPaste = false
+	_, err := e.term.Writer().WriteString(disableBracketedPaste)
+	return err
+}
+
 // setPointer sends the OSC 22 pointer shape when it differs from the shape the
 // terminal already has.
 func (e *Engine) setPointer(shape string) {
@@ -439,6 +465,14 @@ func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 			return false
 		}
 		return quitKey(value, e.config.CtrlCExit)
+	case pkginput.Paste:
+		e.forceDraw.Store(true)
+		if e.inputPaste(value) {
+			return false
+		}
+		if hooks.Paste != nil && hooks.Paste(value) {
+			return false
+		}
 	case pkginput.Mouse:
 		e.mouseEvent(value)
 		switch value.Kind {
@@ -849,6 +883,34 @@ func (e *Engine) elementKey(key pkginput.Key) bool {
 // inputKey sends a key to the focused input and reports whether it handled the
 // key. A focused input takes printable keys before the application key handlers,
 // so typing q enters q instead of quitting.
+func (e *Engine) inputPaste(paste pkginput.Paste) bool {
+	field, path, ok := focusedInputPath(e.root, nil)
+	if !ok {
+		return false
+	}
+	cursor := e.inputCursor(field, path)
+	result := pasteInput(field, cursor, paste.Text)
+	if result.cursorChanged {
+		if field.Cursor != nil {
+			*field.Cursor = result.cursor
+		} else {
+			e.defaultCursor = result.cursor
+		}
+	}
+	if result.valueChanged && field.Cursor == nil {
+		e.defaultCursorValue = result.value
+	}
+	field.Value = result.value
+	e.storeInputValue(path, field)
+	if result.valueChanged && field.OnChange != nil {
+		field.OnChange(result.value)
+	}
+	if result.cursorChanged && field.OnCursorChange != nil {
+		field.OnCursorChange(result.cursor)
+	}
+	return true
+}
+
 func (e *Engine) inputKey(key pkginput.Key) bool {
 	field, path, ok := focusedInputPath(e.root, nil)
 	if !ok {
@@ -1150,6 +1212,96 @@ func editInput(field element.Input, cursor element.InputCursor, key pkginput.Key
 	result.cursor = inputCursorAt(result.value, offset+len([]rune(text)))
 	result.cursorChanged = result.cursor != cursor
 	return result
+}
+
+// pasteInput applies one bracketed paste to field at cursor, after
+// sanitizing. PasteHandler replaces the text on a nil error only.
+func pasteInput(field element.Input, cursor element.InputCursor, raw string) inputEdit {
+	cursor = clampInputCursor(field.Value, cursor)
+	text := sanitizePaste(raw, field)
+	if field.PasteHandler != nil {
+		if replaced, err := field.PasteHandler(element.PasteContext{Text: text, Value: field.Value, Cursor: cursor}); err == nil {
+			text = sanitizePaste(replaced, field)
+		}
+	}
+	result := inputEdit{value: field.Value, cursor: cursor, handled: true}
+	if text == "" {
+		return result
+	}
+	offset := inputOffset(field.Value, cursor)
+	result.value = inputInsertText(field.Value, offset, text)
+	result.valueChanged = result.value != field.Value
+	result.cursor = inputCursorAt(result.value, offset+len([]rune(text)))
+	result.cursorChanged = result.cursor != cursor
+	return result
+}
+
+// sanitizePaste normalizes line endings, drops escape sequences and control
+// runes, then applies the field rules for field.
+func sanitizePaste(raw string, field element.Input) string {
+	runes := []rune(raw)
+	out := make([]rune, 0, len(runes))
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case r == '\x1b':
+			i = skipEscape(runes, i)
+		case r == '\r' || r == '\n' || r == '\t':
+			if r == '\r' && i+1 < len(runes) && runes[i+1] == '\n' {
+				r = '\n'
+				i++
+			} else if r == '\r' {
+				r = '\n'
+			}
+			if field.Style.InputType == element.InputTypeMultiLine {
+				out = append(out, r)
+			}
+		case unicode.IsControl(r):
+			// Drop control runes other than the line ending and tab above.
+		default:
+			out = append(out, r)
+		}
+	}
+	text := string(out)
+	if field.NumberInput {
+		text = filterDigits(text)
+	}
+	return text
+}
+
+// skipEscape returns the index of the last rune of the escape sequence at
+// runes[i], or i when the sequence is unterminated.
+func skipEscape(runes []rune, i int) int {
+	if i+1 >= len(runes) {
+		return i
+	}
+	switch runes[i+1] {
+	case '[':
+		for j := i + 2; j < len(runes); j++ {
+			if runes[j] >= 0x40 && runes[j] <= 0x7e {
+				return j
+			}
+		}
+	case ']':
+		for j := i + 2; j < len(runes); j++ {
+			if runes[j] == '\a' || runes[j] == '\x1b' {
+				return j
+			}
+		}
+	default:
+		return i + 1
+	}
+	return len(runes) - 1
+}
+
+func filterDigits(text string) string {
+	out := make([]rune, 0, len(text))
+	for _, r := range text {
+		if r >= '0' && r <= '9' {
+			out = append(out, r)
+		}
+	}
+	return string(out)
 }
 
 // inputNavigationKey reports whether the key is one the cursor handles. Alt and

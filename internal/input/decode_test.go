@@ -248,7 +248,7 @@ func TestDecodeIgnore(t *testing.T) {
 	if len(frames) != 1 || frames[0].Kind != FramePaste {
 		t.Fatalf("paste frames = %#v", frames)
 	}
-	if got := d.Decode(frames[0]); got.Event != nil || got.Reply != nil {
-		t.Fatalf("pasted content decoded to %#v, want dropped", got)
+	if got := d.Decode(frames[0]); got.Event == nil || got.Reply != nil {
+		t.Fatalf("pasted content decoded to %#v, want Paste event", got)
 	}
 }

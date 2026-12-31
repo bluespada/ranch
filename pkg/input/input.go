@@ -148,6 +148,15 @@ const (
 	ButtonWheelRight
 )
 
+// Paste is bracketed-paste content from the terminal. Text is the payload
+// between the paste markers, verbatim: the engine sanitizes it before it
+// reaches a focused Input, and an application hook receives it as written.
+type Paste struct {
+	Text string
+}
+
+func (Paste) event() {}
+
 // Mouse is one pointer event in frame cells, with (0,0) the top left cell of the
 // frame, so a handler never deals with screen coordinates.
 type Mouse struct {
@@ -165,7 +174,7 @@ type Mouse struct {
 
 func (Mouse) event() {}
 
-// Event is one input event: either a Key or a Mouse.
+// Event is one input event: a Key, a Mouse, or a Paste.
 type Event interface {
 	event()
 }

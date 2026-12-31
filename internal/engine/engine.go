@@ -4,12 +4,10 @@
 package engine
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"runtime"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -59,6 +57,9 @@ type Hooks struct {
 	// application handled the key, which keeps the engine from applying its own
 	// quit keys.
 	KeyPress func(key pkginput.Key) bool
+	// Paste runs for a bracketed paste no focused Input consumed. It reports
+	// whether the application handled the paste.
+	Paste func(paste pkginput.Paste) bool
 	// Animating reports whether an animation still needs frames. While it returns
 	// true the loop keeps drawing at the frame rate instead of going idle.
 	Animating func() bool
@@ -184,6 +185,9 @@ type Config struct {
 	// engine can change the pointer shape over resizable box edges. It requires
 	// Mouse. The caller chooses the default.
 	Hover bool
+	// BracketedPaste asks the terminal to wrap pasted text in paste markers
+	// so it arrives as one Paste event instead of a burst of keys.
+	BracketedPaste bool
 	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. Terminals that already accelerate wheel input themselves always move one row.
@@ -259,6 +263,7 @@ type Engine struct {
 	defaultCursorActive bool
 	output              bool
 	mouse               bool
+	bracketedPaste      bool
 	// syncing reports whether a synchronized output block is open.
 	syncing bool
 	// windowTop is the frame row the first row of the screen holds. Everything above
@@ -1066,6 +1071,10 @@ func (e *Engine) start() error {
 	if e.config.Mouse {
 		sequence += selectionColorQueries
 	}
+	if e.config.BracketedPaste {
+		sequence += enableBracketedPaste
+		e.bracketedPaste = true
+	}
 	_, err = e.term.Writer().WriteString(sequence)
 	return err
 }
@@ -1084,6 +1093,7 @@ func (e *Engine) stop() {
 	if e.output {
 		e.setPointer(pointerDefault)
 		_ = e.disableMouse()
+		_ = e.disableBracketedPaste()
 		_, _ = e.term.Writer().WriteString(disableKeyEvents)
 		if e.writer != nil {
 			e.writer.ResetStyle()
@@ -1091,7 +1101,7 @@ func (e *Engine) stop() {
 	}
 	if e.config.ClearOnExit {
 		if sequences := e.graphics.Release(); len(sequences) > 0 {
-			_, _ = e.term.Writer().WriteString(strings.Join(sequences, ""))
+			_ = e.writeSequences(sequences)
 		}
 	}
 	_ = e.term.Close()
@@ -1393,19 +1403,22 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	if plan.Stable && e.measuredValid && e.measuredMode == e.state.Mode() && e.measuredViewport == viewport {
 		measured = e.measuredSize
 	} else {
-		measured = tree.Measure(constraints)
-		if e.state.Mode() == screen.Alt && measured.Height >= viewport.Height {
-			// A bounded measure fills a Grow tree to the viewport, so a result at
-			// viewport height may be either a filled short tree or a tall tree that
-			// was clamped. Measure unbounded to learn the true content height for
-			// scrolling and keep the taller result.
-			full := tree.Measure(element.Constraints{
+		if e.state.Mode() == screen.Alt {
+			// Measure unbounded first: its height is the true content height.
+			// Only a short tree still needs the bounded measure, because a
+			// Grow tree fills the viewport there; a tall tree is already done.
+			measured = tree.Measure(element.Constraints{
 				MaxWidth: viewport.Width,
 				Env:      frameEnv,
 			})
-			if full.Height > measured.Height {
-				measured = full
+			if measured.Height < viewport.Height {
+				bounded := tree.Measure(constraints)
+				if bounded.Height > measured.Height {
+					measured = bounded
+				}
 			}
+		} else {
+			measured = tree.Measure(constraints)
 		}
 		e.measuredSize = measured
 		e.measuredViewport = viewport
@@ -1610,7 +1623,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	}
 	// Image transmissions must precede placeholder cells.
 	if sequences := e.graphics.Frame(); len(sequences) > 0 {
-		if _, err := e.term.Writer().WriteString(strings.Join(sequences, "")); err != nil {
+		if err := e.writeSequences(sequences); err != nil {
 			return err
 		}
 		// Some image protocols move the cursor, so the recorded position cannot
@@ -1633,7 +1646,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 		if err := e.writer.WriteScrolling(e.frameCache, e.scrollPrintFrom, top); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(e.term.Writer(), "\x1b[%d;1H", top+1); err != nil {
+		if _, err := e.term.Writer().Write(appendCursorRow(nil, top+1)); err != nil {
 			return err
 		}
 		e.syncInlineCursor()
@@ -1792,11 +1805,45 @@ func rectsIntersectList(rects []element.Rect, rect element.Rect) bool {
 func (e *Engine) clearAltBelow(rows int) error {
 	row := max(rows, 0)
 	e.resetOutputStyle()
-	_, err := fmt.Fprintf(e.term.Writer(), "\x1b[%d;1H%s", row+1, eraseBelow)
+	buf := appendCursorRow(make([]byte, 0, 16), row+1)
+	buf = append(buf, eraseBelow...)
+	_, err := e.term.Writer().Write(buf)
 	if err == nil && e.writer != nil {
 		e.writer.SetCursor(row, 0)
 	}
 	return err
+}
+
+// writeSequences writes each sequence without joining them into one string.
+func (e *Engine) writeSequences(sequences []string) error {
+	for _, seq := range sequences {
+		if _, err := e.term.Writer().WriteString(seq); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// appendCursorRow appends a CUP sequence for a 1-based row and column 1.
+func appendCursorRow(dst []byte, row int) []byte {
+	dst = append(dst, 27, '[')
+	dst = appendInt(dst, row)
+	dst = append(dst, ';', '1', 'H')
+	return dst
+}
+
+func appendInt(dst []byte, n int) []byte {
+	if n == 0 {
+		return append(dst, '0')
+	}
+	var tmp [12]byte
+	pos := len(tmp)
+	for n > 0 {
+		pos--
+		tmp[pos] = byte('0' + n%10)
+		n /= 10
+	}
+	return append(dst, tmp[pos:]...)
 }
 
 // mustDraw reports whether the engine has a view change of its own that forces a

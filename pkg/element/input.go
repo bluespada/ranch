@@ -25,6 +25,18 @@ func InputCursorEnd(value string) InputCursor {
 // clamped to the value. A non-nil error leaves the key to built-in handling.
 type InputCursorHandler func(key pkginput.Key, x, y int) (int, int, error)
 
+// PasteContext is the input to InputPasteHandler. Text is sanitized, Value
+// is the value before the paste, and Cursor is where the paste lands.
+type PasteContext struct {
+	Text   string
+	Value  string
+	Cursor InputCursor
+}
+
+// InputPasteHandler transforms pasted text for one Input. The returned text
+// still passes the field rules. A non-nil error falls back to the default.
+type InputPasteHandler func(paste PasteContext) (string, error)
+
 // InputCursorSource reports the engine-owned caret for an Input with a nil
 // Cursor. path is the painted node path from the root to the input and value is
 // its Value. The boolean reports whether the path owns a default caret; false
@@ -82,6 +94,9 @@ type Input struct {
 	// moves it. It runs for both the engine default caret and a controlled
 	// Cursor.
 	OnCursorChange func(cursor InputCursor)
+	// PasteHandler transforms bracketed paste before it is inserted. Nil
+	// inserts the sanitized paste as-is.
+	PasteHandler InputPasteHandler
 	// OnClick runs when the user clicks the input.
 	OnClick func()
 	// Cursor is the caret position. Nil lets the engine own a default caret for

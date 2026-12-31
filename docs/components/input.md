@@ -35,6 +35,7 @@ func (app *App) prompt() ranch.Element {
 - `ObscureText bool` hides the value for a password field.
 - `ObscureLabel string` is repeated once per value rune when `ObscureText` is on, keeping line breaks intact. An empty label uses `*`.
 - `Style ranch.InputStyle` sets the appearance and layout.
+- `PasteHandler func(paste PasteContext) (string, error)` transforms a bracketed paste before it is inserted. See [Paste](#paste).
 
 `InputCursor` has two fields. `X int` is the rune column and `Y int` is the zero-based line, counting lines split on `\n`. The zero value is the start of the value, and `ranch.InputCursorEnd(value)` returns the end. Columns count runes, not display cells.
 
@@ -93,6 +94,24 @@ ranch.Input{
 ```
 
 A handled key does not insert its character. Returning `errNotCursorKey` lets the key continue to normal editing and navigation.
+
+## Paste
+
+The engine asks the terminal for bracketed paste by default (`Options.DisableBracketedPaste` turns it off). A paste arrives as one edit at the caret: line endings are normalized to `\n`, escape sequences and control runes are dropped, a single-line input drops `\n` and `\t`, a multi-line input keeps them, and a `NumberInput` keeps digits only. `OnChange` runs once with the whole new value and the caret lands after the inserted text. A terminal without bracketed paste still sends the paste as a burst of keys.
+
+`PasteHandler` receives the sanitized text, the value before the paste, and the caret. It returns the text to insert. The returned text passes the same field rules, and an empty return with a nil error rejects the paste. Returning `ErrPasteUnhandled` or any other error inserts the sanitized text unchanged:
+
+```go
+ranch.Input{
+	Value: app.Draft,
+	Focused: app.Editing,
+	PasteHandler: func(paste ranch.PasteContext) (string, error) {
+		return strings.TrimSpace(paste.Text), nil
+	},
+}
+```
+
+A paste with no focused input reaches components implementing `ranch.PasteHandler` (`OnPaste`) instead.
 
 ## Overflow and multi-line scrolling
 

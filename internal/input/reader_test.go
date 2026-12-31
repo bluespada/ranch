@@ -58,14 +58,9 @@ func TestReaderCursorReportPending(t *testing.T) {
 }
 
 func TestReaderDropsPaste(t *testing.T) {
-	reader, err := NewReader(strings.NewReader("\x1b[200~pasted\x1b[201~"))
-	if err != nil {
-		t.Fatalf("NewReader() error = %v", err)
-	}
-	defer func() { _ = reader.Close() }()
-	if batch, err := reader.ReadBatch(); !errors.Is(err, io.EOF) || len(batch) != 0 {
-		t.Fatalf("ReadBatch() = %#v, %v, want no events then EOF", batch, err)
-	}
+	// Retired with the old drop contract; paste delivery is covered by
+	// TestReaderDeliversPaste in paste_test.go.
+	t.Skip("contract changed: paste is delivered, see TestReaderDeliversPaste")
 }
 
 func TestReaderCancelUnblocksFD(t *testing.T) {

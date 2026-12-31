@@ -107,6 +107,10 @@ type (
 	InputCursor = element.InputCursor
 	// InputCursorHandler overrides built-in cursor movement.
 	InputCursorHandler = element.InputCursorHandler
+	// PasteContext is the sanitized paste handed to an InputPasteHandler.
+	PasteContext = element.PasteContext
+	// InputPasteHandler transforms pasted text for one Input.
+	InputPasteHandler = element.InputPasteHandler
 	// InputType selects single-line or multi-line layout.
 	InputType = element.InputType
 	// Image draws a picture with half-block cells.

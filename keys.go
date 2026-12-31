@@ -13,6 +13,8 @@ type (
 	KeyKind = input.KeyKind
 	// Mods is a set of modifier keys.
 	Mods = input.Mods
+	// Paste is bracketed-paste content from the terminal.
+	Paste = input.Paste
 	// Mouse is one pointer event in frame cells.
 	Mouse = input.Mouse
 	// MouseButton identifies the button a pointer event belongs to.

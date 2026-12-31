@@ -33,7 +33,9 @@ A key repeat follows the same path but never triggers a quit. A key release is i
 
 `ranch.Mods` combines `ModShift`, `ModAlt`, `ModCtrl`, and `ModSuper` with `|`. `Mods.Contains(other)` reports whether every bit in `other` is set.
 
-The lower-level `pkg/input` package defines `Key`, `Mouse`, and the `Event` interface. The root `ranch` package re-exports the types an application normally uses.
+The lower-level `pkg/input` package defines `Key`, `Mouse`, `Paste`, and the `Event` interface. The root `ranch` package re-exports the types an application normally uses.
+
+A bracketed paste goes to the focused `Input` first (see [Input paste](components/input.md#paste)). With no focused input, components implementing `ranch.PasteHandler` receive it through `OnPaste`. `ranch.Paste` carries the payload between the paste markers verbatim in `Text`; sanitizing is the engine's job before an `Input` sees it.
 
 ## Key handlers
 

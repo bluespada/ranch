@@ -62,9 +62,7 @@ func (d *Decoder) ExpectCursorReport(pending bool) {
 // Decode maps frame to its event or reply.
 func (d *Decoder) Decode(frame Frame) Decoded {
 	if frame.Kind == FramePaste {
-		// Paste was dropped by the old translation layer and the engine does
-		// not handle it yet; keep that observable behavior.
-		return Decoded{}
+		return Decoded{Event: pkginput.Paste{Text: string(frame.Data)}}
 	}
 	return d.decodeSequence(frame.Data, 0)
 }

@@ -25,6 +25,10 @@ var (
 	// ErrApplicationType reports a value Render cannot turn into a component.
 	ErrApplicationType = errors.New("ranch: Render does not accept")
 
+	// ErrPasteUnhandled tells the engine to insert pasted text with its default
+	// handling instead of the text an InputPasteHandler returned.
+	ErrPasteUnhandled = element.ErrPasteUnhandled
+
 	// ErrPanic reports that Runtime.Render recovered from a panic raised by
 	// application code (Render, a scope build, a state mutation, an element, or a
 	// lifecycle handler). The terminal is restored and Render returns a

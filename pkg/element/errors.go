@@ -5,6 +5,11 @@ package element
 
 import "errors"
 
+// ErrPasteUnhandled tells the engine to insert pasted text with its default
+// handling instead of the text PasteHandler returned. Any other error from
+// PasteHandler has the same effect.
+var ErrPasteUnhandled = errors.New("input: paste not handled")
+
 // Image errors.
 var (
 	// ErrImageEmptyBox reports a placeholder box with no columns or rows.

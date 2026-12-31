@@ -75,6 +75,10 @@ type Options struct {
 	// button, so the pointer shape does not change over resizable edges. Hover
 	// is on by default and requires Mouse.
 	DisableHover bool
+	// DisableBracketedPaste keeps the terminal from wrapping pasted text in
+	// paste markers. Bracketed paste is on by default, so a paste reaches
+	// a focused Input as one Paste event instead of a burst of keys.
+	DisableBracketedPaste bool
 	// WheelLines is how many rows one wheel event scrolls the alternate screen. Zero asks
 	// for the accelerated behaviour: one row for an isolated notch, up to six for a fast
 	// spin. A terminal that accelerates wheel input itself always moves one row.
@@ -168,6 +172,7 @@ func New(opts Options) (*Runtime, error) {
 		Debug:               opts.Debug,
 		Mouse:               !opts.DisableMouse,
 		Hover:               !opts.DisableMouse && !opts.DisableHover,
+		BracketedPaste:      !opts.DisableBracketedPaste,
 		WheelLines:          opts.WheelLines,
 		DisableSmoothScroll: opts.DisableSmoothScroll,
 		In:                  opts.In,
@@ -468,6 +473,18 @@ func (r *Runtime) animating() bool {
 
 // keyPress routes a key through the active routes and then the root component.
 // The engine owns input typing and quit keys around this callback.
+func (r *Runtime) paste(paste Paste) bool {
+	for _, component := range r.nav.keyRoutes() {
+		if handler, ok := component.(PasteHandler); ok && handler.OnPaste(paste) {
+			return true
+		}
+	}
+	if handler, ok := r.rootKey.(PasteHandler); ok {
+		return handler.OnPaste(paste)
+	}
+	return false
+}
+
 func (r *Runtime) keyPress(key Key) bool {
 	for _, component := range r.nav.keyRoutes() {
 		if handler, ok := component.(KeyHandler); ok && handler.OnKey(key) {
@@ -483,7 +500,7 @@ func (r *Runtime) keyPress(key Key) bool {
 // hooksOf reports the lifecycle callbacks a component implements and installs
 // the runtime's key router.
 func (r *Runtime) hooksOf(component Component) engine.Hooks {
-	hooks := engine.Hooks{KeyPress: r.keyPress}
+	hooks := engine.Hooks{KeyPress: r.keyPress, Paste: r.paste}
 	if mounted, ok := component.(Mounted); ok {
 		hooks.Mount = mounted.OnMount
 	}
