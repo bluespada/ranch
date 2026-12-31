@@ -88,7 +88,7 @@ type Painter struct {
 	pendingK1    uint64
 }
 
-const painterBlockSize = 8
+const painterBlockSize = 32
 
 // painterArena allocates child painters in small blocks. Each block stays alive
 // for the frame, so a custom element may keep the pointer it was painted with

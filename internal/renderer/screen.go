@@ -349,7 +349,9 @@ func appendByteRun(frame []byte, b byte, count int) []byte {
 	}
 	start := len(frame)
 	if cap(frame)-start < count {
-		frame = append(frame, make([]byte, count)...)
+		grown := make([]byte, start+count)
+		copy(grown, frame)
+		frame = grown
 	} else {
 		frame = frame[:start+count]
 	}

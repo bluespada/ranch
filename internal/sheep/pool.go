@@ -1,17 +1,13 @@
 package sheep
 
 import (
+	"sync"
 	"sync/atomic"
 )
 
 // Pool is a fixed set of worker goroutines owned by one engine. Parallel runs
 // a batch over the workers without spawning goroutines or allocating per call.
-// A batch is serialized against other batches on the same pool.
-//
-// The caller takes part in the batch and waits on a channel fence, so a waiting
-// Parallel burns no CPU. No mutex is used: the run token serializes batches,
-// the wake and done channels hand off work, and the batch fields are protected
-// by that channel handoff.
+// The caller takes part; helpers and caller park on channels when idle.
 type Pool struct {
 	workers int
 	// helpers is the number of worker goroutines: the caller is the last
@@ -20,13 +16,15 @@ type Pool struct {
 
 	run    chan struct{} // capacity 1, serializes batches
 	wake   chan struct{} // one token per helper per batch
-	done   chan struct{} // one ack per helper per batch
+	done   chan struct{} // one fence signal per batch
 	stop   chan struct{} // closed by Close
 	closed atomic.Bool
 
-	fn    func(int)
-	total int
-	next  atomic.Int64
+	fn        func(int)
+	total     int
+	next      atomic.Int64
+	remaining atomic.Int64
+	exited    sync.WaitGroup
 }
 
 // NewPool starts helper goroutines. A non-positive worker count becomes 1.
@@ -40,9 +38,10 @@ func NewPool(workers int) *Pool {
 		helpers: helpers,
 		run:     make(chan struct{}, 1),
 		wake:    make(chan struct{}, helpers),
-		done:    make(chan struct{}, helpers),
+		done:    make(chan struct{}, 1),
 		stop:    make(chan struct{}),
 	}
+	p.exited.Add(helpers)
 	for i := 0; i < helpers; i++ {
 		go p.work()
 	}
@@ -74,24 +73,32 @@ func (p *Pool) Parallel(n int, fn func(int)) {
 	p.fn = fn
 	p.total = n
 	p.next.Store(0)
+	p.remaining.Store(int64(p.helpers))
+	// One token wakes the parked helpers. A helper that has not parked yet
+	// sees the stored tokens, so no wake is lost.
 	for i := 0; i < p.helpers; i++ {
 		p.wake <- struct{}{}
 	}
 	p.claim(fn, n)
-	for i := 0; i < p.helpers; i++ {
+	if p.helpers > 0 {
 		<-p.done
 	}
 }
 
 // claim runs fn for every index the caller claims from the shared counter, so
-// the caller is one of the batch's workers.
+// the caller is one of the batch's workers. Work is claimed in chunks to cut
+// atomic contention on large batches.
 func (p *Pool) claim(fn func(int), total int) {
+	chunk := max(total/p.workers, 1)
 	for {
-		index := int(p.next.Add(1) - 1)
-		if index >= total {
+		base := int(p.next.Add(int64(chunk)) - int64(chunk))
+		if base >= total {
 			return
 		}
-		fn(index)
+		end := min(base+chunk, total)
+		for i := base; i < end; i++ {
+			fn(i)
+		}
 	}
 }
 
@@ -106,24 +113,23 @@ func (p *Pool) Close() {
 		return
 	}
 	close(p.stop)
-	for i := 0; i < p.helpers; i++ {
-		<-p.done
-	}
+	p.exited.Wait()
 }
 
 func (p *Pool) work() {
+	defer p.exited.Done()
 	for {
 		select {
 		case <-p.stop:
-			p.done <- struct{}{}
 			return
 		case <-p.wake:
 			if p.closed.Load() {
-				p.done <- struct{}{}
 				return
 			}
 			p.claim(p.fn, p.total)
-			p.done <- struct{}{}
+			if p.remaining.Add(-1) == 0 {
+				p.done <- struct{}{}
+			}
 		}
 	}
 }
