@@ -16,12 +16,6 @@ const (
 	TableAlignCenter
 )
 
-// Cell alignment shorthands.
-const (
-	AlignLeft  = TableAlignLeft
-	AlignRight = TableAlignRight
-)
-
 // Column describes one column of a Table. T is the row type.
 type Column[T any] struct {
 	// Title is the header text and the column's default width.

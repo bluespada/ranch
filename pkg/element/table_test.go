@@ -113,7 +113,7 @@ func TestTablePaint(t *testing.T) {
 				{
 					Title: "N",
 					Width: 5,
-					Align: element.AlignRight,
+					Align: element.TableAlignRight,
 					Cell: func(row tableRowData, _ int) element.Element {
 						return element.Text{Child: row.Name}
 					},
@@ -152,7 +152,7 @@ func TestTablePaint(t *testing.T) {
 				{
 					Title: "N",
 					Width: 5,
-					Align: element.AlignRight,
+					Align: element.TableAlignRight,
 					Cell: func(row tableRowData, _ int) element.Element {
 						return element.Text{Child: row.Name}
 					},
