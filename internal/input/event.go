@@ -62,7 +62,8 @@ func (d *Decoder) ExpectCursorReport(pending bool) {
 // Decode maps frame to its event or reply.
 func (d *Decoder) Decode(frame Frame) Decoded {
 	if frame.Kind == FramePaste {
-		return Decoded{Event: pkginput.Paste{Text: string(frame.Data)}}
+		text := string(frame.Data)
+		return Decoded{Event: pkginput.Paste{Text: text, Files: pkginput.ParsePasteFiles(text)}}
 	}
 	return d.decodeSequence(frame.Data, 0)
 }

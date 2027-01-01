@@ -893,7 +893,7 @@ func (e *Engine) inputPaste(paste pkginput.Paste) bool {
 		return false
 	}
 	cursor := e.inputCursor(field, path)
-	result := pasteInput(field, cursor, paste.Text)
+	result := pasteInput(field, cursor, paste.Text, paste.Files)
 	if result.cursorChanged {
 		if field.Cursor != nil {
 			*field.Cursor = result.cursor
@@ -1219,14 +1219,17 @@ func editInput(field element.Input, cursor element.InputCursor, key pkginput.Key
 }
 
 // pasteInput applies one bracketed paste to field at cursor, after
-// sanitizing. PasteHandler replaces the text on a nil error only.
-func pasteInput(field element.Input, cursor element.InputCursor, raw string) inputEdit {
+// sanitizing. PasteHandler replaces the text on a nil error only. A file paste
+// with no handler inserts the file paths as text.
+func pasteInput(field element.Input, cursor element.InputCursor, raw string, files []pkginput.PasteFile) inputEdit {
 	cursor = clampInputCursor(field.Value, cursor)
 	text := sanitizePaste(raw, field)
 	if field.PasteHandler != nil {
-		if replaced, err := field.PasteHandler(element.PasteContext{Text: text, Value: field.Value, Cursor: cursor}); err == nil {
+		if replaced, err := field.PasteHandler(element.PasteContext{Text: text, Value: field.Value, Cursor: cursor, Files: files}); err == nil {
 			text = sanitizePaste(replaced, field)
 		}
+	} else if len(files) > 0 {
+		text = sanitizePaste(joinPastePaths(files), field)
 	}
 	result := inputEdit{value: field.Value, cursor: cursor, handled: true}
 	if text == "" {
@@ -1238,6 +1241,18 @@ func pasteInput(field element.Input, cursor element.InputCursor, raw string) inp
 	result.cursor = inputCursorAt(result.value, offset+len([]rune(text)))
 	result.cursorChanged = result.cursor != cursor
 	return result
+}
+
+// joinPastePaths joins the paths of a file paste one per line.
+func joinPastePaths(files []pkginput.PasteFile) string {
+	var out strings.Builder
+	for i, file := range files {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(file.Path)
+	}
+	return out.String()
 }
 
 // sanitizePaste normalizes line endings, drops escape sequences and control

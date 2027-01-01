@@ -37,6 +37,8 @@ The lower-level `pkg/input` package defines `Key`, `Mouse`, `Paste`, and the `Ev
 
 A bracketed paste goes to the focused `Input` first (see [Input paste](components/input.md#paste)). With no focused input, components implementing `ranch.PasteHandler` receive it through `OnPaste`. `ranch.Paste` carries the payload between the paste markers verbatim in `Text`. Sanitizing is the engine's job before an `Input` sees it.
 
+A terminal sends a pasted or dropped file as a `file://` URI or a path, one per line. `ranch.Paste.Files` holds those as `ranch.PasteFile{Path, MIME}`, parsed from `Text`. A payload of two files yields two entries. A focused `Input` passes them to its `PasteHandler` in `PasteContext.Files`. With no handler, the Input inserts the paths as text.
+
 ## Key handlers
 
 Implement `ranch.KeyHandler` on a component to handle keys:

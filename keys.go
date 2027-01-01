@@ -15,6 +15,8 @@ type (
 	Mods = input.Mods
 	// Paste is bracketed-paste content from the terminal.
 	Paste = input.Paste
+	// PasteFile is one file a paste or drop named.
+	PasteFile = input.PasteFile
 	// Mouse is one pointer event in frame cells.
 	Mouse = input.Mouse
 	// MouseButton identifies the button a pointer event belongs to.

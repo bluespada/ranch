@@ -26,11 +26,13 @@ func InputCursorEnd(value string) InputCursor {
 type InputCursorHandler func(key pkginput.Key, x, y int) (int, int, error)
 
 // PasteContext is the input to InputPasteHandler. Text is sanitized, Value
-// is the value before the paste, and Cursor is where the paste lands.
+// is the value before the paste, and Cursor is where the paste lands. Files
+// holds the paths the payload named when it was a file paste or a drop.
 type PasteContext struct {
 	Text   string
 	Value  string
 	Cursor InputCursor
+	Files  []pkginput.PasteFile
 }
 
 // InputPasteHandler transforms pasted text for one Input. The returned text

@@ -151,8 +151,19 @@ const (
 // Paste is bracketed-paste content from the terminal. Text is the payload
 // between the paste markers, verbatim: the engine sanitizes it before it
 // reaches a focused Input, and an application hook receives it as written.
+// Files holds the paths a pasted or dropped file list named, parsed from Text.
+// A plain text paste has no Files.
 type Paste struct {
-	Text string
+	Text  string
+	Files []PasteFile
+}
+
+// PasteFile is one file a terminal paste or drag-and-drop named. Path is the
+// filesystem path with quotes and escapes removed, and MIME is guessed from the
+// extension.
+type PasteFile struct {
+	Path string
+	MIME string
 }
 
 func (Paste) event() {}
