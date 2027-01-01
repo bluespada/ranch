@@ -265,7 +265,7 @@ func (r *Runtime) prepareScopes(frame engine.Frame) engine.PrepareResult {
 		root.build = r.rootBuild()
 	}
 	r.scopeGeneration++
-	env := element.WithDrag(element.Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, frame.Drag)
+	env := element.WithKeys(element.WithDrag(element.Env{Terminal: frame.Viewport, Element: frame.Rect.Size()}, frame.Drag), frame.Keys)
 	sf := &r.frameState
 	sf.owner = r
 	sf.env = env

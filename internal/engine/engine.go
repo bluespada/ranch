@@ -145,6 +145,8 @@ type Frame struct {
 	Delta time.Duration
 	// Drag is the active pointer drag for the frame, nil when none is active.
 	Drag *element.DragState
+	// Keys is the held-key table of the frame, nil outside a running loop.
+	Keys *element.KeyState
 	// Mode is the screen mode the frame is drawn with.
 	Mode screen.Mode
 	// AnimationOnly reports that a timer-only animation frame asked for this
@@ -377,6 +379,9 @@ type Engine struct {
 	// frameDrag is the drag state handed to the frame being built. It is reused
 	// so a steady frame does not allocate.
 	frameDrag element.DragState
+	// keyState tracks which keys are held and which changed this frame. It is
+	// updated on every key event before any handler runs.
+	keyState element.KeyState
 	// smooth enables eased wheel scrolling, and smoothScrolls holds the active
 	// wheel targets animating toward their offsets.
 	smooth        bool
@@ -1392,6 +1397,7 @@ func (e *Engine) drawPlan(root func(Frame) element.Element, plan Plan, build boo
 	frameEnv = element.WithInputCursor(frameEnv, e.cursorSource)
 	frameEnv = element.WithScrollOffset(frameEnv, e)
 	frameEnv = element.WithDrag(frameEnv, frame.Drag)
+	frameEnv = element.WithKeys(frameEnv, frame.Keys)
 	constraints := element.Constraints{
 		MaxWidth: viewport.Width,
 		Env:      frameEnv,
@@ -1867,6 +1873,7 @@ func (e *Engine) pendingFrame(delta time.Duration) Frame {
 		Number:   e.state.Frames() + 1,
 		Delta:    delta,
 		Drag:     e.frameDragState(),
+		Keys:     e.peekKeyState(),
 		Mode:     e.state.Mode(),
 		Resized:  e.resized,
 	}
@@ -1878,6 +1885,19 @@ func (e *Engine) frameDragState() *element.DragState {
 	return &e.frameDrag
 }
 
+// frameKeyState starts the held-key table's next frame and returns it for the
+// frame environment.
+func (e *Engine) frameKeyState() *element.KeyState {
+	e.keyState.BeginFrame()
+	return &e.keyState
+}
+
+// peekKeyState returns the held-key table without starting a new frame, for a
+// frame the loop may still skip.
+func (e *Engine) peekKeyState() *element.KeyState {
+	return &e.keyState
+}
+
 // frameContext reports the frame the loop draws next.
 func (e *Engine) frameContext() Frame {
 	viewport := e.state.Size()
@@ -1885,7 +1905,7 @@ func (e *Engine) frameContext() Frame {
 	if e.state.Mode() == screen.Inline {
 		rect.Height = min(max(e.contentHeight, 1), viewport.Height)
 	}
-	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta, Drag: e.frameDragState(), Mode: e.state.Mode(), Resized: e.resized}
+	return Frame{Viewport: viewport, Rect: rect, Number: e.state.NextFrame(), Delta: e.frameDelta, Drag: e.frameDragState(), Keys: e.frameKeyState(), Mode: e.state.Mode(), Resized: e.resized}
 }
 
 // handleResize is the one resize handler. A terminal resize signal, a queued

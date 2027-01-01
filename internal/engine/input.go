@@ -443,6 +443,7 @@ func (e *Engine) framePoint(mouse pkginput.Mouse) (element.Point, bool) {
 func (e *Engine) dispatch(event pkginput.Event, hooks Hooks) bool {
 	switch value := event.(type) {
 	case pkginput.Key:
+		e.keyState.Apply(value)
 		if value.Kind == pkginput.KeyRelease {
 			return false
 		}

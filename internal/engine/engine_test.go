@@ -85,6 +85,7 @@ func TestFrameContext(t *testing.T) {
 			Rect:     element.Rect{X: 0, Y: 0, Width: 40, Height: 1},
 			Number:   1,
 			Drag:     got.Drag,
+			Keys:     got.Keys,
 			Mode:     screen.Inline,
 		}
 		if got != want {
@@ -102,6 +103,7 @@ func TestFrameContext(t *testing.T) {
 			Rect:     element.Rect{X: 0, Y: 0, Width: 40, Height: 12},
 			Number:   1,
 			Drag:     got.Drag,
+			Keys:     got.Keys,
 			Mode:     screen.Alt,
 		}
 		if got != want {

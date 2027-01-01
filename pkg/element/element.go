@@ -63,6 +63,8 @@ type Env struct {
 	scrollOffset PathOffsetStore
 	// drag is the active pointer drag of the frame being rendered.
 	drag *DragState
+	// keys is the held-key table of the frame being rendered.
+	keys *KeyState
 }
 
 // DragState reports the active pointer drag of the frame an element is rendered
@@ -72,6 +74,12 @@ func (e Env) DragState() DragState {
 		return DragState{}
 	}
 	return *e.drag
+}
+
+// KeyState reports the held-key table of the frame an element is rendered in,
+// or nil outside a frame.
+func (e Env) KeyState() *KeyState {
+	return e.keys
 }
 
 // Element is one node of the interface tree.

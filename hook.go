@@ -34,6 +34,33 @@ func ActiveDrag() DragState {
 	return currentEnv().DragState()
 }
 
+// KeyHeld reports whether key is down in the frame being rendered, so a hold
+// action can sample it each frame. It reports false outside Render.
+func KeyHeld(code KeyCode) bool {
+	if state := currentEnv().KeyState(); state != nil {
+		return state.Held(code)
+	}
+	return false
+}
+
+// KeyPressed reports whether key went down in the frame being rendered. It
+// reports false outside Render.
+func KeyPressed(code KeyCode) bool {
+	if state := currentEnv().KeyState(); state != nil {
+		return state.Pressed(code)
+	}
+	return false
+}
+
+// KeyReleased reports whether key went up in the frame being rendered. It
+// reports false outside Render.
+func KeyReleased(code KeyCode) bool {
+	if state := currentEnv().KeyState(); state != nil {
+		return state.Released(code)
+	}
+	return false
+}
+
 // ParentSize reports the box of the parent element. It is zero at the root.
 func ParentSize() Size {
 	return currentEnv().Parent
