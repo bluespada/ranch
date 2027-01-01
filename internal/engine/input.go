@@ -49,9 +49,12 @@ const (
 	enableBracketedPaste = "\x1b[?2004h"
 	// disableBracketedPaste undoes enableBracketedPaste.
 	disableBracketedPaste = "\x1b[?2004l"
-	// enableKeyEvents asks for key release and repeat events with the Kitty
-	// keyboard protocol flag 2. Terminals without the protocol ignore it.
-	enableKeyEvents = "\x1b[>2u"
+	// enableKeyEvents asks for the Kitty keyboard protocol flags 1 and 2. Flag
+	// 1 disambiguates escape codes so Escape is always sent as CSI 27 u, which
+	// gives its release a CSI form the decoder can drop. Without it Escape is a
+	// bare ESC byte and its release arrives as a second press. Flag 2 reports
+	// key release and repeat events. Terminals without the protocol ignore it.
+	enableKeyEvents = "\x1b[>3u"
 	// disableKeyEvents pops the flag enableKeyEvents pushed.
 	disableKeyEvents = "\x1b[<u"
 	// cursorReport asks the terminal to report where the cursor is.
