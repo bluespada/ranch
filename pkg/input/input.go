@@ -180,8 +180,8 @@ type Event interface {
 }
 
 // Keybind pairs a key combination with a handler. Mods and Key are matched
-// exactly; the event kind is ignored. Keys lists alternative codes under the
-// same modifiers.
+// exactly; a key release matches no bind. Keys lists alternative codes under
+// the same modifiers.
 type Keybind struct {
 	// Mods are the modifiers the key must carry.
 	Mods Mods
@@ -194,9 +194,11 @@ type Keybind struct {
 	Handler func()
 }
 
-// Matches reports whether key is the combination b binds.
+// Matches reports whether key is the combination b binds. A key release never
+// matches, because a terminal that reports releases sends one after every
+// press and a bind answers the press.
 func (b Keybind) Matches(key Key) bool {
-	if b.Mods != key.Mods {
+	if b.Mods != key.Mods || key.Kind == KeyRelease {
 		return false
 	}
 	if b.Key != 0 && b.Key == key.Code {

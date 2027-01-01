@@ -13,7 +13,7 @@ A key press is offered to each layer in this order. The first layer that handles
 5. On the alternate screen, `PgUp` and `PgDn` scroll the viewport.
 6. `Ctrl+C` stops the loop unless `Options.DisableCtrlCExit` is set.
 
-A key repeat follows the same path but never triggers a quit. A key release is ignored. Most terminals report only presses unless the Kitty keyboard protocol is in use.
+A key repeat follows the same path but never triggers a quit. A key release is ignored by the engine. The engine turns on the Kitty keyboard protocol so a terminal reports releases, and `ranch.Keybind` never matches one, because a release would fire the bind a second time. Most terminals report only presses unless the Kitty keyboard protocol is in use.
 
 ## Key types
 

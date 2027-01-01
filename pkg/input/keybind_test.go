@@ -18,14 +18,14 @@ func TestKeybindMatches(t *testing.T) {
 		}
 	})
 
-	t.Run("should_match_when_the_event_is_a_release", func(t *testing.T) {
+	t.Run("should_not_match_when_the_event_is_a_release", func(t *testing.T) {
 		bind := input.Keybind{Mods: input.ModCtrl, Key: input.KeyQ}
 		key := input.Key{Code: input.KeyQ, Mods: input.ModCtrl, Kind: input.KeyRelease}
 
 		got := bind.Matches(key)
 
-		if !got {
-			t.Fatalf("Matches(ctrl+q release) = false, want true")
+		if got {
+			t.Fatalf("Matches(ctrl+q release) = true, want false")
 		}
 	})
 
