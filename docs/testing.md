@@ -17,16 +17,16 @@ func TestCounter(t *testing.T) {
 ## Input
 
 - `Key(ranch.KeyCode)` sends one key press with no modifiers.
-- `Press(ranch.Key)` sends one key with modifiers. `Mods` is a bit set; combine flags with `|`, for example `ranch.ModShift|ranch.ModCtrl`.
+- `Press(ranch.Key)` sends one key with modifiers. `Mods` is a bit set. Combine flags with `|`, for example `ranch.ModShift|ranch.ModCtrl`.
 - `Type("hello")` sends one key press per rune.
 - `Click(x, y)` sends a left press and release.
 - `Drag(from, to)` sends a left press, motion, and release.
 - `Hover(x, y)` moves the pointer without a button.
 - `Release(x, y)` releases the left button.
-- `Wheel(delta)` sends wheel notches at the viewport center; `WheelAt(x, y, delta)` sends them at a cell.
+- `Wheel(delta)` sends wheel notches at the viewport center. `WheelAt(x, y, delta)` sends them at a cell.
 - `Resize(width, height)` changes the viewport and settles a frame.
 
-Shift+Tab is `Press(ranch.Key{Code: ranch.KeyTab, Mods: ranch.ModShift})`; `Key(ranch.KeyTab)` sends plain Tab.
+Shift+Tab is `Press(ranch.Key{Code: ranch.KeyTab, Mods: ranch.ModShift})`. `Key(ranch.KeyTab)` sends plain Tab.
 
 ## Reading the screen
 
@@ -41,7 +41,7 @@ Shift+Tab is `Press(ranch.Key{Code: ranch.KeyTab, Mods: ranch.ModShift})`; `Key(
 - `Wait()` waits until the screen is stable after a wake request. It does not wait for content to appear.
 - `Tick(d)` advances the harness clock by a duration and waits for one frame.
 - `WaitFor(func() bool)` polls until the predicate is true or 5 seconds pass. It returns whether the predicate became true.
-- `WaitText(substr)` calls `WaitFor` with `strings.Contains(h.Text(), substr)` and returns the same bool. Check the result; a timeout does not fail the test by itself.
+- `WaitText(substr)` calls `WaitFor` with `strings.Contains(h.Text(), substr)` and returns the same bool. Check the result. A timeout does not fail the test by itself.
 
 ## Golden files
 
@@ -51,7 +51,7 @@ defer h.Close()
 rentest.AssertGolden(t, "counter", h.Text())
 ```
 
-The golden path is `testdata/name.golden` relative to the package directory. Run `go test -update` to write or rewrite every golden file the run touches; the directory is created when missing. A mismatch prints the expected and actual strings. The file stores the string passed in, so use `Text()` (which trims trailing spaces) or `Lines()` (full width) consistently.
+The golden path is `testdata/name.golden` relative to the package directory. Run `go test -update` to write or rewrite every golden file the run touches. The directory is created when missing. A mismatch prints the expected and actual strings. The file stores the string passed in, so use `Text()` (which trims trailing spaces) or `Lines()` (full width) consistently.
 
 ## Components
 

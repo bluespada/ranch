@@ -71,7 +71,7 @@ ranch.Table[Task]{
 
 The table is resizable like `Box`. Edge dragging uses the table's outer rect, and `OnResize` receives the total size measured from the press. See [Resizing and hover](../input.md#resizing-and-hover).
 
-The wheel moves the data rows when the pointer is over the table, and the scrollbar moves them when `Scroll.ScrollBar` draws one. The table does not bind `PgUp` or `PgDn` itself; bind them with a `KeyHandler` and write to the `Offset` store.
+The wheel moves the data rows when the pointer is over the table, and the scrollbar moves them when `Scroll.ScrollBar` draws one. The table does not bind `PgUp` or `PgDn` itself. Bind them with a `KeyHandler` and write to the `Offset` store.
 
 ## Column
 

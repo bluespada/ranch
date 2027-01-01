@@ -1,6 +1,6 @@
 # Motion
 
-ranch draws animation on the frame clock. While an animated element is on screen, the engine keeps drawing frames; when the animation leaves the tree, the loop goes idle again. The application does not start a timer.
+ranch draws animation on the frame clock. While an animated element is on screen, the engine keeps drawing frames. When the animation leaves the tree, the loop goes idle again. The application does not start a timer.
 
 ## Animate
 
@@ -46,4 +46,4 @@ The engine draws at `Options.MaxFPS` while an `Animate` element is active. When 
 - `Stiffness` and `Damping` override the spring values derived from `VisualDuration` and `Bounce` when both are set.
 - `Mass` sets the spring mass. Zero uses 1.
 
-`Runtime.SetFrameClock` replaces the animation clock and time source before `Render`. Tests use it to advance time; `pkg/rentest` does this through `Tick`.
+`Runtime.SetFrameClock` replaces the animation clock and time source before `Render`. Tests use it to advance time. `pkg/rentest` does this through `Tick`.

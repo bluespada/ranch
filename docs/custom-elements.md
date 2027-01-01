@@ -22,7 +22,7 @@ type Element interface {
 - `Terminal` is the whole viewport.
 - `Element` is the box this element was given. It is zero while the element is measured and before the first frame.
 - `Parent` is the box of the parent element. It is zero at the root.
-- `Graphics` carries the resolved image path. `Protocol` is `ImageProtocolKitty`, `ImageProtocolHalfBlock`, or `ImageProtocolNone`. `Placeholders` reports whether the terminal resolves Kitty placeholder cells. `Sink` receives transmissions and marks an image used for the frame; it is nil on the half-block path. Its two methods are `HasImage(id)` and `UseImage(id, sequence)`. Call `HasImage` before encoding and `UseImage` on every frame that draws the image, with an empty sequence once the image is resident.
+- `Graphics` carries the resolved image path. `Protocol` is `ImageProtocolKitty`, `ImageProtocolHalfBlock`, or `ImageProtocolNone`. `Placeholders` reports whether the terminal resolves Kitty placeholder cells. `Sink` receives transmissions and marks an image used for the frame. It is nil on the half-block path. Its two methods are `HasImage(id)` and `UseImage(id, sequence)`. Call `HasImage` before encoding and `UseImage` on every frame that draws the image, with an empty sequence once the image is resident.
 
 `Image` is the reference implementation for `Env.Graphics` and placeholder cells.
 
@@ -144,7 +144,7 @@ func (a *App) build() ranch.Element {
 }
 ```
 
-The builder has built-in nodes for Box, Text, Input, Image, Table, and ScrollView. `AddCustom` embeds any `Element`; `Element(id)` returns a handle for a node. A steady rebuild, measure, and paint of a 500-node tree allocates nothing.
+The builder has built-in nodes for Box, Text, Input, Image, Table, and ScrollView. `AddCustom` embeds any `Element`. `Element(id)` returns a handle for a node. A steady rebuild, measure, and paint of a 500-node tree allocates nothing.
 
 ## Testing an element
 

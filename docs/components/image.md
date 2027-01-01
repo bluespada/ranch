@@ -39,7 +39,7 @@ ranch.Image{
 
 The natural cell size is one pixel per column and two pixel rows per cell. An 800x600 picture asks for 800 columns and 300 rows. `Width` and `Height` keep the aspect ratio and clamp to the parent constraints. A fixed size larger than the natural size enlarges the picture to fit. An image with no fixed size is not enlarged when a stretched parent gives it extra room. When both `Width` and `Height` are set, the picture keeps its aspect ratio inside that box, so one axis can keep unused space.
 
-The first `Resolve` runs on the render goroutine, so a slow fetch delays that frame. Each built-in source guards its cache with a mutex, so another goroutine can call `Resolve` first and then call `Runtime.Wake`; later frames use the cached image. Detection and the picture fetch are separate steps. Detection only reads the environment, and the fetch is what can block.
+The first `Resolve` runs on the render goroutine, so a slow fetch delays that frame. Each built-in source guards its cache with a mutex, so another goroutine can call `Resolve` first and then call `Runtime.Wake`. Later frames use the cached image. Detection and the picture fetch are separate steps. Detection only reads the environment, and the fetch is what can block.
 
 ## ImageStyle
 

@@ -76,9 +76,9 @@ ranch.Go(func() {
 })
 ```
 
-`ranch.Go` uses the running runtime. Use `Runtime.Go` when the application owns more than one runtime or already holds the runtime. Both cases return the panic through `Render`; neither turns it into an error on the worker's own goroutine.
+`ranch.Go` uses the running runtime. Use `Runtime.Go` when the application owns more than one runtime or already holds the runtime. Both cases return the panic through `Render`. Neither turns it into an error on the worker's own goroutine.
 
-With `Options.Debug` set, `Render` prints the same report used for render-thread panics after it restores the terminal and before it returns. Build the option so development builds include it and release builds do not; see [Choosing when debug is on](runtime.md#choosing-when-debug-is-on).
+With `Options.Debug` set, `Render` prints the same report used for render-thread panics after it restores the terminal and before it returns. Build the option so development builds include it and release builds do not. See [Choosing when debug is on](runtime.md#choosing-when-debug-is-on).
 
 ## Expected application errors
 
@@ -123,18 +123,18 @@ func (app *App) Render() ranch.Element {
 }
 ```
 
-Keep the error value when retry logic needs it, for example in a field of the application struct, and keep the text the frame reads in the store. Store selectors compare the values a frame depends on, so a plain string field is enough for the UI. Wrap errors with `%w` where the caller needs to test them; a worker that reports through state can still preserve the cause for logging.
+Keep the error value when retry logic needs it, for example in a field of the application struct, and keep the text the frame reads in the store. Store selectors compare the values a frame depends on, so a plain string field is enough for the UI. Wrap errors with `%w` where the caller needs to test them. A worker that reports through state can still preserve the cause for logging.
 
-This is different from `ranch.Go` recovering a panic. A network timeout is an expected error and belongs in state. A nil map write or an impossible branch inside `load` is a bug; let it panic so `Render` returns it with the stack.
+This is different from `ranch.Go` recovering a panic. A network timeout is an expected error and belongs in state. A nil map write or an impossible branch inside `load` is a bug. Let it panic so `Render` returns it with the stack.
 
 ## Worker goroutines
 
 Workers may read and write stores from any goroutine. `Store.Get`, `Set`, and `Update` are safe there.
 
-- Do not call `ranch.Use`, `ranch.Mount`, or other hooks from a worker. Hooks belong to the render goroutine; send results through a store instead.
+- Do not call `ranch.Use`, `ranch.Mount`, or other hooks from a worker. Hooks belong to the render goroutine. Send results through a store instead.
 - Never call `Get`, `Set`, `Update`, or `Subscribe` on the same store inside its own `Update` closure. The closure holds the store's owner token and receives a pointer to the draft copy. Read and write that pointer.
 - Start the worker with `ranch.Go`, so an unhandled panic stops the loop and returns from `Render` instead of crashing the process.
-- Give the worker a lifetime. `ranch.Go` starts a goroutine and returns; it does not wait for it and does not cancel it. Create a context in `OnMount`, store its cancel function, and call it in `OnUnmount`. Have the worker check the context between steps and before writing state that no longer has a screen.
+- Give the worker a lifetime. `ranch.Go` starts a goroutine and returns. It does not wait for it and does not cancel it. Create a context in `OnMount`, store its cancel function, and call it in `OnUnmount`. Have the worker check the context between steps and before writing state that no longer has a screen.
 
 ```go
 func (app *App) OnMount() {
@@ -162,7 +162,7 @@ func (app *App) OnUnmount() {
 }
 ```
 
-After `OnUnmount` runs, the loop is ending. A worker that finishes later may still write to its store; the write is safe, but nothing will draw it.
+After `OnUnmount` runs, the loop is ending. A worker that finishes later may still write to its store. The write is safe, but nothing will draw it.
 
 ## Writing errors from handlers
 

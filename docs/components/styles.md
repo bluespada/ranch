@@ -10,7 +10,7 @@ Every visual field named `Color` or `Background` takes a `ranch.Color`, which is
 - `ranch.RGB(r, g, b)` builds a 24-bit color from its channels.
 - `ranch.Hex(0xRRGGBB)` builds a 24-bit color from a packed value.
 - `ranch.ColorHex("#RRGGBB")` parses text. It trims surrounding whitespace and accepts `#RGB` shorthand and a string without the leading `#`. Only 3 or 6 hex digits are accepted. Any other text returns `ColorDefault`, so a typo in a theme leaves the cell in the terminal's own color.
-- `style.ANSI(index)` returns one of the 16 basic colors by index. It is available from `pkg/style`; `ranch` does not re-export it.
+- `style.ANSI(index)` returns one of the 16 basic colors by index. It is available from `pkg/style`. The `ranch` package does not re-export it.
 
 The renderer emits the 16 basic colors as `30` to `37` and `90` to `97` for the foreground and `40` to `47` and `100` to `107` for the background. A `ranch.Palette` color uses `38;5;n` or `48;5;n`, and a 24-bit color uses `38;2;r;g;b` or `48;2;r;g;b`.
 

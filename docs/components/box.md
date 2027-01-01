@@ -64,7 +64,7 @@ ranch.Column(
 
 With zero weights the sizes are unchanged, so a box that sets no `Grow` or `Shrink` keeps its measured content size.
 
-`MinWidth`, `MaxWidth`, `MinHeight`, and `MaxHeight` bound a child during distribution. They also bound the size reported to a resize drag; see [Resizing](#resizing-with-the-pointer).
+`MinWidth`, `MaxWidth`, `MinHeight`, and `MaxHeight` bound a child during distribution. They also bound the size reported to a resize drag. See [Resizing](#resizing-with-the-pointer).
 
 ## BorderOutline
 
@@ -112,7 +112,7 @@ ranch.Box{
 }
 ```
 
-`rect` is the area the children occupy. Coordinates passed to the painter are local to the box. For a custom element that owns its own measurement, implement `ranch.Element` instead; see [Custom elements](../custom-elements.md).
+`rect` is the area the children occupy. Coordinates passed to the painter are local to the box. For a custom element that owns its own measurement, implement `ranch.Element` instead. See [Custom elements](../custom-elements.md).
 
 ## Resizing with the pointer
 

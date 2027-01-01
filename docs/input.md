@@ -35,7 +35,7 @@ A key repeat follows the same path but never triggers a quit. A key release is i
 
 The lower-level `pkg/input` package defines `Key`, `Mouse`, `Paste`, and the `Event` interface. The root `ranch` package re-exports the types an application normally uses.
 
-A bracketed paste goes to the focused `Input` first (see [Input paste](components/input.md#paste)). With no focused input, components implementing `ranch.PasteHandler` receive it through `OnPaste`. `ranch.Paste` carries the payload between the paste markers verbatim in `Text`; sanitizing is the engine's job before an `Input` sees it.
+A bracketed paste goes to the focused `Input` first (see [Input paste](components/input.md#paste)). With no focused input, components implementing `ranch.PasteHandler` receive it through `OnPaste`. `ranch.Paste` carries the payload between the paste markers verbatim in `Text`. Sanitizing is the engine's job before an `Input` sees it.
 
 ## Key handlers
 
@@ -55,7 +55,7 @@ func (app *App) OnKey(key ranch.Key) bool {
 }
 ```
 
-The root component is the last route component asked. Elements can also consume keys; see [Custom elements](custom-elements.md#key-handlers).
+The root component is the last route component asked. Elements can also consume keys. See [Custom elements](custom-elements.md#key-handlers).
 
 ## Pointer events
 
@@ -63,7 +63,7 @@ The root component is the last route component asked. Elements can also consume 
 
 The mouse kinds are `MouseClick`, `MouseRelease`, `MouseMotion`, and `MouseWheel`. The buttons are `ButtonNone`, `ButtonLeft`, `ButtonMiddle`, `ButtonRight`, `ButtonWheelUp`, `ButtonWheelDown`, `ButtonWheelLeft`, and `ButtonWheelRight`.
 
-Pointer input is enabled by default. `Options.DisableMouse` keeps the terminal from reporting pointer events, and terminal-native text selection keeps working. Hover motion is enabled by default as well; `Options.DisableHover` turns it off while keeping clicks.
+Pointer input is enabled by default. `Options.DisableMouse` keeps the terminal from reporting pointer events, and terminal-native text selection keeps working. Hover motion is enabled by default as well. `Options.DisableHover` turns it off while keeping clicks.
 
 ## Press and click
 
@@ -172,4 +172,4 @@ A drag cancels on `Esc` without dropping. See [todo-kanban](../example/todo-kanb
 
 The engine sends a wheel event to the deepest scrollable element under the pointer. A `ScrollView`, `ListView`, or `Table` scrolls its own content and consumes the event. When no scrollable element is under the pointer, the wheel scrolls the alternate-screen viewport.
 
-`PgUp` and `PgDn` scroll the alternate screen when no earlier layer handles them. Wheel events require mouse reporting; page keys and `Runtime.ScrollBy` work without it. See [Scrolling](runtime.md#scrolling) and [ScrollView and ListView](components/scroll.md).
+`PgUp` and `PgDn` scroll the alternate screen when no earlier layer handles them. Wheel events require mouse reporting. Page keys and `Runtime.ScrollBy` work without it. See [Scrolling](runtime.md#scrolling) and [ScrollView and ListView](components/scroll.md).
